@@ -808,6 +808,55 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_cdef_128_obu' 'av1_gpu_cli -i cdef_128.y4m -o cdef_128.obu --cdef --recon cdef_128_recon.raw (P5 CDEF-1b: CDEF applied + signalled; decoded == CDEF-filtered recon)' $cdefObu 128 128 1 '420' $cdefRecon 'first decode-verified CDEF-on stream (SPS enable_cdef=1)' $true
 
+# B: P4-12c F1-3 --bitrate low-delay P 4-frame. 64x64 4:2:0 4 frames @ 1 Mbps
+# (--gop 4): the F1-3 decode gate. Pre-fix the CBR pick could floor at lossy
+# q0 (minQpAllowed = 0) and the stream was rejected: libaom 'Corrupt frame
+# detected', libdav1d content mismatch 24,445/24,576 vs the encoder recon
+# (measured this slice). The reference's CBR floors at min QP 4 -> qindex 16
+# (enc_handle.c:4532-4534 + pass2_strategy.c:929 + md_process.c:20-23), landed
+# as cfg.minQpAllowed = 4 in both RC carrier builders (8e5b5b4); the stream
+# now decodes content 1:1 vs the recon on libdav1d + libaom. Tolerance note
+# (informational, NOT a gate): the 64x64 pick sits at the q16 CBR floor (the
+# rate never binds at this size), so the stream is the floor-q encode of a
+# tiny synthetic fixture - the achieved bitrate is recorded, not gated.
+$b++
+$rcF1Y4m = Join-Path $ScratchDir 'rc_f1_4.y4m'
+$rcF1Obu = Join-Path $ScratchDir 'rc_f1_4.obu'
+$rcF1Recon = Join-Path $ScratchDir 'rc_f1_4_recon.raw'
+$rcF1Hdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`n")
+$rcF1Bytes = New-Object System.Collections.Generic.List[byte]
+$rcF1Bytes.AddRange($rcF1Hdr)
+$rcF1Marker = [Text.Encoding]::ASCII.GetBytes("FRAME`n")
+for ($f = 0; $f -lt 4; $f++) {
+    $rcF1Bytes.AddRange($rcF1Marker)
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) {
+            $rcF1Bytes.Add([byte](($c * 3 + $r * 5 + 11 + $f * 40) -band 0xff))
+        }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            $rcF1Bytes.Add([byte](($c * 7 + $r * 3 + 29 + $f * 20) -band 0xff))
+        }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            $rcF1Bytes.Add([byte](255 - ((($c * 7 + $r * 3 + 29 + $f * 20) -band 0xff))))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($rcF1Y4m, $rcF1Bytes.ToArray())
+$rcF1Note = 'tolerance: not gated (stream not produced)'
+if ($haveCli) {
+    & $cli -i $rcF1Y4m -o $rcF1Obu --gop 4 --bitrate 1000000 --recon $rcF1Recon 2>&1 | Out-Null
+    if (Test-Path $rcF1Obu) {
+        $rcF1Size = (Get-Item $rcF1Obu).Length
+        $rcF1Bps = [int](([double]$rcF1Size * 8.0) * 30.0 / 4.0)
+        $rcF1Note = 'tolerance: not gated - measured ' + $rcF1Size + ' B = ' + $rcF1Bps + ' bps vs 1,000,000 target; the 64x64 pick is the q16 CBR floor (the rate never binds at this size), so the stream is the floor-q encode of a tiny synthetic fixture'
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_f1_4frame_obu' 'av1_gpu_cli -i rc_f1_4.y4m -o rc_f1_4.obu --gop 4 --bitrate 1000000 --recon rc_f1_4_recon.raw (P4-12c F1-3: low-delay P one-pass CBR, q16 floor; decoded == recon)' $rcF1Obu 64 64 4 '420' $rcF1Recon $rcF1Note $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -857,7 +906,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P4-12c F1-3 --bitrate 4-frame low-delay P + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -886,6 +935,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- P4-4: the 128x128 y4m CLI `.obu` with `--tiles 2x1` is byte-identical to `structural_keyframe_128x128_tiles2.obu` (4,278 B; two 64x128 tiles; tile_info cols_log2=1/rows_log2=0; tile id 1 over 1 bit; 2-byte tile_size_bytes_minus_1; 1-byte tile group header 0x00; one 2-byte LE size-1 prefix + two tile payloads); `--recon` == `keyframe_128x128_tiles2_recon.raw` (24,576 B); the `.ivf` is 32 + 12 + 4278 = 4,322 B. The 256x128 y4m CLI `.obu` with `--tiles 2x2` is byte-identical to `structural_keyframe_256x128_tiles4.obu` (8,643 B; four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3 over 2 bits; 2-byte prefixes on 3 tiles, last tile raw); `--recon` == `keyframe_256x128_tiles4_recon.raw` (49,152 B). Every tile carries fresh default CDFs, tile-local partition/coefficient NA contexts and tile-relative prediction availability; frames in both artifacts are independent single-frame still pictures (still_picture=1).')
 [void]$lines.Add('- P4-9: the 64x64 y4m CLI `.obu` with `--lossless` (== `--qp 0`) is byte-identical to `structural_keyframe_lossless_64.obu` (601 B; coded_lossless q0 header, ONLY_4X4 4x4 WHT walk, per-TU intra prediction, all U then all V chroma TUs); `--recon` == `keyframe_lossless_64_recon.raw` (6,144 B). The 128x128 grid y4m CLI `.obu` with `--qp 0` is byte-identical to `structural_keyframe_lossless_128.obu` (9,884 B); `--recon` == `keyframe_lossless_128_recon.raw` (24,576 B). Both committed recon raws are the SOURCE frames, so the content-1:1 checks are decoded == source on every Y/U/V plane (ffmpeg libdav1d and libaom-av1; verify_decode4 -Lossless64 64 / -Lossless128 128). The 2-frame all-intra F0 lossless y4m CLI `--lossless` `.obu` is byte-identical to `structural_f0_lossless_2frame.obu` (3,134 B; frame 0 = CS4 64x64, frame 1 = grid 64x64, still_picture=0, both q0 ONLY_4X4 WHT keyframes); `--recon` == `f0_lossless_2frame_recon.raw` (12,288 B == the 2 source frames; verify_decode4 -LosslessF0 64).')
 [void]$lines.Add('- P4-10a: the 10-bit 128x128 4:2:0 y4m CLI `.obu` with `--qp 100` is byte-identical to `structural_keyframe_10bit_128.obu` (2,973 B; 64x64-leaf DC-only walk; `0a` = bitdepth_minus_8=2); `--recon` == `keyframe_10bit_128_recon.raw` (49,152 B = 2 bytes/sample Y/U/V); ffprobe `pix_fmt=yuv420p10le`; verify_decode4 -TenBit128 128 content-1:1 (Y/U/V). The non-square 64x128 accepted probe is pinned in tools/cli/tests/test_cli.cpp (no committed artifact).')
+[void]$lines.Add('- P4-12c F1-3: the 64x64 4:2:0 4-frame y4m CLI `.obu` with `--gop 4 --bitrate 1000000` is the low-delay P one-pass CBR stream at the q16 CBR floor (the reference resolves the default MIN_QP_AUTO to min_qp_allowed = 4 in rate-control mode - enc_handle.c:4532-4534; CBR is SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178; pass2_strategy.c:929 maps best_allowed_q = quantizer_to_qindex[4] = 16, md_process.c:20-23; the port floor landed as cfg.minQpAllowed = 4 in both RC carrier builders, 8e5b5b4). Pre-fix (minQpAllowed = 0) the pick could floor at lossy q0 and the stream was rejected: libaom "Corrupt frame detected", libdav1d content mismatch 24,445/24,576 vs the encoder recon. Post-fix: decoded == recon content 1:1 on libdav1d AND libaom, all 4 frames x 3 planes 0 differing. The RC-off default path is untouched: structural_f1_4frame.obu (267 B sha 14fe323b...0e162d95) + f1_4frame_recon.raw stay byte-identical (the cli byte-identity test pins it). The tolerance property is recorded, not gated: the 64x64 pick is the q16 floor (the rate never binds at this size), so the stream is the floor-q encode of a tiny synthetic fixture - the achieved bitrate is in the B-37 row note.')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).
