@@ -2440,3 +2440,41 @@ TEST_CASE("P4-12d-1: create refuses out-of-range / inverted qp bounds") {
     CHECK(enc != nullptr);
     if (enc != nullptr) av1_gpu_enc_destroy(enc);
 }
+
+// P4-12d-2: the l20 session threads the resolved QP bounds into the CBR
+// pick. 64x64 @ 1 Mbps single-frame: the rate never binds, so the pick is
+// the floor. Default bounds floor at qindex 16; min_qp_allowed 20 floors at
+// 80 (quantizer_to_qindex[20]). The two streams must differ - if the l20
+// pick calls ignore the bounds, both encode at q16 and are byte-identical.
+TEST_CASE("P4-12d-2: l20 threads min_qp_allowed into the CBR pick") {
+    const std::vector<std::uint8_t> y = cs4Y(), u = cs4U(), v = cs4V();
+    auto encodeWithMinQp = [&](int minQp) -> std::vector<std::uint8_t> {
+        Av1GpuCfg cfg;
+        std::memset(&cfg, 0, sizeof(cfg));
+        cfg.width = 64;
+        cfg.height = 64;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 1;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        cfg.bitrate = 1000000;
+        cfg.min_qp_allowed = minQp;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> stream;
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), nullptr, 0),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        stream.assign(buf, buf + size);
+        av1_gpu_enc_destroy(enc);
+        return stream;
+    };
+    const std::vector<std::uint8_t> a = encodeWithMinQp(0);  // default bounds -> q16 floor
+    const std::vector<std::uint8_t> b = encodeWithMinQp(20);  // user floor -> q80
+    CHECK(a != b);
+}

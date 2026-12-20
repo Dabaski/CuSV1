@@ -29,8 +29,13 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 // reference pictures) and returns the picked qindex. Single-frame keyframe
 // surface: frameNumber is carried for the target arithmetic; frameOffset is
 // the first-frame 0 (the KEY qdelta arm stays skipped).
+// P4-12d-2: minQpAllowed/maxQpAllowed are the resolved QP bounds (the
+// reference's min_qp_allowed/max_qp_allowed); the defaults 4/63 are the
+// reference's MIN_QP_AUTO resolution in rate-control mode (enc_handle.c:4532-
+// 4534) and keep the F1-3 floor byte-identical.
 int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height,
-                          int bitDepth, double frameRate, int frameNumber);
+                          int bitDepth, double frameRate, int frameNumber,
+                          int minQpAllowed = 4, int maxQpAllowed = 63);
 
 // P4-12c F1-1: the P-frame (INTER) carrier builder. Mirrors
 // buildKeyframeRcCarriers for an inter frame: the config-derived PcsCarrier
@@ -62,8 +67,11 @@ int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bi
 // decision consumes (in.fullLambda). The keyframe surface needs no lambda (the
 // keyframe walk takes only the qindex), so this is the P-frame entry only.
 // Returns the picked qindex; fullLambda receives the assigned full lambda.
+// P4-12d-2: minQpAllowed/maxQpAllowed are the resolved QP bounds; the
+// defaults 4/63 keep the F1-3 floor byte-identical (as pickKeyframeQindexCbr).
 int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
                                  double frameRate, int frameNumber, int refBaseQIdx,
-                                 std::uint32_t& fullLambda);
+                                 std::uint32_t& fullLambda,
+                                 int minQpAllowed = 4, int maxQpAllowed = 63);
 
 }  // namespace l15_rc

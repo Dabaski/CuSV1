@@ -47,11 +47,17 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 }
 
 int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                          double frameRate, int frameNumber) {
+                          double frameRate, int frameNumber, int minQpAllowed, int maxQpAllowed) {
     RcControl rc;
     RcConfig cfg;
     PcsCarrier pcs;
     buildKeyframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
+
+    // P4-12d-2: the resolved user QP bounds override the builder's default
+    // 4/63 (the reference's MIN_QP_AUTO resolution in rate-control mode).
+    // The defaults keep the F1-3 floor byte-identical.
+    cfg.minQpAllowed = minQpAllowed;
+    cfg.maxQpAllowed = maxQpAllowed;
 
     // The reference's quantizer -> qindex qp-bound mapping (pass2_strategy.c
     // :929-930; the landed twin is setRcParam, rc_arith.cpp:5203-5204).
@@ -192,11 +198,16 @@ int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bi
 
 int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
                                  double frameRate, int frameNumber, int refBaseQIdx,
-                                 std::uint32_t& fullLambda) {
+                                 std::uint32_t& fullLambda, int minQpAllowed, int maxQpAllowed) {
     RcControl rc;
     RcConfig cfg;
     PcsCarrier pcs;
     buildPframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
+
+    // P4-12d-2: the resolved user QP bounds override the builder's default
+    // 4/63 (as pickKeyframeQindexCbr); the defaults keep the F1-3 floor.
+    cfg.minQpAllowed = minQpAllowed;
+    cfg.maxQpAllowed = maxQpAllowed;
 
     cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
     cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];

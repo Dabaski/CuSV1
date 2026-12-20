@@ -96,6 +96,12 @@ struct Av1GpuEnc {
     // the frame-0 keyframe pick at create; updated per frame. Only meaningful
     // when bitrate != 0 (rate control on).
     int rcLastQIdx = 100;
+    // P4-12d-2: the resolved QP bounds (min_qp_allowed/max_qp_allowed after
+    // the enc_handle.c:4530-4534 resolution), threaded into the CBR picks.
+    // The defaults 4/63 (the reference's MIN_QP_AUTO resolution under rate
+    // control) keep every pre-P4-12d stream byte-identical.
+    int rcMinQpAllowed = 4;
+    int rcMaxQpAllowed = 63;
 };
 
 namespace {
@@ -232,12 +238,13 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         if (keyframe) {
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickKeyframeQindexCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
-                frameNumber));
+                frameNumber, enc->rcMinQpAllowed, enc->rcMaxQpAllowed));
         } else {
             frameLambda = 0;
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickPframeQindexAndLambdaCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
-                frameNumber, enc->rcLastQIdx, frameLambda));
+                frameNumber, enc->rcLastQIdx, frameLambda, enc->rcMinQpAllowed,
+                enc->rcMaxQpAllowed));
         }
         enc->rcLastQIdx = frameQIdx;
     }
@@ -990,6 +997,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     enc->cfg = *cfg;
+    // P4-12d-2: store the resolved QP bounds (validated above) for the picks.
+    enc->rcMinQpAllowed = effMinQp;
+    enc->rcMaxQpAllowed = effMaxQp;
     if (enc->cfg.fps_num == 0) enc->cfg.fps_num = 30;
     if (enc->cfg.fps_den == 0) enc->cfg.fps_den = 1;
     if (enc->cfg.fps_num < 0 || enc->cfg.fps_den < 0) {
@@ -1004,7 +1014,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (enc->cfg.bitrate != 0) {
         const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
         enc->effQ = l15_rc::pickKeyframeQindexCbr(enc->cfg.bitrate, enc->cfg.width, enc->cfg.height,
-                                                  enc->cfg.bit_depth, fps, /*frameNumber*/ 0);
+                                                  enc->cfg.bit_depth, fps, /*frameNumber*/ 0,
+                                                  enc->rcMinQpAllowed, enc->rcMaxQpAllowed);
     }
     if (enc->cfg.gop_size > 1) {
         enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size);

@@ -175,3 +175,32 @@ TEST_CASE("pick pframe qindex cbr never goes below the reference CBR min qindex"
                                                    /*frameNumber*/ 1, /*refBaseQIdx*/ 0, lam);
     CHECK(q >= 16);
 }
+
+// P4-12d-2: user-set QP bounds thread through the pick. min_qp_allowed 20
+// resolves to a qindex-80 floor (quantizer_to_qindex[20] = 80,
+// md_process.c:20-23; the reference maps best_allowed_q =
+// quantizer_to_qindex[min_qp_allowed], pass2_strategy.c:929). At 64x64 @
+// 1 Mbps the rate never binds (the F1-3 probe measured the default pick at
+// the q16 floor), so the pick is exactly the user floor. The default bounds
+// (4/63) keep the F1-3 floor 16 - the byte-identical guard.
+TEST_CASE("pick keyframe qindex cbr honours user QP bounds") {
+    namespace rc = l15_rc;
+    const int q = rc::pickKeyframeQindexCbr(1000000, /*width*/ 64, /*height*/ 64,
+                                            /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                                            /*frameNumber*/ 0,
+                                            /*minQpAllowed*/ 20, /*maxQpAllowed*/ 63);
+    CHECK(q == 80);
+}
+
+// P4-12d-2: the P-frame pick honours the same user QP bounds. refBaseQIdx 0
+// (the pre-fix chained value) with min_qp_allowed 20 must floor at the
+// qindex-80 user floor, not the default 16.
+TEST_CASE("pick pframe qindex cbr honours user QP bounds") {
+    namespace rc = l15_rc;
+    std::uint32_t lam = 0;
+    const int q = rc::pickPframeQindexAndLambdaCbr(1000000, /*width*/ 64, /*height*/ 64,
+                                                    /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                                                    /*frameNumber*/ 1, /*refBaseQIdx*/ 0, lam,
+                                                    /*minQpAllowed*/ 20, /*maxQpAllowed*/ 63);
+    CHECK(q >= 80);
+}
