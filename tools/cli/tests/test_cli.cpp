@@ -2478,3 +2478,30 @@ TEST_CASE("P4-12d-2: l20 threads min_qp_allowed into the CBR pick") {
     const std::vector<std::uint8_t> b = encodeWithMinQp(20);  // user floor -> q80
     CHECK(a != b);
 }
+
+// P4-12d-3: the CLI --min-qp/--max-qp flags thread the resolved QP bounds
+// into the CBR pick (the reference app option names, enc_settings.c:2260-2261).
+// 64x64 @ 1 Mbps --bitrate: the default pick floors at q16; --min-qp 20
+// floors at q80 (quantizer_to_qindex[20]), so the streams must differ.
+TEST_CASE("P4-12d-3: CLI --min-qp/--max-qp thread into the CBR pick") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "d3_bounds.y4m";
+    writeFile(in.string(), fixtureY4m420());
+    const std::filesystem::path outDefault = dir / "d3_default.obu";
+    const std::filesystem::path outMin20 = dir / "d3_min20.obu";
+    // --min-qp 20 is accepted (exit 0) and the stream differs from the
+    // default-bounds stream (the floor moved q16 -> q80).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outMin20.string(),
+                     "--bitrate", "1000000", "--min-qp", "20"}),
+             0);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outDefault.string(),
+                     "--bitrate", "1000000"}),
+             0);
+    std::vector<std::uint8_t> a, b;
+    REQUIRE(readFile(outMin20.string(), &a));
+    REQUIRE(readFile(outDefault.string(), &b));
+    CHECK(a != b);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outDefault);
+    std::filesystem::remove(outMin20);
+}

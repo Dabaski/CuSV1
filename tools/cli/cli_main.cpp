@@ -177,6 +177,9 @@ void usage() {
         "                from the target. Replaces --qp; conflicts with --qp/--lossless;\n"
         "                8-bit keyframes only (single-frame still + all-intra multi-frame;\n"
         "                low-delay P RC is F1)\n"
+        "  --min-qp N    CBR QP floor min_qp_allowed 0..63 (0 = unset -> the reference\n"
+        "                default 4 under rate control; P4-12d)\n"
+        "  --max-qp N    CBR QP ceiling max_qp_allowed 0..63 (0 = unset -> 63; P4-12d)\n"
         "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
         "                ONLY_4X4 4x4 WHT keyframe walk (single-frame or all-intra\n"
         "                multi-frame, width/height multiples of 64, single-tile)\n"
@@ -237,6 +240,8 @@ int cliMain(int argc, char** argv) {
     int tileColsLog2 = 0, tileRowsLog2 = 0;
     int bitrate = 0;
     bool sawBitrate = false;
+    int minQpAllowed = 0;
+    int maxQpAllowed = 0;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -314,6 +319,16 @@ int cliMain(int argc, char** argv) {
                 return kExitUsage;
             }
             sawBitrate = true;
+        } else if (arg == "--min-qp") {
+            if (i + 1 >= argc || !parseQp(argv[++i], &minQpAllowed)) {
+                std::fprintf(stderr, "av1_gpu_cli: --min-qp needs an integer 0..63\n");
+                return kExitUsage;
+            }
+        } else if (arg == "--max-qp") {
+            if (i + 1 >= argc || !parseQp(argv[++i], &maxQpAllowed)) {
+                std::fprintf(stderr, "av1_gpu_cli: --max-qp needs an integer 0..63\n");
+                return kExitUsage;
+            }
         } else if (arg == "--bench") {
             bench = true;
         } else {
@@ -394,6 +409,8 @@ int cliMain(int argc, char** argv) {
     cfg.deblock = deblock ? 1 : 0;
     cfg.cdef = cdef ? 1 : 0;  // P5 CDEF-1b: CDEF application on the keyframe recon
     cfg.bitrate = bitrate;  // P4-12b: 0 = rate control off (the fixed --qp path)
+    cfg.min_qp_allowed = minQpAllowed;  // P4-12d-3: 0 = unset (the reference default)
+    cfg.max_qp_allowed = maxQpAllowed;
     Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
     if (enc == nullptr) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());
