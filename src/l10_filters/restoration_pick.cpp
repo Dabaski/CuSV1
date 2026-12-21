@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
+#include <vector>
 #include <cstring>
 #include <cstring>
 
@@ -1900,6 +1901,151 @@ void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const Re
     }
 }
 
+
+
+// ---------------------------------------------------------------------------
+// CDEF-4b brick 1: restorationDriveFrame - the encode-loop wiring seam. The
+// session hands the drive tight-stride recon; the bordered frames the drivers
+// consume are built here. Structural oracle for now; the decode gate is
+// CDEF-4d.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The strided byte SSE the search's sse_part wall consumes. l10 does not link
+// the l14 PS1 surface, so the drive threads this local walker as pcs.ssePart
+// (the ssePartStandIn semantics, minus the test recording).
+std::int64_t driveSsePart(const RestFrame* a, const RestFrame* b, std::int32_t plane,
+    std::int32_t hstart, std::int32_t width, std::int32_t vstart, std::int32_t height) {
+    const std::uint8_t* pa = a->buf[plane];
+    const std::uint8_t* pb = b->buf[plane];
+    const std::int32_t stride = a->stride[plane > 0 ? 1 : 0];
+    std::int64_t sse = 0;
+    for (std::int32_t r = vstart; r < vstart + height; ++r)
+        for (std::int32_t c = hstart; c < hstart + width; ++c) {
+            const std::int32_t e = static_cast<std::int32_t>(pa[r * stride + c]) - pb[r * stride + c];
+            sse += static_cast<std::int64_t>(e) * e;
+        }
+    return sse;
+}
+
+} // namespace
+
+bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
+    std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
+    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]) {
+    const std::int32_t cw = width / 2; // 4:2:0 chroma
+    const std::int32_t ch = height / 2;
+    const std::int32_t pad = 8; // bordered margin each side, >= the search's
+                                // RESTORATION_BORDER + 1 + align16 extension
+
+    // Bordered copies of the recon: org_fts (the frame to show, whose borders
+    // the search extends) + src (the source) + a zeroed trial.
+    std::vector<std::uint8_t> orgY, srcY, trialY, orgU, srcU, trialU, orgV, srcV, trialV;
+    const std::int32_t strideL = width + 2 * pad;
+    const std::int32_t strideC = cw + 2 * pad;
+    auto fill = [&](const std::uint8_t* recon, std::int32_t reconStride, std::int32_t w,
+        std::int32_t h, std::int32_t st, std::vector<std::uint8_t>& dst) {
+        dst.assign((std::size_t)st * (h + 2 * pad), 0);
+        std::uint8_t* f = dst.data() + (std::size_t)pad * st + pad;
+        for (std::int32_t r = 0; r < h; ++r)
+            for (std::int32_t c = 0; c < w; ++c)
+                f[(std::size_t)r * st + c] = recon[(std::size_t)r * reconStride + c];
+    };
+    auto framePtr = [&](std::vector<std::uint8_t>& v, std::int32_t st) {
+        return v.data() + (std::size_t)pad * st + pad;
+    };
+    fill(reconY, strideY, width, height, strideL, orgY);
+    fill(reconY, strideY, width, height, strideL, srcY);
+    fill(reconU, strideU, cw, ch, strideC, orgU);
+    fill(reconU, strideU, cw, ch, strideC, srcU);
+    fill(reconV, strideV, cw, ch, strideC, orgV);
+    fill(reconV, strideV, cw, ch, strideC, srcV);
+    trialY.assign((std::size_t)strideL * (height + 2 * pad), 0);
+    trialU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+    trialV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+
+    // The common config (the A8E carrier template, 8-bit 4:2:0 intra).
+    RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.startEp[0] = 0;
+    cm.sgFilterCtrls.endEp[0] = 3;
+    cm.sgFilterCtrls.epInc[0] = 1;
+    cm.sgFilterCtrls.refine[0] = 1;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 0;
+    cm.wnFilterCtrls.useRefinement = 0;
+    cm.frameIsIntraOnly = 1;
+    cm.frmSize.frameHeight = static_cast<std::uint16_t>(height);
+    cm.frmSize.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.rstInfo[1] = cm.rstInfo[0];
+    cm.rstInfo[2] = cm.rstInfo[0];
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    for (std::int32_t p = 0; p < 3; ++p) {
+        cm.rstInfo[p].boundaries.stripe_boundary_stride = 64;
+        cm.rstInfo[p].boundaries.stripe_boundary_above = bnd.data();
+        cm.rstInfo[p].boundaries.stripe_boundary_below = bnd.data();
+    }
+
+    RestFrame orgFts{}, srcF{}, trialF{};
+    orgFts.buf[0] = framePtr(orgY, strideL);
+    orgFts.buf[1] = framePtr(orgU, strideC);
+    orgFts.buf[2] = framePtr(orgV, strideC);
+    orgFts.stride[0] = strideL;
+    orgFts.stride[1] = strideC;
+    orgFts.cropWidth[0] = width;
+    orgFts.cropWidth[1] = cw;
+    orgFts.cropHeight[0] = height;
+    orgFts.cropHeight[1] = ch;
+    srcF.buf[0] = framePtr(srcY, strideL);
+    srcF.buf[1] = framePtr(srcU, strideC);
+    srcF.buf[2] = framePtr(srcV, strideC);
+    srcF.stride[0] = strideL;
+    srcF.stride[1] = strideC;
+    srcF.cropWidth[0] = width;
+    srcF.cropWidth[1] = cw;
+    srcF.cropHeight[0] = height;
+    srcF.cropHeight[1] = ch;
+    trialF.buf[0] = framePtr(trialY, strideL);
+    trialF.buf[1] = framePtr(trialU, strideC);
+    trialF.buf[2] = framePtr(trialV, strideC);
+    trialF.stride[0] = strideL;
+    trialF.stride[1] = strideC;
+    cm.frameToShow = &orgFts;
+
+    RestSegPcs pcs{};
+    RestUnitSearchInfo rusiPic[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) pcs.rusiPicture[p] = rusiPic[p];
+    pcs.ssePart = &driveSsePart;
+    pcs.restExtendFlag[0] = pcs.restExtendFlag[1] = pcs.restExtendFlag[2] = false;
+    pcs.restSegmentsColumnCount = 1;
+    pcs.restSegmentsRowCount = 1;
+
+    RestMb mb{};
+    std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
+
+    restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+
+    // Report the structural result: the extend flags the search set + the
+    // per-plane restoration type.
+    outPcs->restExtendFlag[0] = pcs.restExtendFlag[0];
+    outPcs->restExtendFlag[1] = pcs.restExtendFlag[1];
+    outPcs->restExtendFlag[2] = pcs.restExtendFlag[2];
+    for (std::int32_t p = 0; p < 3; ++p)
+        outType[p] = static_cast<std::int32_t>(cm.rstInfo[p].frameRestorationType);
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // A8E RP4: sse_restoration_unit + try_restoration_unit_seg +

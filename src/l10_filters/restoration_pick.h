@@ -664,6 +664,18 @@ struct RestSegPcs {
 void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
     RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index);
 
+// CDEF-4b brick 1: the first drive of the landed restoration segment search
+// over a real recon frame, from OUTSIDE the hand-built fixtures - the
+// encode-loop wiring seam. Builds the carriers the way the session will
+// (bordered copies of the tight-stride recon), runs restorationSegSearch, and
+// reports the per-plane restoration type through outType. outPcs receives the
+// rest_extend_flag state the search produced. Returns false only if the
+// search could not run. Structural oracle for now (the search runs + sets the
+// extend flag); the decode gate is CDEF-4d.
+bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
+    std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
+    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]);
+
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
 // Av1Common-walled frame walker the restoration.h:420 park note named; it

@@ -2220,3 +2220,29 @@ TEST_CASE("restorationSegSearch luma only") {
     CHECK(rusiPic[0][0].sse[1] >= 0);
     CHECK(rusiPic[0][0].sse[2] >= 0);
 }
+
+// CDEF-4b brick 1: drive the landed restoration segment search over one recon
+// frame from OUTSIDE the hand-built fixtures - the first brick of wiring the
+// search into the encode loop. Structural oracle (the extend-flag check the
+// seg-search tests above use): the search actually ran on the carriers the
+// drive built for this frame.
+TEST_CASE("CDEF-4b restorationDriveFrame runs the search over a recon frame") {
+    namespace P = l10_filters::restoration_pick;
+    const int w = 64, h = 64, cw = 32, ch = 32;
+    std::vector<std::uint8_t> y((std::size_t)w * h);
+    std::vector<std::uint8_t> u((std::size_t)cw * ch);
+    std::vector<std::uint8_t> v((std::size_t)cw * ch);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            y[(std::size_t)r * w + c] = static_cast<std::uint8_t>(40 + 3 * r + 5 * c);
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            u[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(60 + 2 * r + 3 * c);
+            v[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(120 - 2 * r - 3 * c);
+        }
+    P::RestSegPcs pcs{};
+    std::int32_t type[3] = {-1, -1, -1};
+    bool ok = P::restorationDriveFrame(y.data(), u.data(), v.data(), w, cw, cw, w, h, &pcs, type);
+    CHECK(ok);
+    CHECK(pcs.restExtendFlag[0] == true);
+}
