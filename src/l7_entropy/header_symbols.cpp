@@ -315,12 +315,25 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
         }
     }
     if (frame_rtype == HD_RESTORE_SWITCHABLE) {
-        // entropy_coding.c:4113-:4117: a RESTORE_SWITCHABLE frame codes the
+        // entropy_coding.c:4113-:4130: a RESTORE_SWITCHABLE frame codes the
         // unit's restoration type itself (unit_rtype, not a boolean) against
-        // switchable_restore_cdf over RESTORE_SWITCHABLE_TYPES symbols. The
-        // per-unit filter switch is 4c-2c-2/4c-2c-3.
+        // switchable_restore_cdf over RESTORE_SWITCHABLE_TYPES symbols, then
+        // switches on unit_rtype. The WIENER case is 4c-2c-2; the SGRPROJ case
+        // + default assert are 4c-2c-3.
         odEcWriteSymbol(w, rui->restoration_type, frame_context->switchable_restore_cdf,
                         RESTORE_SWITCHABLE_TYPES);
+        switch (rui->restoration_type) {
+        case HD_RESTORE_WIENER: {
+            // entropy_coding.c:4119-:4122: write_wiener_filter with
+            // wiener_win = (plane > 0) ? WIENER_WIN_CHROMA : WIENER_WIN (:4106).
+            const std::int32_t win = (plane > 0) ? wienerWinChroma : wienerWin;
+            writeWienerFilter(win, &rui->wiener_info, &refs->wiener_info[plane], w);
+            break;
+        }
+        default:
+            // NONE (no filter) and SGRPROJ (4c-2c-3) land here for now.
+            break;
+        }
     }
 }
 

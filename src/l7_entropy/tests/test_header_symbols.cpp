@@ -2116,3 +2116,39 @@ TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame emits the unit-type sym
     entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_SWITCHABLE, &fc, &refs, &rui, &w, 0);
     CHECK(entropy::odEcEncTell(&w.ec) > tellBefore);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2c-2: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// SWITCHABLE frame arm, WIENER unit case. The reference's switch on unit_rtype
+// (entropy_coding.c:4118-:4122) calls write_wiener_filter when the unit is
+// RESTORE_WIENER; write_wiener_filter memcpy's the unit filter into the running
+// ref (4c-1b), so after the call refs.wiener_info[plane] must equal
+// rui.wiener_info. The SGRPROJ case + default assert are 4c-2c-3.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame WIENER unit recenters the running filter") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationRunningRefs refs{};  // running refs start zeroed
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_WIENER;
+    // In-range taps (same values as the writeWienerFilter luma test).
+    rui.wiener_info.vfilter[0] = 3;
+    rui.wiener_info.vfilter[1] = -7;
+    rui.wiener_info.vfilter[2] = 15;
+    rui.wiener_info.hfilter[0] = -2;
+    rui.wiener_info.hfilter[1] = 4;
+    rui.wiener_info.hfilter[2] = -11;
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_SWITCHABLE, &fc, &refs, &rui, &w, 0);
+    // writeWienerFilter memcpy'd rui.wiener_info into refs.wiener_info[0].
+    for (int t = 0; t < 3; ++t) {
+        CHECK_EQ(refs.wiener_info[0].vfilter[t], rui.wiener_info.vfilter[t]);
+        CHECK_EQ(refs.wiener_info[0].hfilter[t], rui.wiener_info.hfilter[t]);
+    }
+}
