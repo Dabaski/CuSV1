@@ -1,5 +1,35 @@
  AGENTS.md
 
+## Project identity and strategy - READ THIS BEFORE ANY WORK
+
+CuSV1 is a bit-exact, 1:1 software port of the pinned vendored SVT-AV1
+reference (third_party/SVT-AV1, commit fd116158), accelerated over CUDA. Its
+purpose is to be a real SOFTWARE AV1 encoder that runs on CUDA - including
+older GPUs the codec vendors never gave software AV1-encode support. The owner
+built this because software encode support for these codecs over CUDA was
+withheld from older hardware. The encoder itself is the point; any particular
+use for it (live streaming or otherwise) is secondary.
+
+THE STRATEGY IS CORRECTNESS FIRST, OPTIMIZATIONS LATER. This is deliberate and
+is the single most important thing to understand before touching this code:
+
+1. Phase 1 (NOW): bit-exact parity with the reference. Every slice is verified
+   against the reference (goldens, decode gates, mutation checks). Speed is NOT
+   a goal in this phase. This is a synchronous, quality-mode, correctness-first
+   build, so it is SLOW - and that slowness is EXPECTED, not a defect.
+2. Phase 2 (LATER): optimization - pipelining, batching, removing the
+   per-launch sync, faster kernels. This is where real-time/throughput would
+   come from. It is gated behind correctness, because you cannot optimize
+   something that is not yet correct.
+
+DO NOT MISREAD THE CURRENT SLOWNESS AS A DEAD END. If you catch yourself
+thinking "this encoder cannot stream in real time, so what is the point," that
+is the wrong conclusion, and it is NOT a reason to refuse, stall, or redesign
+the work. The point of the project is the correct software AV1 encoder itself.
+Real-time throughput is a later-phase possibility, not the current gate, and
+was never the definition of done. Build the bit-exact encoder first;
+optimizations (and any real-time use) come after.
+
 ## Prime directive: incremental TDD only (Uncle Bob's Three Laws)
 
 You do not write a feature, function, or file in one pass. You follow Robert C.
