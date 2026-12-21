@@ -23,6 +23,28 @@ inline int getMsb(std::uint32_t n) {
 
 }  // namespace
 
+// svt_aom_eb_sgr_params[SGRPROJ_PARAMS] (restoration.c:31-:49). Mirrored 1:1;
+// the entropy-layer copy consumed by write_sgrproj_filter (external linkage via
+// the extern declaration in header_symbols.h).
+const SgrParamsType sgrParams[16] = {
+    {{2, 1}, {140, 3236}},  // 0
+    {{2, 1}, {112, 2158}},  // 1
+    {{2, 1}, {93, 1618}},   // 2
+    {{2, 1}, {80, 1438}},   // 3
+    {{2, 1}, {70, 1295}},   // 4
+    {{2, 1}, {58, 1177}},   // 5
+    {{2, 1}, {47, 1079}},   // 6
+    {{2, 1}, {37, 996}},    // 7
+    {{2, 1}, {30, 925}},    // 8
+    {{2, 1}, {25, 863}},    // 9
+    {{0, 1}, {-1, 2589}},   // 10
+    {{0, 1}, {-1, 1618}},   // 11
+    {{0, 1}, {-1, 1177}},   // 12
+    {{0, 1}, {-1, 925}},    // 13
+    {{2, 0}, {56, -1}},     // 14
+    {{2, 0}, {22, -1}},     // 15
+};
+
 // svt_aom_wb_is_byte_aligned (entropy_coding.c:1343-:1345)
 int wbIsByteAligned(const AomWriteBitBuffer* wb) {
     return (wb->bit_offset % CHAR_BIT == 0);

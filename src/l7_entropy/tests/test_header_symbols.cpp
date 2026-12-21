@@ -1659,3 +1659,52 @@ TEST_CASE("P4-1: encodeQuantization monochrome skips the U/V delta_q pair") {
         CHECK_EQ(h.bitAt(16), 0);  // using_qmatrix
     }
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-1a: the restoration coefficient data that the Wiener/SGRProj
+// serializers consume must equal the vendored reference exactly - bit-exactness
+// depends on every constant and every sgrParams row. The oracle is the
+// vendored restoration.h:90-:151 constants + restoration.c:31-:49 table,
+// transcribed test-side (never from the port under test). Ranges are
+// enumerated, not spot-checked (AGENTS.md R-series).
+// ---------------------------------------------------------------------------
+TEST_CASE("restoration coefficient data mirrors the vendored reference") {
+    // Wiener filter constants (restoration.h:116-:151).
+    CHECK_EQ(entropy::wienerWin, 7);
+    CHECK_EQ(entropy::wienerWinChroma, 5);
+    CHECK_EQ(entropy::wienerFiltTap0Minv, -5);
+    CHECK_EQ(entropy::wienerFiltTap0Maxv, 10);
+    CHECK_EQ(entropy::wienerFiltTap0SubexpK, 1);
+    CHECK_EQ(entropy::wienerFiltTap1Minv, -23);
+    CHECK_EQ(entropy::wienerFiltTap1Maxv, 8);
+    CHECK_EQ(entropy::wienerFiltTap1SubexpK, 2);
+    CHECK_EQ(entropy::wienerFiltTap2Minv, -17);
+    CHECK_EQ(entropy::wienerFiltTap2Maxv, 46);
+    CHECK_EQ(entropy::wienerFiltTap2SubexpK, 3);
+    // SGRProj constants (restoration.h:90-:108).
+    CHECK_EQ(entropy::sgrprojParamsBits, 4);
+    CHECK_EQ(entropy::sgrprojPrjMin0, -96);
+    CHECK_EQ(entropy::sgrprojPrjMax0, 31);
+    CHECK_EQ(entropy::sgrprojPrjMin1, -32);
+    CHECK_EQ(entropy::sgrprojPrjMax1, 95);
+    CHECK_EQ(entropy::sgrprojPrjSubexpK, 4);
+    // sgrParams table (restoration.c:31-:49), all 16 rows enumerated.
+    const entropy::SgrParamsType expectedSgr[16] = {
+        {{2, 1}, {140, 3236}}, {{2, 1}, {112, 2158}}, {{2, 1}, {93, 1618}},
+        {{2, 1}, {80, 1438}},  {{2, 1}, {70, 1295}},  {{2, 1}, {58, 1177}},
+        {{2, 1}, {47, 1079}},  {{2, 1}, {37, 996}},   {{2, 1}, {30, 925}},
+        {{2, 1}, {25, 863}},   {{0, 1}, {-1, 2589}},  {{0, 1}, {-1, 1618}},
+        {{0, 1}, {-1, 1177}},  {{0, 1}, {-1, 925}},   {{2, 0}, {56, -1}},
+        {{2, 0}, {22, -1}},
+    };
+    for (int ep = 0; ep < 16; ++ep) {
+        CHECK_EQ(entropy::sgrParams[ep].r[0], expectedSgr[ep].r[0]);
+        CHECK_EQ(entropy::sgrParams[ep].r[1], expectedSgr[ep].r[1]);
+        CHECK_EQ(entropy::sgrParams[ep].s[0], expectedSgr[ep].s[0]);
+        CHECK_EQ(entropy::sgrParams[ep].s[1], expectedSgr[ep].s[1]);
+    }
+    // Coefficient struct layouts (restoration.h:167-:175, definitions.h:1578-:1581).
+    CHECK_EQ(sizeof(entropy::WienerInfo), static_cast<std::size_t>(32));
+    CHECK_EQ(sizeof(entropy::SgrprojInfo), static_cast<std::size_t>(12));
+    CHECK_EQ(sizeof(entropy::SgrParamsType), static_cast<std::size_t>(16));
+}

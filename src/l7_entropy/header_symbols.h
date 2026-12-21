@@ -230,6 +230,60 @@ struct HdrRestorationInfo {
     int restoration_unit_size;
 };
 
+// ---------------------------------------------------------------------------
+// Restoration coefficient data (CDEF-4c). Mirrored 1:1 from the vendored
+// reference so the Wiener/SGRProj serializers in this layer consume the same
+// structures the reference entropy_coding.c writers use (write_wiener_filter
+// :4021-:4062, write_sgrproj_filter :4064-:4095). l10_filters owns the
+// search-side copies (restoration.h / restoration_pick.h); this is the
+// entropy-layer mirror, consistent with the port's existing cross-layer
+// duplication (the restore CDFs are likewise duplicated across l7/l16/l18).
+// ---------------------------------------------------------------------------
+
+// Wiener filter window + tap constants (restoration.h:116-:151).
+constexpr std::int32_t wienerWin = 7;  // WIENER_WIN = 2 * WIENER_HALFWIN + 1 (:116)
+constexpr std::int32_t wienerWinChroma = 5;  // WIENER_WIN_CHROMA = WIENER_WIN - 2 (:123)
+constexpr std::int32_t wienerFiltTap0Minv = -5;  // WIENER_FILT_TAP0_MINV (:141)
+constexpr std::int32_t wienerFiltTap0Maxv = 10;  // WIENER_FILT_TAP0_MAXV (:145)
+constexpr std::int32_t wienerFiltTap0SubexpK = 1;  // WIENER_FILT_TAP0_SUBEXP_K (:149)
+constexpr std::int32_t wienerFiltTap1Minv = -23;  // WIENER_FILT_TAP1_MINV (:142)
+constexpr std::int32_t wienerFiltTap1Maxv = 8;  // WIENER_FILT_TAP1_MAXV (:146)
+constexpr std::int32_t wienerFiltTap1SubexpK = 2;  // WIENER_FILT_TAP1_SUBEXP_K (:150)
+constexpr std::int32_t wienerFiltTap2Minv = -17;  // WIENER_FILT_TAP2_MINV (:143)
+constexpr std::int32_t wienerFiltTap2Maxv = 46;  // WIENER_FILT_TAP2_MAXV (:147)
+constexpr std::int32_t wienerFiltTap2SubexpK = 3;  // WIENER_FILT_TAP2_SUBEXP_K (:151)
+
+// SGRProj constants (restoration.h:90-:108).
+constexpr std::int32_t sgrprojParamsBits = 4;  // SGRPROJ_PARAMS_BITS (:90)
+constexpr std::int32_t sgrprojPrjMin0 = -96;  // SGRPROJ_PRJ_MIN0 (:101)
+constexpr std::int32_t sgrprojPrjMax0 = 31;  // SGRPROJ_PRJ_MAX0 (:102)
+constexpr std::int32_t sgrprojPrjMin1 = -32;  // SGRPROJ_PRJ_MIN1 (:103)
+constexpr std::int32_t sgrprojPrjMax1 = 95;  // SGRPROJ_PRJ_MAX1 (:104)
+constexpr std::int32_t sgrprojPrjSubexpK = 4;  // SGRPROJ_PRJ_SUBEXP_K (:106)
+
+// SgrParamsType (definitions.h:1578-:1581).
+struct SgrParamsType {
+    std::int32_t r[2];  // radii
+    std::int32_t s[2];  // sgr parameters for r[0] and r[1]
+};
+
+// WienerInfo (restoration.h:167-:170): two 8-tap filters (InterpKernel is
+// int16[8], SUBPEL_TAPS = WIENER_WIN + 1), each 16-byte aligned.
+struct alignas(16) WienerInfo {
+    std::int16_t vfilter[8];
+    std::int16_t hfilter[8];
+};
+
+// SgrprojInfo (restoration.h:172-:175).
+struct SgrprojInfo {
+    std::int32_t ep;
+    std::int32_t xqd[2];
+};
+
+// svt_aom_eb_sgr_params[SGRPROJ_PARAMS] (restoration.c:31-:49); the definition
+// lives in header_symbols.cpp.
+extern const SgrParamsType sgrParams[16];
+
 // QuantizationParams (av1_structs.h:339-:353) - the writer-consumed fields
 // (qindex[MAX_SEGMENTS] is not consumed by any span in this surface).
 struct HdrQuantizationParams {
