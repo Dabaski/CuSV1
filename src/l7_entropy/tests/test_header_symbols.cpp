@@ -1992,3 +1992,28 @@ TEST_CASE("loopRestorationWriteSbCoeffs RESTORE_NONE emits no bits") {
     entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_NONE, &fc, &refs, &rui, &w, 0);
     CHECK(entropy::odEcEncTell(&w.ec) == tellBefore);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2b-1: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// WIENER frame arm with a RESTORE_NONE unit. The reference writes the
+// wiener_restore_cdf symbol (unit_rtype != RESTORE_NONE, 2 symbols) for any
+// RESTORE_WIENER frame, so odEcEncTell must advance even when the unit is
+// NONE. The write_wiener_filter call (unit != NONE only) is 4c-2b-2.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs WIENER frame NONE unit emits the unit symbol") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_NONE;
+    entropy::RestorationRunningRefs refs{};
+    const int tellBefore = entropy::odEcEncTell(&w.ec);
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_WIENER, &fc, &refs, &rui, &w, 0);
+    CHECK(entropy::odEcEncTell(&w.ec) > tellBefore);
+}

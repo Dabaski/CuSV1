@@ -283,18 +283,24 @@ void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojI
 
 // loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154). The
 // RESTORE_NONE frame type returns before coding anything (the reference's
-// first statement). The SWITCHABLE/WIENER/SGRPROJ arms land in 4c-2b/4c-2c;
-// the parameters they will consume are voided for /W4 /WX until then.
+// first statement). The WIENER frame arm's symbol write lands in 4c-2b-1; its
+// write_wiener_filter call, the SGRPROJ arm and the SWITCHABLE arm land in
+// 4c-2b-2/4c-2c, and the parameters they will consume stay voided for /W4 /WX
+// until then.
 void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext* frame_context,
                                   RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
                                   AomWriter* w, std::int32_t plane) {
-    (void)frame_context;
     (void)refs;
-    (void)rui;
-    (void)w;
     (void)plane;
     if (frame_rtype == HD_RESTORE_NONE) {
         return;
+    }
+    if (frame_rtype == HD_RESTORE_WIENER) {
+        // entropy_coding.c:4131-:4135: a RESTORE_WIENER frame always codes the
+        // wiener_restore_cdf symbol (unit_rtype != RESTORE_NONE, 2 symbols);
+        // the write_wiener_filter call for a non-NONE unit is 4c-2b-2.
+        odEcWriteSymbol(w, rui->restoration_type != HD_RESTORE_NONE,
+                        frame_context->wiener_restore_cdf, 2);
     }
 }
 
