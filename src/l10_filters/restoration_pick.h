@@ -664,15 +664,18 @@ struct RestSegPcs {
 void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
     RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index);
 
-// CDEF-4b brick 1: the first drive of the landed restoration segment search
-// over a real recon frame, from OUTSIDE the hand-built fixtures - the
-// encode-loop wiring seam. Builds the carriers the way the session will
-// (bordered copies of the tight-stride recon), runs restorationSegSearch, and
-// reports the per-plane restoration type through outType. outPcs receives the
-// rest_extend_flag state the search produced. Returns false only if the
-// search could not run. Structural oracle for now (the search runs + sets the
-// extend flag); the decode gate is CDEF-4d.
+// CDEF-4b: the drive of the landed restoration search over a real recon
+// frame, from OUTSIDE the hand-built fixtures - the encode-loop wiring seam.
+// Builds the carriers the way the session will (bordered copies of the
+// tight-stride recon as org_fts, the tight-stride input as src), runs
+// restorationSegSearch then restFinishSearch (the rest_process.c:325/:339
+// contract: seg search, then finish once all segments are searched), and
+// reports the per-plane frame restoration type through outType. outPcs
+// receives the rest_extend_flag state the search produced. Returns false only
+// if the search could not run. The apply (the filtered recon) is the next
+// brick; the decode gate is CDEF-4d.
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
+    const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
     std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]);
 

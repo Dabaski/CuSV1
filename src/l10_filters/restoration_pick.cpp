@@ -1932,6 +1932,7 @@ std::int64_t driveSsePart(const RestFrame* a, const RestFrame* b, std::int32_t p
 } // namespace
 
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
+    const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
     std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]) {
     const std::int32_t cw = width / 2; // 4:2:0 chroma
@@ -1955,12 +1956,14 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     auto framePtr = [&](std::vector<std::uint8_t>& v, std::int32_t st) {
         return v.data() + (std::size_t)pad * st + pad;
     };
+    // org_fts (the frame to show) is the recon; src (the distortion target the
+    // filters recover toward) is the input (rest_process.c:305-:310).
     fill(reconY, strideY, width, height, strideL, orgY);
-    fill(reconY, strideY, width, height, strideL, srcY);
+    fill(inputY, strideY, width, height, strideL, srcY);
     fill(reconU, strideU, cw, ch, strideC, orgU);
-    fill(reconU, strideU, cw, ch, strideC, srcU);
+    fill(inputU, strideU, cw, ch, strideC, srcU);
     fill(reconV, strideV, cw, ch, strideC, orgV);
-    fill(reconV, strideV, cw, ch, strideC, srcV);
+    fill(inputV, strideV, cw, ch, strideC, srcV);
     trialY.assign((std::size_t)strideL * (height + 2 * pad), 0);
     trialU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
     trialV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
@@ -1997,6 +2000,10 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         cm.rstInfo[p].boundaries.stripe_boundary_above = bnd.data();
         cm.rstInfo[p].boundaries.stripe_boundary_below = bnd.data();
     }
+    // the finish search's copy_unit_info writes the winner into rst_info
+    // .unit_info (restoration_pick.c:1811); one unit per plane at unit size 64.
+    restoration::RestorationUnitInfo unitInfos[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) cm.rstInfo[p].unitInfo = unitInfos[p];
 
     RestFrame orgFts{}, srcF{}, trialF{};
     orgFts.buf[0] = framePtr(orgY, strideL);
@@ -2036,6 +2043,15 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
 
     restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+
+    // CDEF-4b brick 2: the finish search (rest_process.c:339). It reads the
+    // seg search's per-unit results out of rusi_picture and picks the
+    // per-plane winner over NONE/WIENER/SGRPROJ into rst_info
+    // .frame_restoration_type (restoration_pick.c:1561-:1646).
+    RestFinishPcs finishPcs{};
+    RestUnitSearchInfo rusiBuf[1]; // ntiles[0] == unitsPerTile == 1
+    for (std::int32_t p = 0; p < 3; ++p) finishPcs.rusiPicture[p] = rusiPic[p];
+    restFinishSearch(&finishPcs, &cm, &mb, rusiBuf);
 
     // Report the structural result: the extend flags the search set + the
     // per-plane restoration type.

@@ -2242,7 +2242,76 @@ TEST_CASE("CDEF-4b restorationDriveFrame runs the search over a recon frame") {
         }
     P::RestSegPcs pcs{};
     std::int32_t type[3] = {-1, -1, -1};
-    bool ok = P::restorationDriveFrame(y.data(), u.data(), v.data(), w, cw, cw, w, h, &pcs, type);
+    bool ok = P::restorationDriveFrame(y.data(), u.data(), v.data(), y.data(), u.data(), v.data(), w, cw, cw, w, h,
+        &pcs, type);
     CHECK(ok);
     CHECK(pcs.restExtendFlag[0] == true);
+}
+
+// CDEF-4b brick 2: the drive runs the FINISH search after the segment search
+// (rest_process.c:339, the rest_finish_search arm of the rest kernel). The seg
+// search alone leaves the frame type unset; the finish search picks the
+// per-plane winner over NONE/WIENER/SGRPROJ (restoration_pick.c:1561-:1646).
+// (a) input == recon: the finish search runs, nothing beats RESTORE_NONE.
+// (b) degraded recon (smooth input + strong pseudo-random noise): the filters
+// have something to recover, so a non-NONE type wins on luma.
+TEST_CASE("CDEF-4b restorationDriveFrame runs the finish search") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 64, h = 64, cw = 32, ch = 32;
+    // (a) input == recon -> all NONE
+    {
+        std::vector<std::uint8_t> y((std::size_t)w * h), u((std::size_t)cw * ch), v((std::size_t)cw * ch);
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c)
+                y[(std::size_t)r * w + c] = static_cast<std::uint8_t>((r + c) & 0x7F);
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                u[(std::size_t)r * cw + c] = static_cast<std::uint8_t>((r + c) & 0x7F);
+                v[(std::size_t)r * cw + c] = static_cast<std::uint8_t>((r + c) & 0x7F);
+            }
+        P::RestSegPcs pcs{};
+        std::int32_t type[3] = {-1, -1, -1};
+        bool ok = P::restorationDriveFrame(y.data(), u.data(), v.data(), y.data(), u.data(), v.data(), w, cw, cw, w, h,
+            &pcs, type);
+        CHECK(ok);
+        CHECK(type[0] == R::RESTORE_NONE);
+        CHECK(type[1] == R::RESTORE_NONE);
+        CHECK(type[2] == R::RESTORE_NONE);
+    }
+    // (b) degraded recon -> a filter wins the finish search on luma
+    {
+        std::vector<std::uint8_t> inY((std::size_t)w * h), inU((std::size_t)cw * ch), inV((std::size_t)cw * ch);
+        std::vector<std::uint8_t> recY((std::size_t)w * h), recU((std::size_t)cw * ch), recV((std::size_t)cw * ch);
+        unsigned seed = 12345u;
+        auto rnd = [&seed]() {
+            seed = seed * 1103515245u + 12345u;
+            return static_cast<int>((seed >> 16) & 0x7FFF);
+        };
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c) {
+                const int base = (r + c) / 2; // smooth low-frequency target, 0..63
+                inY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(base);
+                int val = base + (rnd() % 161) - 80; // strong uncorrelated noise
+                val = val < 0 ? 0 : (val > 255 ? 255 : val);
+                recY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(val);
+            }
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                const int base = (r + c) / 2;
+                inU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+                inV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+                int val = base + (rnd() % 161) - 80;
+                val = val < 0 ? 0 : (val > 255 ? 255 : val);
+                recU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+                recV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+            }
+        P::RestSegPcs pcs{};
+        std::int32_t type[3] = {-1, -1, -1};
+        bool ok = P::restorationDriveFrame(recY.data(), recU.data(), recV.data(), inY.data(), inU.data(), inV.data(),
+            w, cw, cw, w, h, &pcs, type);
+        CHECK(ok);
+        // the finish search picked a filter on luma (the noise is recoverable)
+        CHECK(type[0] != R::RESTORE_NONE);
+    }
 }
