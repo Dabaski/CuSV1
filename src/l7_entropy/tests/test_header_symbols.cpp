@@ -1708,3 +1708,148 @@ TEST_CASE("restoration coefficient data mirrors the vendored reference") {
     CHECK_EQ(sizeof(entropy::SgrprojInfo), static_cast<std::size_t>(12));
     CHECK_EQ(sizeof(entropy::SgrParamsType), static_cast<std::size_t>(16));
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-1b: write_wiener_filter (entropy_coding.c:4021-:4062). Luma
+// (wiener_win == WIENER_WIN) codes vfilter[0..2] + hfilter[0..2] as six
+// refsubexpfins; chroma codes vfilter[1..2] + hfilter[1..2] as four (tap0
+// asserted zero). Each coded tap is verified bit-for-bit through the EC reader
+// against the recenter + subexpfin oracle; the trailing svt_memcpy(ref, info)
+// is verified by ref == info afterwards.
+// ---------------------------------------------------------------------------
+
+// Walk one refsubexpfin through the EC reader in lockstep with the oracle:
+// recenter (oracle), then the subexpfin rung structure. Generalizes the
+// writePrimitiveSubexpfin reader walk to arbitrary k - the "3 * a" tail
+// threshold is structural, only b = (i ? k + i - 1 : k) depends on k.
+static void checkRefsubexpfinViaReader(entropy::AomReader* r, std::uint16_t n, std::uint16_t k,
+                                       std::uint16_t ref, std::uint16_t v) {
+    const std::uint16_t rec = oracleRecenterFiniteNonneg(n, ref, v);
+    int i = 0, mk = 0;
+    while (1) {
+        const int b = (i ? (int)k + i - 1 : (int)k);
+        const int a = 1 << b;
+        if (n <= mk + 3 * a) {
+            const int l = oracleGetMsb((std::uint32_t)(n - mk - 1)) + 1;
+            const int m = (1 << l) - (n - mk);
+            const int vv = (int)rec - mk;
+            if (vv < m) {
+                if (l - 1 > 0) {
+                    CHECK_EQ(entropy::readLiteralBits(r, l - 1), vv);
+                }
+            } else {
+                CHECK_EQ(entropy::readLiteralBits(r, l - 1), m + ((vv - m) >> 1));
+                CHECK_EQ(entropy::odEcReadBit(r), (vv - m) & 1);
+            }
+            break;
+        } else {
+            const int t = ((int)rec >= mk + a);
+            CHECK_EQ(entropy::odEcReadBit(r), t);
+            if (t) {
+                ++i;
+                mk += a;
+            } else {
+                if (b > 0) {
+                    CHECK_EQ(entropy::readLiteralBits(r, b), (int)rec - mk);
+                }
+                break;
+            }
+        }
+    }
+}
+
+TEST_CASE("writeWienerFilter luma case bits vs oracle via reader") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::WienerInfo info{};
+    entropy::WienerInfo ref{};
+    // In-range taps: tap0 [-5,10], tap1 [-23,8], tap2 [-17,46].
+    info.vfilter[0] = 3;
+    info.vfilter[1] = -7;
+    info.vfilter[2] = 15;
+    info.hfilter[0] = -2;
+    info.hfilter[1] = 4;
+    info.hfilter[2] = -11;
+    // A different reference filter to exercise the recenter path.
+    ref.vfilter[0] = -1;
+    ref.vfilter[1] = 2;
+    ref.vfilter[2] = -5;
+    ref.hfilter[0] = 6;
+    ref.hfilter[1] = 0;
+    ref.hfilter[2] = 30;
+    // writeWienerFilter recenters against its ref argument, then memcpy's
+    // info into it. Pass a work copy so the oracle helper calls below still
+    // see the original reference filter (svt_memcpy is checked via refWork).
+    entropy::WienerInfo refWork = ref;
+    entropy::writeWienerFilter(entropy::wienerWin, &info, &refWork, &w);
+    entropy::odEcStopEncode(&w);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    // Stream order: vfilter tap0/1/2 then hfilter tap0/1/2.
+    checkRefsubexpfinViaReader(&r, 16, 1, (std::uint16_t)(ref.vfilter[0] - entropy::wienerFiltTap0Minv),
+                               (std::uint16_t)(info.vfilter[0] - entropy::wienerFiltTap0Minv));
+    checkRefsubexpfinViaReader(&r, 32, 2, (std::uint16_t)(ref.vfilter[1] - entropy::wienerFiltTap1Minv),
+                               (std::uint16_t)(info.vfilter[1] - entropy::wienerFiltTap1Minv));
+    checkRefsubexpfinViaReader(&r, 64, 3, (std::uint16_t)(ref.vfilter[2] - entropy::wienerFiltTap2Minv),
+                               (std::uint16_t)(info.vfilter[2] - entropy::wienerFiltTap2Minv));
+    checkRefsubexpfinViaReader(&r, 16, 1, (std::uint16_t)(ref.hfilter[0] - entropy::wienerFiltTap0Minv),
+                               (std::uint16_t)(info.hfilter[0] - entropy::wienerFiltTap0Minv));
+    checkRefsubexpfinViaReader(&r, 32, 2, (std::uint16_t)(ref.hfilter[1] - entropy::wienerFiltTap1Minv),
+                               (std::uint16_t)(info.hfilter[1] - entropy::wienerFiltTap1Minv));
+    checkRefsubexpfinViaReader(&r, 64, 3, (std::uint16_t)(ref.hfilter[2] - entropy::wienerFiltTap2Minv),
+                               (std::uint16_t)(info.hfilter[2] - entropy::wienerFiltTap2Minv));
+    // svt_memcpy(ref_wiener_info, wiener_info, sizeof): refWork now equals info.
+    for (int t = 0; t < 8; ++t) {
+        CHECK_EQ(refWork.vfilter[t], info.vfilter[t]);
+        CHECK_EQ(refWork.hfilter[t], info.hfilter[t]);
+    }
+}
+
+TEST_CASE("writeWienerFilter chroma case bits vs oracle via reader") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::WienerInfo info{};
+    entropy::WienerInfo ref{};
+    // Chroma (wiener_win == WIENER_WIN_CHROMA): tap0 asserted zero, so only
+    // vfilter[1..2] + hfilter[1..2] are coded.
+    info.vfilter[0] = 0;
+    info.vfilter[entropy::wienerWin - 1] = 0;
+    info.hfilter[0] = 0;
+    info.hfilter[entropy::wienerWin - 1] = 0;
+    info.vfilter[1] = -7;
+    info.vfilter[2] = 15;
+    info.hfilter[1] = 4;
+    info.hfilter[2] = -11;
+    ref.vfilter[1] = 2;
+    ref.vfilter[2] = -5;
+    ref.hfilter[1] = 0;
+    ref.hfilter[2] = 30;
+    // Pass a work copy so the oracle helper calls below still see the original
+    // reference filter (writeWienerFilter memcpy's info into its ref argument).
+    entropy::WienerInfo refWork = ref;
+    entropy::writeWienerFilter(entropy::wienerWinChroma, &info, &refWork, &w);
+    entropy::odEcStopEncode(&w);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    // Stream order: vfilter tap1/2 then hfilter tap1/2 (tap0 skipped).
+    checkRefsubexpfinViaReader(&r, 32, 2, (std::uint16_t)(ref.vfilter[1] - entropy::wienerFiltTap1Minv),
+                               (std::uint16_t)(info.vfilter[1] - entropy::wienerFiltTap1Minv));
+    checkRefsubexpfinViaReader(&r, 64, 3, (std::uint16_t)(ref.vfilter[2] - entropy::wienerFiltTap2Minv),
+                               (std::uint16_t)(info.vfilter[2] - entropy::wienerFiltTap2Minv));
+    checkRefsubexpfinViaReader(&r, 32, 2, (std::uint16_t)(ref.hfilter[1] - entropy::wienerFiltTap1Minv),
+                               (std::uint16_t)(info.hfilter[1] - entropy::wienerFiltTap1Minv));
+    checkRefsubexpfinViaReader(&r, 64, 3, (std::uint16_t)(ref.hfilter[2] - entropy::wienerFiltTap2Minv),
+                               (std::uint16_t)(info.hfilter[2] - entropy::wienerFiltTap2Minv));
+    for (int t = 0; t < 8; ++t) {
+        CHECK_EQ(refWork.vfilter[t], info.vfilter[t]);
+        CHECK_EQ(refWork.hfilter[t], info.hfilter[t]);
+    }
+}

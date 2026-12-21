@@ -216,6 +216,43 @@ int countPrimitiveRefsubexpfin(std::uint16_t n, std::uint16_t k, std::uint16_t r
     return countPrimitiveSubexpfin(n, k, recenterFiniteNonneg(n, ref, v));
 }
 
+// write_wiener_filter (entropy_coding.c:4021-:4062)
+void writeWienerFilter(std::int32_t win, const WienerInfo* wienerInfo, WienerInfo* refWienerInfo, AomWriter* wb) {
+    if (win == wienerWin) {
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap0Maxv - wienerFiltTap0Minv + 1),
+                                   (std::uint16_t)wienerFiltTap0SubexpK,
+                                   (std::uint16_t)(refWienerInfo->vfilter[0] - wienerFiltTap0Minv),
+                                   (std::uint16_t)(wienerInfo->vfilter[0] - wienerFiltTap0Minv));
+    } else {
+        assert(wienerInfo->vfilter[0] == 0 && wienerInfo->vfilter[wienerWin - 1] == 0);
+    }
+    writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap1Maxv - wienerFiltTap1Minv + 1),
+                               (std::uint16_t)wienerFiltTap1SubexpK,
+                               (std::uint16_t)(refWienerInfo->vfilter[1] - wienerFiltTap1Minv),
+                               (std::uint16_t)(wienerInfo->vfilter[1] - wienerFiltTap1Minv));
+    writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap2Maxv - wienerFiltTap2Minv + 1),
+                               (std::uint16_t)wienerFiltTap2SubexpK,
+                               (std::uint16_t)(refWienerInfo->vfilter[2] - wienerFiltTap2Minv),
+                               (std::uint16_t)(wienerInfo->vfilter[2] - wienerFiltTap2Minv));
+    if (win == wienerWin) {
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap0Maxv - wienerFiltTap0Minv + 1),
+                                   (std::uint16_t)wienerFiltTap0SubexpK,
+                                   (std::uint16_t)(refWienerInfo->hfilter[0] - wienerFiltTap0Minv),
+                                   (std::uint16_t)(wienerInfo->hfilter[0] - wienerFiltTap0Minv));
+    } else {
+        assert(wienerInfo->hfilter[0] == 0 && wienerInfo->hfilter[wienerWin - 1] == 0);
+    }
+    writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap1Maxv - wienerFiltTap1Minv + 1),
+                               (std::uint16_t)wienerFiltTap1SubexpK,
+                               (std::uint16_t)(refWienerInfo->hfilter[1] - wienerFiltTap1Minv),
+                               (std::uint16_t)(wienerInfo->hfilter[1] - wienerFiltTap1Minv));
+    writePrimitiveRefsubexpfin(wb, (std::uint16_t)(wienerFiltTap2Maxv - wienerFiltTap2Minv + 1),
+                               (std::uint16_t)wienerFiltTap2SubexpK,
+                               (std::uint16_t)(refWienerInfo->hfilter[2] - wienerFiltTap2Minv),
+                               (std::uint16_t)(wienerInfo->hfilter[2] - wienerFiltTap2Minv));
+    std::memcpy(refWienerInfo, wienerInfo, sizeof(*wienerInfo));
+}
+
 // write_delta_q (entropy_coding.c:2365-:2372)
 void writeDeltaQ(AomWriteBitBuffer* wb, std::int32_t delta_q) {
     if (delta_q != 0) {

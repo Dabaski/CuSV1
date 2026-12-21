@@ -198,6 +198,11 @@ void wbWriteSignedPrimitiveRefsubexpfin(AomWriteBitBuffer* wb, std::uint16_t n, 
 // svt_aom_count_primitive_refsubexpfin (:2992-:2994)
 int countPrimitiveRefsubexpfin(std::uint16_t n, std::uint16_t k, std::uint16_t ref, std::uint16_t v);
 
+struct WienerInfo;  // defined in the restoration coefficient block below
+
+// write_wiener_filter (:4021-:4062)
+void writeWienerFilter(std::int32_t win, const WienerInfo* wienerInfo, WienerInfo* refWienerInfo, AomWriter* wb);
+
 // write_delta_q (:2365-:2372)
 void writeDeltaQ(AomWriteBitBuffer* wb, std::int32_t delta_q);
 
