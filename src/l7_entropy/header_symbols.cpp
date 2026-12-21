@@ -314,6 +314,14 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
             writeSgrprojFilter(&rui->sgrproj_info, &refs->sgrproj_info[plane], w);
         }
     }
+    if (frame_rtype == HD_RESTORE_SWITCHABLE) {
+        // entropy_coding.c:4113-:4117: a RESTORE_SWITCHABLE frame codes the
+        // unit's restoration type itself (unit_rtype, not a boolean) against
+        // switchable_restore_cdf over RESTORE_SWITCHABLE_TYPES symbols. The
+        // per-unit filter switch is 4c-2c-2/4c-2c-3.
+        odEcWriteSymbol(w, rui->restoration_type, frame_context->switchable_restore_cdf,
+                        RESTORE_SWITCHABLE_TYPES);
+    }
 }
 
 // write_delta_q (entropy_coding.c:2365-:2372)

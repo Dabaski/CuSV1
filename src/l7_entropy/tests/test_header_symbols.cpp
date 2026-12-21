@@ -2090,3 +2090,29 @@ TEST_CASE("loopRestorationWriteSbCoeffs SGRPROJ frame SGRPROJ unit recenters the
     CHECK_EQ(refs.sgrproj_info[0].xqd[0], rui.sgrproj_info.xqd[0]);
     CHECK_EQ(refs.sgrproj_info[0].xqd[1], rui.sgrproj_info.xqd[1]);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2c-1: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// SWITCHABLE frame arm. The reference codes the unit's restoration type itself
+// (unit_rtype, not a boolean) against switchable_restore_cdf over
+// RESTORE_SWITCHABLE_TYPES symbols (entropy_coding.c:4113-:4117), so a
+// SWITCHABLE frame always emits the unit-type symbol even for a NONE unit.
+// The per-unit filter switch is 4c-2c-2/4c-2c-3.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame emits the unit-type symbol") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_NONE;
+    entropy::RestorationRunningRefs refs{};
+    const int tellBefore = entropy::odEcEncTell(&w.ec);
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_SWITCHABLE, &fc, &refs, &rui, &w, 0);
+    CHECK(entropy::odEcEncTell(&w.ec) > tellBefore);
+}
