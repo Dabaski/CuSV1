@@ -284,8 +284,8 @@ void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojI
 // loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154). The
 // RESTORE_NONE frame type returns before coding anything (the reference's
 // first statement). The WIENER frame arm (symbol + write_wiener_filter for a
-// non-NONE unit) landed in 4c-2b-1/4c-2b-2; the SGRPROJ arm and the
-// SWITCHABLE arm land in 4c-2b-3/4c-2c.
+// non-NONE unit) landed in 4c-2b-1/4c-2b-2; the SGRPROJ frame arm (symbol +
+// write_sgrproj_filter) landed in 4c-2b-3; the SWITCHABLE arm lands in 4c-2c.
 void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext* frame_context,
                                   RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
                                   AomWriter* w, std::int32_t plane) {
@@ -302,6 +302,16 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
         if (unitIsWiener) {
             const std::int32_t win = (plane > 0) ? wienerWinChroma : wienerWin;
             writeWienerFilter(win, &rui->wiener_info, &refs->wiener_info[plane], w);
+        }
+    }
+    if (frame_rtype == HD_RESTORE_SGRPROJ) {
+        // entropy_coding.c:4142-:4153: a RESTORE_SGRPROJ frame codes the
+        // sgrproj_restore_cdf symbol (unit_rtype != RESTORE_NONE, 2 symbols),
+        // then calls write_sgrproj_filter only when the unit is not NONE.
+        const bool unitIsSgrproj = (rui->restoration_type != HD_RESTORE_NONE);
+        odEcWriteSymbol(w, unitIsSgrproj, frame_context->sgrproj_restore_cdf, 2);
+        if (unitIsSgrproj) {
+            writeSgrprojFilter(&rui->sgrproj_info, &refs->sgrproj_info[plane], w);
         }
     }
 }

@@ -2055,3 +2055,38 @@ TEST_CASE("loopRestorationWriteSbCoeffs WIENER frame WIENER unit recenters the r
         CHECK_EQ(refs.wiener_info[0].hfilter[t], rui.wiener_info.hfilter[t]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2b-3: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// SGRPROJ frame arm with a non-NONE unit. The reference codes the
+// sgrproj_restore_cdf symbol and then calls write_sgrproj_filter
+// (&rui->sgrproj_info, &ctx->sgrproj_info[plane], w) only when the unit is
+// not RESTORE_NONE (entropy_coding.c:4142-:4153). write_sgrproj_filter
+// memcpy's the unit filter into the running ref (4c-1c), so after the call
+// refs.sgrproj_info[plane] must equal rui.sgrproj_info. A NONE unit never
+// calls it and leaves the running ref zeroed - that contrast makes the check
+// discriminating.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs SGRPROJ frame SGRPROJ unit recenters the running filter") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationRunningRefs refs{};  // running refs start zeroed
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_SGRPROJ;
+    // ep 0 carries r = {2, 1}: both radii nonzero, so both xqd offsets are
+    // coded. In-range: PRJ0 [-96,31], PRJ1 [-32,95] (both-radius test values).
+    rui.sgrproj_info.ep = 0;
+    rui.sgrproj_info.xqd[0] = 10;
+    rui.sgrproj_info.xqd[1] = 20;
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_SGRPROJ, &fc, &refs, &rui, &w, 0);
+    // writeSgrprojFilter memcpy'd rui.sgrproj_info into refs.sgrproj_info[0].
+    CHECK_EQ(refs.sgrproj_info[0].xqd[0], rui.sgrproj_info.xqd[0]);
+    CHECK_EQ(refs.sgrproj_info[0].xqd[1], rui.sgrproj_info.xqd[1]);
+}
