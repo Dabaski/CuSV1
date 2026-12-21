@@ -1929,7 +1929,70 @@ std::int64_t driveSsePart(const RestFrame* a, const RestFrame* b, std::int32_t p
     return sse;
 }
 
+// CDEF-4b brick 3: the apply walls. CopyFun is a plain function pointer, so
+// the per-plane copy functions hardcode their plane and read the plane buffers
+// from the DriveFrameBufs structs the drive passes as the opaque frame pointers
+// (restoration.c:1158-:1160, :1219).
+struct DriveFrameBufs {
+    std::uint8_t* bufs[3];   // crop-region plane pointers
+    std::int32_t strides[2]; // [is_uv]
+    std::int32_t cropW[2];
+    std::int32_t cropH[2];
+};
+
+void driveCopyPlane(void* srcP, void* dstP, int plane) {
+    auto* s = static_cast<DriveFrameBufs*>(srcP);
+    auto* d = static_cast<DriveFrameBufs*>(dstP);
+    const int isUv = plane > 0;
+    const std::int32_t w = d->cropW[isUv];
+    const std::int32_t h = d->cropH[isUv];
+    for (std::int32_t r = 0; r < h; ++r)
+        std::memcpy(d->bufs[plane] + (std::size_t)r * d->strides[isUv],
+            s->bufs[plane] + (std::size_t)r * s->strides[isUv], (std::size_t)w);
+}
+void driveCopyY(void* src, void* dst) { driveCopyPlane(src, dst, 0); }
+void driveCopyU(void* src, void* dst) { driveCopyPlane(src, dst, 1); }
+void driveCopyV(void* src, void* dst) { driveCopyPlane(src, dst, 2); }
+
+// the dst realloc alloc wall (restoration.c:1166-:1178): the drive
+// pre-allocates the dst buffers (l10 has no frame allocator), so the wall is a
+// no-op reporting success (named deviation: the reference's SVT realloc has no
+// l10 counterpart).
+std::int32_t driveReallocFrameBuffer(void* dst, std::int32_t width, std::int32_t height, std::int32_t subsamplingX,
+    std::int32_t subsamplingY, std::int32_t useHighbitdepth, std::int32_t border, std::int32_t byteAlignment) {
+    (void)dst;
+    (void)width;
+    (void)height;
+    (void)subsamplingX;
+    (void)subsamplingY;
+    (void)useHighbitdepth;
+    (void)border;
+    (void)byteAlignment;
+    return 0;
+}
+
+// FilterUnitFn is the 17-argument callback; the landed loopRestorationFilterUnit
+// carries the trailing defaulted highbd_convolve (restoration.h:428), so it
+// cannot be a FilterUnitFn directly. This adapter forwards with nullptr (the
+// 8-bit path does not use the highbd convolve wall).
+void driveFilterUnit(std::uint8_t needBounadaries, const restoration::RestorationTileLimits* limits,
+    const restoration::RestorationUnitInfo* rui, const restoration::RestorationStripeBoundaries* rsb,
+    restoration::RestorationLineBuffers* rlbs, const restoration::Av1PixelRect* tile_rect, std::int32_t tileStripe0,
+    std::int32_t ssX, std::int32_t ssY, std::int32_t highbd, std::int32_t bitDepth, std::uint8_t* data8,
+    std::int32_t stride, std::uint8_t* dst8, std::int32_t dstStride, std::int32_t* tmpbuf,
+    std::int32_t optimizedLr) {
+    restoration::loopRestorationFilterUnit(needBounadaries, limits, rui, rsb, rlbs, tile_rect, tileStripe0, ssX, ssY,
+        highbd, bitDepth, data8, stride, dst8, dstStride, tmpbuf, optimizedLr, nullptr);
+}
+
 } // namespace
+
+// AOM_RESTORATION_FRAME_BORDER (reference restoration.h:29).
+constexpr std::int32_t kAomRestorationFrameBorder = 32;
+// RESTORATION_BORDER (reference restoration.h:64).
+constexpr std::int32_t kRestorationBorder = 3;
+// num_planes (restoration.c:1157, av1_num_planes(cm)).
+constexpr std::int32_t kNumPlanes = 3;
 
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
@@ -2053,6 +2116,88 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     for (std::int32_t p = 0; p < 3; ++p) finishPcs.rusiPicture[p] = rusiPic[p];
     restFinishSearch(&finishPcs, &cm, &mb, rusiBuf);
 
+    // CDEF-4b brick 3: the apply (rest_process.c:346). Build the frame-walker
+    // walls and run loopRestorationFilterFrame over the recon. The dst buffers
+    // are pre-allocated (the realloc wall is a no-op); the frame buffers are
+    // fresh bordered copies of the recon; the per-plane copy funs write the
+    // filtered dst back into the frame buffers; the filtered crop regions are
+    // then written back over the tight-stride recon (the reference's
+    // frame_to_show in-place semantics).
+    {
+        const std::int32_t dstPad = kAomRestorationFrameBorder; // 32, restoration.c:1172
+        const std::int32_t dstStrideL = width + 2 * dstPad;
+        const std::int32_t dstStrideC = cw + 2 * dstPad;
+        std::vector<std::uint8_t> dstY((std::size_t)dstStrideL * (height + 2 * dstPad), 0);
+        std::vector<std::uint8_t> dstU((std::size_t)dstStrideC * (ch + 2 * dstPad), 0);
+        std::vector<std::uint8_t> dstV((std::size_t)dstStrideC * (ch + 2 * dstPad), 0);
+        std::vector<std::uint8_t> appY, appU, appV; // fresh bordered recon copies
+        fill(reconY, strideY, width, height, strideL, appY);
+        fill(reconU, strideU, cw, ch, strideC, appU);
+        fill(reconV, strideV, cw, ch, strideC, appV);
+
+        DriveFrameBufs dstBufs{}, frameBufs{};
+        dstBufs.bufs[0] = dstY.data() + (std::size_t)dstPad * dstStrideL + dstPad;
+        dstBufs.bufs[1] = dstU.data() + (std::size_t)dstPad * dstStrideC + dstPad;
+        dstBufs.bufs[2] = dstV.data() + (std::size_t)dstPad * dstStrideC + dstPad;
+        dstBufs.strides[0] = dstStrideL;
+        dstBufs.strides[1] = dstStrideC;
+        dstBufs.cropW[0] = width;
+        dstBufs.cropW[1] = cw;
+        dstBufs.cropH[0] = height;
+        dstBufs.cropH[1] = ch;
+        frameBufs.bufs[0] = framePtr(appY, strideL);
+        frameBufs.bufs[1] = framePtr(appU, strideC);
+        frameBufs.bufs[2] = framePtr(appV, strideC);
+        frameBufs.strides[0] = strideL;
+        frameBufs.strides[1] = strideC;
+        frameBufs.cropW[0] = width;
+        frameBufs.cropW[1] = cw;
+        frameBufs.cropH[0] = height;
+        frameBufs.cropH[1] = ch;
+
+        RestFrameWalkerWalls w{};
+        w.cm = &cm;
+        w.rstFrame = &dstBufs;
+        w.rstFrameBuffers[0] = dstBufs.bufs[0];
+        w.rstFrameBuffers[1] = dstBufs.bufs[1];
+        w.rstFrameBuffers[2] = dstBufs.bufs[2];
+        w.rstFrameStrides[0] = dstStrideL;
+        w.rstFrameStrides[1] = dstStrideC;
+        w.frame = &frameBufs;
+        w.frameBuffers[0] = frameBufs.bufs[0];
+        w.frameBuffers[1] = frameBufs.bufs[1];
+        w.frameBuffers[2] = frameBufs.bufs[2];
+        w.frameStrides[0] = strideL;
+        w.frameStrides[1] = strideC;
+        w.cropWidths[0] = width;
+        w.cropWidths[1] = cw;
+        w.cropHeights[0] = height;
+        w.cropHeights[1] = ch;
+        w.byteAlignment = 0;
+        w.rstTmpbuf = tmpbuf.data();
+        w.optimizedLr = 0;
+        w.reallocFrameBuffer = &driveReallocFrameBuffer;
+        w.copyFun[0] = &driveCopyY;
+        w.copyFun[1] = &driveCopyU;
+        w.copyFun[2] = &driveCopyV;
+        w.filterUnit = &driveFilterUnit;
+        w.forEachRestUnit = &foreachRestUnitInFrame;
+
+        loopRestorationFilterFrame(tmpbuf.data(), w);
+
+        // write the filtered crop regions back over the tight-stride recon.
+        auto writeBack = [&](std::vector<std::uint8_t>& src, std::int32_t srcStride, std::uint8_t* out,
+            std::int32_t outStride, std::int32_t bw, std::int32_t bh) {
+            const std::uint8_t* f = src.data() + (std::size_t)pad * srcStride + pad;
+            for (std::int32_t r = 0; r < bh; ++r)
+                for (std::int32_t c = 0; c < bw; ++c)
+                    out[(std::size_t)r * outStride + c] = f[(std::size_t)r * srcStride + c];
+        };
+        writeBack(appY, strideL, reconY, strideY, width, height);
+        writeBack(appU, strideC, reconU, strideU, cw, ch);
+        writeBack(appV, strideC, reconV, strideV, cw, ch);
+    }
+
     // Report the structural result: the extend flags the search set + the
     // per-plane restoration type.
     outPcs->restExtendFlag[0] = pcs.restExtendFlag[0];
@@ -2146,13 +2291,6 @@ void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225).
 // ---------------------------------------------------------------------------
-
-// AOM_RESTORATION_FRAME_BORDER (reference restoration.h:29).
-constexpr std::int32_t kAomRestorationFrameBorder = 32;
-// RESTORATION_BORDER (reference restoration.h:64).
-constexpr std::int32_t kRestorationBorder = 3;
-// num_planes (restoration.c:1157, av1_num_planes(cm)).
-constexpr std::int32_t kNumPlanes = 3;
 
 // filter_frame_on_tile (restoration.c:1124-:1128).
 void filterFrameOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv) {

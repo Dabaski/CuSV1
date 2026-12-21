@@ -2315,3 +2315,60 @@ TEST_CASE("CDEF-4b restorationDriveFrame runs the finish search") {
         CHECK(type[0] != R::RESTORE_NONE);
     }
 }
+
+// CDEF-4b brick 3: the drive APPLIES the chosen filter (rest_process.c:346, the
+// svt_av1_loop_restoration_filter_frame arm of the rest kernel). After the
+// finish search picks a filter, the drive runs the frame-walker apply over the
+// recon; the filtered recon replaces the recon buffer in place (the reference's
+// frame_to_show semantics). Oracle: the filtered recon is closer to the input
+// than the original recon - the restoration reduced the distortion it was
+// chosen for (the search minimizes SSE toward the input, rest_pick :2116/:2128).
+TEST_CASE("CDEF-4b restorationDriveFrame applies the chosen filter") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 64, h = 64, cw = 32, ch = 32;
+    // degraded recon (smooth input + strong pseudo-random noise), the brick-2
+    // scenario (b) fixture: a filter wins the finish search on luma.
+    std::vector<std::uint8_t> inY((std::size_t)w * h), inU((std::size_t)cw * ch), inV((std::size_t)cw * ch);
+    std::vector<std::uint8_t> recY((std::size_t)w * h), recU((std::size_t)cw * ch), recV((std::size_t)cw * ch);
+    unsigned seed = 12345u;
+    auto rnd = [&seed]() {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<int>((seed >> 16) & 0x7FFF);
+    };
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const int base = (r + c) / 2; // smooth low-frequency target, 0..63
+            inY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80; // strong uncorrelated noise
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            recY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(val);
+        }
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            const int base = (r + c) / 2;
+            inU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            inV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80;
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            recU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+            recV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+        }
+    std::vector<std::uint8_t> recCopy = recY; // the original recon, before the apply.
+    auto sseLuma = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        std::int64_t s = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const std::int64_t d = (std::int64_t)a[i] - (std::int64_t)b[i];
+            s += d * d;
+        }
+        return s;
+    };
+    P::RestSegPcs pcs{};
+    std::int32_t type[3] = {-1, -1, -1};
+    bool ok = P::restorationDriveFrame(recY.data(), recU.data(), recV.data(), inY.data(), inU.data(), inV.data(),
+        w, cw, cw, w, h, &pcs, type);
+    REQUIRE(ok);
+    REQUIRE(type[0] != R::RESTORE_NONE); // precondition: a filter won (brick-2).
+    // the apply reduced the luma distortion toward the input.
+    CHECK(sseLuma(inY, recY) < sseLuma(inY, recCopy));
+}
