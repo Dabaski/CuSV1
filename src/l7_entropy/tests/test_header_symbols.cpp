@@ -2017,3 +2017,41 @@ TEST_CASE("loopRestorationWriteSbCoeffs WIENER frame NONE unit emits the unit sy
     entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_WIENER, &fc, &refs, &rui, &w, 0);
     CHECK(entropy::odEcEncTell(&w.ec) > tellBefore);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2b-2: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// WIENER frame arm with a non-NONE unit. The reference calls
+// write_wiener_filter(wiener_win, &rui->wiener_info, &ctx->wiener_info[plane], w)
+// (entropy_coding.c:4136-:4138). write_wiener_filter recenters against the
+// running ref then memcpy's the unit filter into it (4c-1b), so after the call
+// refs.wiener_info[plane] must equal rui.wiener_info. A NONE unit never calls
+// it and leaves the running ref zeroed - that contrast makes the check
+// discriminating.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs WIENER frame WIENER unit recenters the running filter") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationRunningRefs refs{};  // running refs start zeroed
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_WIENER;
+    // In-range taps (same values as the writeWienerFilter luma test).
+    rui.wiener_info.vfilter[0] = 3;
+    rui.wiener_info.vfilter[1] = -7;
+    rui.wiener_info.vfilter[2] = 15;
+    rui.wiener_info.hfilter[0] = -2;
+    rui.wiener_info.hfilter[1] = 4;
+    rui.wiener_info.hfilter[2] = -11;
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_WIENER, &fc, &refs, &rui, &w, 0);
+    // writeWienerFilter memcpy'd rui.wiener_info into refs.wiener_info[0].
+    for (int t = 0; t < 3; ++t) {
+        CHECK_EQ(refs.wiener_info[0].vfilter[t], rui.wiener_info.vfilter[t]);
+        CHECK_EQ(refs.wiener_info[0].hfilter[t], rui.wiener_info.hfilter[t]);
+    }
+}
