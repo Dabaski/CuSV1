@@ -253,6 +253,34 @@ void writeWienerFilter(std::int32_t win, const WienerInfo* wienerInfo, WienerInf
     std::memcpy(refWienerInfo, wienerInfo, sizeof(*wienerInfo));
 }
 
+// write_sgrproj_filter (entropy_coding.c:4064-:4095)
+void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojInfo, AomWriter* wb) {
+    odEcWriteLiteralBits(wb, (unsigned)sgrprojInfo->ep, sgrprojParamsBits);
+    const SgrParamsType* params = &sgrParams[sgrprojInfo->ep];
+    if (params->r[0] == 0) {
+        assert(sgrprojInfo->xqd[0] == 0);
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(sgrprojPrjMax1 - sgrprojPrjMin1 + 1),
+                                   (std::uint16_t)sgrprojPrjSubexpK,
+                                   (std::uint16_t)(refSgrprojInfo->xqd[1] - sgrprojPrjMin1),
+                                   (std::uint16_t)(sgrprojInfo->xqd[1] - sgrprojPrjMin1));
+    } else if (params->r[1] == 0) {
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(sgrprojPrjMax0 - sgrprojPrjMin0 + 1),
+                                   (std::uint16_t)sgrprojPrjSubexpK,
+                                   (std::uint16_t)(refSgrprojInfo->xqd[0] - sgrprojPrjMin0),
+                                   (std::uint16_t)(sgrprojInfo->xqd[0] - sgrprojPrjMin0));
+    } else {
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(sgrprojPrjMax0 - sgrprojPrjMin0 + 1),
+                                   (std::uint16_t)sgrprojPrjSubexpK,
+                                   (std::uint16_t)(refSgrprojInfo->xqd[0] - sgrprojPrjMin0),
+                                   (std::uint16_t)(sgrprojInfo->xqd[0] - sgrprojPrjMin0));
+        writePrimitiveRefsubexpfin(wb, (std::uint16_t)(sgrprojPrjMax1 - sgrprojPrjMin1 + 1),
+                                   (std::uint16_t)sgrprojPrjSubexpK,
+                                   (std::uint16_t)(refSgrprojInfo->xqd[1] - sgrprojPrjMin1),
+                                   (std::uint16_t)(sgrprojInfo->xqd[1] - sgrprojPrjMin1));
+    }
+    std::memcpy(refSgrprojInfo, sgrprojInfo, sizeof(*sgrprojInfo));
+}
+
 // write_delta_q (entropy_coding.c:2365-:2372)
 void writeDeltaQ(AomWriteBitBuffer* wb, std::int32_t delta_q) {
     if (delta_q != 0) {

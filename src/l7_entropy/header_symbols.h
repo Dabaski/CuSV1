@@ -289,6 +289,9 @@ struct SgrprojInfo {
 // lives in header_symbols.cpp.
 extern const SgrParamsType sgrParams[16];
 
+// write_sgrproj_filter (entropy_coding.c:4064-:4095)
+void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojInfo, AomWriter* wb);
+
 // QuantizationParams (av1_structs.h:339-:353) - the writer-consumed fields
 // (qindex[MAX_SEGMENTS] is not consumed by any span in this surface).
 struct HdrQuantizationParams {

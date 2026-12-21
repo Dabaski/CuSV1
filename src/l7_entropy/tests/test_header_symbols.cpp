@@ -1853,3 +1853,119 @@ TEST_CASE("writeWienerFilter chroma case bits vs oracle via reader") {
         CHECK_EQ(refWork.hfilter[t], info.hfilter[t]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-1c: write_sgrproj_filter (entropy_coding.c:4064-:4095). The ep
+// literal is coded first (SGRPROJ_PARAMS_BITS), then the xqd projection
+// offsets as refsubexpfins, branch-selected by sgrParams[ep].r[]: r[0]==0
+// codes xqd[1] only (xqd[0] asserted zero); r[1]==0 codes xqd[0] only;
+// otherwise both (xqd[0] then xqd[1]). Each coded value is verified
+// bit-for-bit through the EC reader against the recenter + subexpfin oracle;
+// the trailing svt_memcpy(ref, info) is verified by ref == info afterwards.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("writeSgrprojFilter both-radius case bits vs oracle via reader") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::SgrprojInfo info{};
+    entropy::SgrprojInfo ref{};
+    // ep 0..9 carry r = {2, 1}: both radii nonzero, so both xqd offsets are
+    // coded (xqd[0] then xqd[1]). In-range: PRJ0 [-96,31], PRJ1 [-32,95].
+    info.ep = 0;
+    info.xqd[0] = 10;
+    info.xqd[1] = 20;
+    // A different reference filter to exercise the recenter path.
+    ref.ep = 0;
+    ref.xqd[0] = -5;
+    ref.xqd[1] = 30;
+    // writeSgrprojFilter memcpy's info into its ref argument. Pass a work copy
+    // so the oracle helper calls below still see the original reference.
+    entropy::SgrprojInfo refWork = ref;
+    entropy::writeSgrprojFilter(&info, &refWork, &w);
+    entropy::odEcStopEncode(&w);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    // Stream order: ep literal first, then xqd[0] then xqd[1].
+    CHECK_EQ(entropy::readLiteralBits(&r, entropy::sgrprojParamsBits), info.ep);
+    checkRefsubexpfinViaReader(&r, (std::uint16_t)(entropy::sgrprojPrjMax0 - entropy::sgrprojPrjMin0 + 1),
+                               (std::uint16_t)entropy::sgrprojPrjSubexpK,
+                               (std::uint16_t)(ref.xqd[0] - entropy::sgrprojPrjMin0),
+                               (std::uint16_t)(info.xqd[0] - entropy::sgrprojPrjMin0));
+    checkRefsubexpfinViaReader(&r, (std::uint16_t)(entropy::sgrprojPrjMax1 - entropy::sgrprojPrjMin1 + 1),
+                               (std::uint16_t)entropy::sgrprojPrjSubexpK,
+                               (std::uint16_t)(ref.xqd[1] - entropy::sgrprojPrjMin1),
+                               (std::uint16_t)(info.xqd[1] - entropy::sgrprojPrjMin1));
+    // svt_memcpy(ref, info, sizeof): refWork now equals info.
+    CHECK_EQ(refWork.ep, info.ep);
+    CHECK_EQ(refWork.xqd[0], info.xqd[0]);
+    CHECK_EQ(refWork.xqd[1], info.xqd[1]);
+}
+
+TEST_CASE("writeSgrprojFilter r0-zero case bits vs oracle via reader") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::SgrprojInfo info{};
+    entropy::SgrprojInfo ref{};
+    // ep 10..13 carry r = {0, 1}: r[0] == 0, so only xqd[1] is coded and the
+    // reference asserts xqd[0] == 0.
+    info.ep = 10;
+    info.xqd[0] = 0;
+    info.xqd[1] = 50;
+    ref.ep = 10;
+    ref.xqd[0] = 0;
+    ref.xqd[1] = -10;
+    entropy::SgrprojInfo refWork = ref;
+    entropy::writeSgrprojFilter(&info, &refWork, &w);
+    entropy::odEcStopEncode(&w);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    // Stream order: ep literal first, then xqd[1] only.
+    CHECK_EQ(entropy::readLiteralBits(&r, entropy::sgrprojParamsBits), info.ep);
+    checkRefsubexpfinViaReader(&r, (std::uint16_t)(entropy::sgrprojPrjMax1 - entropy::sgrprojPrjMin1 + 1),
+                               (std::uint16_t)entropy::sgrprojPrjSubexpK,
+                               (std::uint16_t)(ref.xqd[1] - entropy::sgrprojPrjMin1),
+                               (std::uint16_t)(info.xqd[1] - entropy::sgrprojPrjMin1));
+    CHECK_EQ(refWork.ep, info.ep);
+    CHECK_EQ(refWork.xqd[0], info.xqd[0]);
+    CHECK_EQ(refWork.xqd[1], info.xqd[1]);
+}
+
+TEST_CASE("writeSgrprojFilter r1-zero case bits vs oracle via reader") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::SgrprojInfo info{};
+    entropy::SgrprojInfo ref{};
+    // ep 14..15 carry r = {2, 0}: r[1] == 0, so only xqd[0] is coded.
+    info.ep = 14;
+    info.xqd[0] = 20;
+    info.xqd[1] = 0;
+    ref.ep = 14;
+    ref.xqd[0] = 5;
+    ref.xqd[1] = 0;
+    entropy::SgrprojInfo refWork = ref;
+    entropy::writeSgrprojFilter(&info, &refWork, &w);
+    entropy::odEcStopEncode(&w);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    // Stream order: ep literal first, then xqd[0] only.
+    CHECK_EQ(entropy::readLiteralBits(&r, entropy::sgrprojParamsBits), info.ep);
+    checkRefsubexpfinViaReader(&r, (std::uint16_t)(entropy::sgrprojPrjMax0 - entropy::sgrprojPrjMin0 + 1),
+                               (std::uint16_t)entropy::sgrprojPrjSubexpK,
+                               (std::uint16_t)(ref.xqd[0] - entropy::sgrprojPrjMin0),
+                               (std::uint16_t)(info.xqd[0] - entropy::sgrprojPrjMin0));
+    CHECK_EQ(refWork.ep, info.ep);
+    CHECK_EQ(refWork.xqd[0], info.xqd[0]);
+    CHECK_EQ(refWork.xqd[1], info.xqd[1]);
+}
