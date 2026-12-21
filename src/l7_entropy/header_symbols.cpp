@@ -281,6 +281,23 @@ void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojI
     std::memcpy(refSgrprojInfo, sgrprojInfo, sizeof(*sgrprojInfo));
 }
 
+// loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154). The
+// RESTORE_NONE frame type returns before coding anything (the reference's
+// first statement). The SWITCHABLE/WIENER/SGRPROJ arms land in 4c-2b/4c-2c;
+// the parameters they will consume are voided for /W4 /WX until then.
+void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext* frame_context,
+                                  RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
+                                  AomWriter* w, std::int32_t plane) {
+    (void)frame_context;
+    (void)refs;
+    (void)rui;
+    (void)w;
+    (void)plane;
+    if (frame_rtype == HD_RESTORE_NONE) {
+        return;
+    }
+}
+
 // write_delta_q (entropy_coding.c:2365-:2372)
 void writeDeltaQ(AomWriteBitBuffer* wb, std::int32_t delta_q) {
     if (delta_q != 0) {

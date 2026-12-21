@@ -292,6 +292,43 @@ extern const SgrParamsType sgrParams[16];
 // write_sgrproj_filter (entropy_coding.c:4064-:4095)
 void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojInfo, AomWriter* wb);
 
+// RestorationUnitInfo (restoration.h:182-:186): the per-restoration-unit
+// carrier the SB-coeff dispatcher consumes - the unit's restoration type plus
+// its Wiener/SGRProj filter coefficients. The reference WienerInfo aligns its
+// vfilter/hfilter members 16 bytes (restoration.h:168-:169, DECLARE_ALIGNED),
+// so WienerInfo is 16-byte aligned and this struct necessarily pads after the
+// 4-byte restoration_type field; the padding is intentional (mirrors the
+// reference), so the MSVC analytic warning is suppressed for /W4 /WX.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4324)
+#endif
+struct RestorationUnitInfo {
+    HdRestorationType restoration_type;
+    WienerInfo        wiener_info;
+    SgrprojInfo       sgrproj_info;
+};
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+// Running restoration references (EntropyCodingContext.wiener_info[] /
+// sgrproj_info[], ec_process.h:62-:63). These are the recenter references the
+// filter writers' trailing svt_memcpy updates per restoration unit; the
+// dispatcher reads &refs.wiener_info[plane] / &refs.sgrproj_info[plane].
+struct RestorationRunningRefs {
+    WienerInfo  wiener_info[HD_MAX_PLANES];
+    SgrprojInfo sgrproj_info[HD_MAX_PLANES];
+};
+
+// loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154): the per-SB
+// restoration-coefficient dispatcher. frame_rtype is the plane's frame
+// restoration type (rst_info[plane].frame_restoration_type). The
+// SWITCHABLE/WIENER/SGRPROJ arms land in 4c-2b/4c-2c.
+void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext* frame_context,
+                                  RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
+                                  AomWriter* w, std::int32_t plane);
+
 // QuantizationParams (av1_structs.h:339-:353) - the writer-consumed fields
 // (qindex[MAX_SEGMENTS] is not consumed by any span in this surface).
 struct HdrQuantizationParams {

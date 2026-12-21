@@ -1969,3 +1969,26 @@ TEST_CASE("writeSgrprojFilter r1-zero case bits vs oracle via reader") {
     CHECK_EQ(refWork.xqd[0], info.xqd[0]);
     CHECK_EQ(refWork.xqd[1], info.xqd[1]);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2a: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// dispatcher, RESTORE_NONE arm. The NONE frame type returns before writing any
+// symbol, so odEcEncTell must not advance (the empty-stream odEcStopEncode
+// flush is machinery, not gate evidence - test_entropy.cpp:730-731 precedent).
+// The SWITCHABLE/WIENER/SGRPROJ arms land in 4c-2b/4c-2c.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs RESTORE_NONE emits no bits") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::RestorationUnitInfo rui{};
+    entropy::RestorationRunningRefs refs{};
+    const int tellBefore = entropy::odEcEncTell(&w.ec);
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_NONE, &fc, &refs, &rui, &w, 0);
+    CHECK(entropy::odEcEncTell(&w.ec) == tellBefore);
+}
