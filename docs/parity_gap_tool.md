@@ -24,20 +24,54 @@ variants: the name as written, without a trailing `_c`, without the
 example `svt_aom_highbd_blend_a64_hmask_16bit_c` matches the ported
 `highbdBlendA64Hmask16bit`).
 
-A function with at least one matching variant is counted as **matched**. The
-rest are **unmatched**. With `-Docs`, unmatched names are additionally checked
-against the project's own docs: a name that appears on a line mentioning a
-park or a wall is counted as **documented-parked** (the project has decided to
-leave that function alone for a named reason); the remainder are simply
-unclassified.
+A function with at least one matching variant is counted as **matched by
+name**. The rest are **unmatched** - but that is not the end of the story. The
+tool then runs two more evidence passes over the unmatched set, so an unmatched
+function is classified into one of four tiers rather than dumped into a single
+"verify by hand" pile.
+
+## Evidence tiers
+
+Every unmatched function ends up in exactly one of these tiers, in this
+priority:
+
+1. **content-evidenced** - no name match, but the function's *signature
+   constants* (hex literals, or integers of 1000 or more) appear in `src/`.
+   Two or more of them turning up is treated as positive evidence that the
+   function was ported under a different name. Evidence of presence, not proof.
+2. **documented-parked** (needs `-Docs`) - no content evidence, but the
+   function's name appears on a line of the project's own records (`docs/*.md`,
+   the `coverage_areas.txt` rationales, the gap itemizations) that mentions a
+   park, a wall, "not landed", "unported", or "absent". The project has
+   explicitly decided to leave it alone.
+3. **unclassified** - no name match, no content evidence, no ledger mention.
+   This is the strongest static claim the tool can make: *no evidence found*.
+   It is **not** "proven missing".
+
+(Functions that name-match are not in the unmatched set at all; they are the
+"matched" count in the table.)
+
+**Why "proven missing" is impossible.** A port is free to inline a reference
+function, rename it, restructure it, or fold it into a neighbour under any name
+with any constants. So no search of the source can ever prove a function is
+absent - that is undecidable, not a tool weakness. The tiers can only gather
+evidence of *presence*; the residual tier means "nothing found", the honest
+maximum short of proof.
+
+One limitation worth naming: the documented-parked tier matches *exact function
+names* (or mechanical candidates) on ledger lines. Records sometimes park a
+whole *family* by description - "N2/N4 named-parked", "the highbd wrappers" -
+without naming each function. Those individual functions stay
+**unclassified** even though the areas rationale parks them by family. A human
+reading the areas file knows; the tool, refusing to guess, does not.
 
 ## What it does not measure
 
-- **It cannot prove anything is missing.** A port that renamed a function,
-  shortened its name, or built it by composing several other functions does
-  not name-match, and shows up as unmatched. "Unmatched" means "no name match
-  found - verify by hand". It is a lower bound on what is ported, never a
-  verdict.
+- **It cannot prove anything is missing.** See "Evidence tiers" above: the tool
+  gathers evidence of presence (name, signature constants, ledger), but absence
+  is undecidable by source search. "Unclassified" means "no evidence found",
+  never "absent". A renamed, shortened, or composed-equivalent port can land in
+  any unmatched tier.
 - **Capability-level gaps may not show up.** If a whole feature is absent as
   a set of dispatch entries rather than as named functions, the function list
   will not surface it. The coverage judgement layer is where those are
@@ -58,7 +92,7 @@ From the repo root:
 powershell -File tools\parity_gap.ps1                # per-area summary + worst files
 powershell -File tools\parity_gap.ps1 -Missing       # every unmatched function, with file and line
 powershell -File tools\parity_gap.ps1 -Missing -FileFilter transforms   # narrow the list
-powershell -File tools\parity_gap.ps1 -Docs          # + the documented-parked cross-check
+powershell -File tools\parity_gap.ps1 -Docs          # + classify the unmatched set against the park/wall ledger
 powershell -File tools\parity_gap.ps1 -SelfTest      # the built-in checks
 ```
 
@@ -73,6 +107,10 @@ does not run the encoder. A full run takes about half a minute.
 - **A per-area table**: for each area (the same A1-A14 areas the coverage
   metric uses), how many reference functions exist, how many matched, how many
   are unmatched, and the match percentage.
+- **An evidence-tier block** for the unmatched set: how many are
+  content-evidenced, how many documented-parked (with `-Docs`), and how many
+  are unclassified. `-Missing` tags each function with its tier (`[content]`,
+  `[parked]`, `[unclassified]`).
 - **The worst files** by unmatched count, so the biggest remaining work is
   visible at a glance. `-Missing` prints the full list; each entry is the
   reference file, the line, the function name, and the size of its body.
@@ -81,14 +119,19 @@ does not run the encoder. A full run takes about half a minute.
 
 ## Built-in checks
 
-`-SelfTest` runs eight constructed checks on a miniature reference tree: a
-kept name matches, a camelCase rename matches, an absent function does not,
+`-SelfTest` runs ten constructed checks on a miniature reference tree: a kept
+name matches, a camelCase rename matches, an absent function does not,
 declaration-only lines are not counted as functions, an initializer is not
-mistaken for a function, a multi-line signature is read correctly, and - the
+mistaken for a function, a multi-line signature is read correctly, a
+non-name-matched function whose constants appear in `src/` is upgraded to
+content-evidenced, one whose constants are absent stays unevidenced, and - the
 important one - when the ported counterpart is deleted, the matcher flips to
 "unmatched". The last check is a mutation: a tool that could not fail is
-indistinguishable from a dead tool. All eight must pass, and the script exits
-non-zero if any fails.
+indistinguishable from a dead tool. All ten must pass, and the script exits
+non-zero if any fails. Two mutation demos confirm the checks discriminate:
+forcing the name matcher to always claim a match fails the absent-function and
+mutation checks; forcing the content tier never to fire fails the
+content-evidence check.
 
 ## Measured example (2026-12-22)
 
@@ -96,19 +139,18 @@ A full run with `-Docs` on this tree, measured 2026-12-22:
 
 - 2,496 reference functions across 123 files (250 surface files).
 - 1,938 name-matched (77.6%); 558 unmatched.
-- Of the 558, 38 appear on a docs line mentioning a park or a wall
-  (documented-parked); the other 520 are unclassified and need a by-hand look
-  before anyone calls them missing.
-- Elapsed: about 30 seconds.
-- Self-test: 8 of 8 pass. A mutated copy of the matcher (forced to always
-  claim a match) fails exactly the two checks that should fail, and exits
-  non-zero.
+- Of the 558 unmatched: 9 content-evidenced, 89 documented-parked, and 460
+  unclassified (no evidence found - not "proven missing").
+- Elapsed: about 31 seconds.
+- Self-test: 10 of 10 pass (see the mutation demos above).
 
 Spot-checks done the same day: `write_inter_segment_id` is unmatched, which
 agrees with the gap itemization that lists it as an unported emitter;
-`full_loop_core` is matched, because the port does carry `fullLoopCore` -
-the older record that called it unported is the judgement layer being stale,
-not the tool being wrong.
+`full_loop_core` is matched, because the port does carry `fullLoopCore` - the
+older record that called it unported is the judgement layer being stale, not the
+tool being wrong. The N2/N4 and `highbd_inv_txfm_add_*` transform families show
+as *unclassified* even though the areas rationale parks them by family - the
+exact example of the family-mention limitation above.
 
 ## Related tools
 
