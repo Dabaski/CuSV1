@@ -9,6 +9,15 @@
 // P2-12d: l17 headers first. pipeline.h pulls rate_est.h's SWITCHABLE_FILTERS
 // macro, which collides with convolve.h's enumerators if the l17 headers are
 // parsed afterwards (the inter_rate_bridge.cpp include-order precedent).
+// CDEF-4d R8: the restoration includes come FIRST - restoration_emission.h's
+// own header comment requires restoration.h to be parsed BEFORE entropy.h
+// (pulled by pipeline.h) or the entropy.h RESTORE_SWITCHABLE_TYPES macro
+// corrupts restoration.h's RestorationType enumerator (the header_symbols.h
+// include-order precedent).
+#include <restoration_pick.h>
+#include <restoration_emission.h>
+#include <restoration.h>
+
 #include "blend.h"              // inter::blendA64Mask (P2-12d fixture)
 #include "inter_prediction.h"   // inter::buildCompoundDiffwtdMask (P2-12d)
 #include <bitstream.h>
@@ -17,10 +26,19 @@
 #include <inter_decision.h>
 #include <inter_emission.h>
 #include <pd_driver.h>
+#include <header_symbols.h>
 
 #include "inter_prediction_adapter.h"
 
 namespace l19_encoder {
+
+// CDEF-4d R8: flat mi-size wall for the single 64x64 keyframe surface (16 mi
+// steps per side, the same value av1_gpu_enc.cpp's miSizeKeyframeGrid uses).
+static std::int32_t miSizeLowDelay(int bsize, std::int32_t isWide) {
+    (void)bsize;
+    (void)isWide;
+    return 16;
+}
 
 // P2-10b: edge-replicate a reconstructed reference plane into its padding
 // (8 px) so inter prediction with non-zero MVs reads the frame edge, matching
@@ -1936,12 +1954,103 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(1024, 0), coeffsV(1024, 0);
     std::uint16_t eobsY[64] = {0}, eobsU[64] = {0}, eobsV[64] = {0};
 
+    // CDEF-4d R8: the per-plane restoration params the frame header carries.
+    // Declared outside the keyframe arm so both arms agree on the shape.
+    std::int32_t frameRestType[3] = {0, 0, 0};
+    std::int32_t frameRestUnitSize[3] = {0, 0, 0};
+    bool frameRestApplied = false;
     if (keyframe) {
         std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
-        pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
-                                     coeffsY.data(), coeffsU.data(), coeffsV.data(), modesY,
-                                     modesU, modesV, eobsY, eobsU, eobsV, baseQIdx, 64, &w,
-                                     &enc->cdf, &naY, &naU, &naV);
+        if (enc->restoration) {
+            // CDEF-4d R8: two-pass restoration (mirrors the single-frame path's
+            // orchestration): pass 1 builds the unfiltered recon via the pinned
+            // walk (emission scratch, discarded), the restoration drive filters
+            // it, pass 2 re-emits with the restoration state threaded in.
+            std::vector<std::uint8_t> scratch((std::size_t)64 * 64 * 8 + 65536, 0);
+            entropy::AomWriter w1{};
+            w1.ec.buf = scratch.data();
+            entropy::EcFrameContext fc1{};
+            pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
+                                         coeffsY.data(), coeffsU.data(), coeffsV.data(),
+                                         modesY, modesU, modesV, eobsY, eobsU, eobsV,
+                                         baseQIdx, 64, &w1, &fc1, &naY, &naU, &naV);
+            // Tight-stride copies of the unfiltered recon + the source.
+            std::vector<std::uint8_t> recBuf((std::size_t)64 * 64);
+            std::vector<std::uint8_t> recUBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> recVBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> srcBuf((std::size_t)64 * 64);
+            std::vector<std::uint8_t> srcUBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> srcVBuf((std::size_t)32 * 32);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) {
+                    recBuf[y * 64 + x] = reconY->at(x, y);
+                    srcBuf[y * 64 + x] = srcY.at(x, y);
+                }
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    recUBuf[y * 32 + x] = reconU->at(x, y);
+                    recVBuf[y * 32 + x] = reconV->at(x, y);
+                    srcUBuf[y * 32 + x] = srcU.at(x, y);
+                    srcVBuf[y * 32 + x] = srcV.at(x, y);
+                }
+            l10_filters::restoration_pick::RestSegPcs restPc{};
+            l10_filters::restoration::RestorationInfo rsi[3]{};
+            l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3]{};
+            std::int32_t restype[3] = {0, 0, 0};
+            if (!l10_filters::restoration_pick::restorationDriveFrame(
+                    recBuf.data(), recUBuf.data(), recVBuf.data(),
+                    srcBuf.data(), srcUBuf.data(), srcVBuf.data(),
+                    64, 32, 32, 64, 64, &restPc, restype, rsi, srcUnitInfo))
+                return 0;
+            for (int p = 0; p < 3; ++p) {
+                frameRestType[p] = restype[p];
+                frameRestUnitSize[p] = rsi[p].restorationUnitSize;
+            }
+            frameRestApplied = true;
+            // The emission state (SaverCm matching the drive's 8-bit 4:2:0 flags).
+            l10_filters::restoration::SaverCm cm{};
+            cm.frameWidth = 64;
+            cm.frameHeight = 64;
+            cm.superresUpscaledWidth = 64;
+            cm.superresDenominator = 0;
+            cm.subsamplingX = 1;
+            cm.subsamplingY = 1;
+            cm.bitDepth = 8;
+            cm.useHighbd = 0;
+            entropy::RestorationUnitInfo dstUnitInfo[3]{};
+            const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+            entropy::RestorationRunningRefs refs{};
+            entropy::resetLoopRestoration(&refs);
+            pipeline::KeyframeRestorationState rst{};
+            pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs,
+                                                    &cm, &refs, &miSizeLowDelay, &rst);
+            // Pass 2 — re-emit with the restoration state threaded in.
+            entropy::AomWriter w2{};
+            entropy::EcFrameContext fc2{};
+            entropy::DcSignLevelCoeffNa naY2, naU2, naV2;
+            std::memset(&naY2, 0xFF, sizeof(naY2));
+            std::memset(&naU2, 0xFF, sizeof(naU2));
+            std::memset(&naV2, 0xFF, sizeof(naV2));
+            w2.ec.buf = enc->tileBuf.data();
+            pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
+                                         coeffsY.data(), coeffsU.data(), coeffsV.data(),
+                                         modesY, modesU, modesV, eobsY, eobsU, eobsV,
+                                         baseQIdx, 64, &w2, &fc2, &naY2, &naU2, &naV2, &rst);
+            w = w2;
+            // The final recon is the restoration-FILTERED recon.
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) reconY->at(x, y) = recBuf[y * 64 + x];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    reconU->at(x, y) = recUBuf[y * 32 + x];
+                    reconV->at(x, y) = recVBuf[y * 32 + x];
+                }
+        } else {
+            pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
+                                         coeffsY.data(), coeffsU.data(), coeffsV.data(),
+                                         modesY, modesU, modesV, eobsY, eobsU, eobsV,
+                                         baseQIdx, 64, &w, &enc->cdf, &naY, &naU, &naV);
+        }
     } else {
         pipeline::InterDecisionInput in{};
         in.srcY = &srcY.at(0, 0);
@@ -2003,6 +2112,15 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     frame.baseQIdx = baseQIdx;
     frame.refreshFrameMask = hs.refresh_frame_mask;
     frame.refreshFrameContextBackward = hs.refresh_frame_context;
+    // CDEF-4d R8: declare the applied loop restoration in the frame header
+    // (the per-plane type + unit size the search produced), mirroring the
+    // single-frame path (the SPS gate is the sc.enableRestoration above).
+    if (frameRestApplied) {
+        for (int p = 0; p < 3; ++p) {
+            frame.restorationType[p] = frameRestType[p];
+            frame.restorationUnitSize[p] = frameRestUnitSize[p];
+        }
+    }
     if (!keyframe) {
         for (int i = 0; i < 7; ++i) frame.refDpbIndex[i] = hs.ref_dpb_index[i];
         frame.referenceMode = 0;  // SINGLE_REFERENCE

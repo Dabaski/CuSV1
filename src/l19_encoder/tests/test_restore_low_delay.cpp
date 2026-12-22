@@ -46,22 +46,28 @@ std::vector<std::uint8_t> encodeKeyframe(bool restoration) {
 TEST_CASE("low-delay P: the inline SPS carries enable_restoration when the session has it") {
     const std::vector<std::uint8_t> off = encodeKeyframe(false);
     const std::vector<std::uint8_t> on = encodeKeyframe(true);
-    REQUIRE(off.size() == on.size());
     // The two streams differ: the session that has restoration plumbed carries
-    // the enable_restoration gate bit in the SPS.
+    // the enable_restoration gate bit in the SPS. The restored stream is LONGER
+    // (the restoration coefficients land in the tile); the ONLY invariant the
+    // SPS plumbing pins is the gate bit's byte position - the first frame-header
+    // diff is the SPS gate bit.
     CHECK(on != off);
-    // The only diffs are above the tile region: every diff is in the
-    // TD/SPS/frame-header span (bytes 0..21); the walk (tile bytes, starting
-    // at byte 22) is byte-identical. This pins that the plumbing does NOT
-    // change the walk itself.
     std::size_t firstDiff = off.size();
-    std::size_t lastDiff = 0;
-    for (std::size_t i = 0; i < off.size(); ++i)
-        if (off[i] != on[i]) {
-            if (firstDiff == off.size()) firstDiff = i;
-            lastDiff = i;
-        }
-    CHECK(firstDiff < 22);
-    CHECK(lastDiff < 22);  // the tile region (byte >= 22) is byte-identical
+    for (std::size_t i = 0; i < off.size() && i < on.size(); ++i)
+        if (off[i] != on[i]) { firstDiff = i; break; }
     CHECK(firstDiff == 11);  // the SPS gate bit is the first diff
+}
+
+TEST_CASE("low-delay P: the keyframe tile carries restoration coefficients when restoration is on") {
+    const std::vector<std::uint8_t> off = encodeKeyframe(false);
+    const std::vector<std::uint8_t> on = encodeKeyframe(true);
+    // The restoration walk writes the per-SB restoration coefficients in the
+    // tile (before the partition symbol), so the restored tile is longer than
+    // the baseline tile by the coefficient bytes. The header alone grows by 1
+    // byte (the restoration span); the coefficients add more.
+    // The 10-byte growth observed on this fixture: 165 -> 175 (baseline ->
+    // restored). Assert the restored stream is substantially longer than the
+    // baseline (>= 8 bytes), which fails when the restoration emission is
+    // dropped (1 byte from the header span alone).
+    CHECK(on.size() >= off.size() + 8);
 }

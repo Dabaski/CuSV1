@@ -280,7 +280,8 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         std::uint16_t* eobsV, std::int32_t qindex, int lumaB,
                         entropy::AomWriter* w,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
-                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV);
+                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
+                        const KeyframeRestorationState* rst = nullptr);
 
 // P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
 // partition tree, DC_PRED luma + UV, skip=0 / real qindex residual, TX_64X64

@@ -2087,7 +2087,8 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         std::uint16_t* eobsV, std::int32_t qindex, int lumaB,
                         entropy::AomWriter* w,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
-                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV) {
+                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
+                        const KeyframeRestorationState* rst) {
     const int uvB = lumaB / 2;
     const int grid = srcY.width() / lumaB;
     // RE5: one RD-lite decision context per frame, initialized from the
@@ -2135,6 +2136,15 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     memset(pLeftRun, INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
     // the SB root partition symbol (the 64x64 tree root; SPLIT when the
     // grid descends below 64, NONE when the root IS the block)
+    // CDEF-4d R8: the restoration block of svt_aom_write_modes_sb
+    // (entropy_coding.c:5440-:5463) runs per top-level SB before the
+    // partition symbol. The pinned keyframe walk is a single 64x64 SB, so the
+    // hook fires once per call (grid == 1); rst == nullptr keeps the walk
+    // byte-identical to the baseline.
+    if (rst != nullptr && w && fc && lumaB == 64 && grid == 1) {
+        emitKeyframeRestorationSb(rst, fc, 0, 0, static_cast<int>(entropy::BLOCK_64X64),
+                                  static_cast<int>(entropy::BLOCK_64X64), w);
+    }
     if (w && fc) {
         entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, pAboveRun[0], pLeftRun[0],
                                 lumaB < 64 ? entropy::PARTITION_SPLIT : entropy::PARTITION_NONE);
