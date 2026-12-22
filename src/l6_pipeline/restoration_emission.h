@@ -17,6 +17,7 @@
 //    inter_symbols.h's enumerators.
 #include <restoration.h>
 #include <header_symbols.h>
+#include <restoration_wiring.h>
 
 namespace pipeline {
 
@@ -38,5 +39,16 @@ void writeLoopRestorationSbPlane(const l10_filters::restoration::RestorationInfo
 // WienerKernel taps match byte-for-byte); only the restoration_type enumerator
 // name differs, so this is a copy plus an enum cast.
 entropy::RestorationUnitInfo convertRestorationUnitInfo(const l10_filters::restoration::RestorationUnitInfo& src);
+
+// CDEF-4d R4b-1: the state builder the two-pass driver uses to turn the
+// restorationDriveFrame search output into a KeyframeRestorationState for the
+// keyframe walk. Per plane: a RESTORE_NONE plane gets a null unit_info slot;
+// otherwise the l10 unit is converted (R4a) into the caller's dstUnitInfo
+// buffer and the slot points at it. The caller owns dstUnitInfo[3] and
+// unitInfoPtrs[3]; out is filled to point at them.
+void buildKeyframeRestorationState(const l10_filters::restoration::RestorationInfo rsi[3],
+    const l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3], entropy::RestorationUnitInfo dstUnitInfo[3],
+    const entropy::RestorationUnitInfo** unitInfoPtrs, const l10_filters::restoration::SaverCm* cm,
+    entropy::RestorationRunningRefs* refs, l10_filters::restoration::MiSizeFn mi_size, KeyframeRestorationState* out);
 
 } // namespace pipeline

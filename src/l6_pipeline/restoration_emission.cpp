@@ -36,6 +36,25 @@ entropy::RestorationUnitInfo convertRestorationUnitInfo(const l10_filters::resto
     return dst;
 }
 
+void buildKeyframeRestorationState(const l10_filters::restoration::RestorationInfo rsi[3],
+    const l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3], entropy::RestorationUnitInfo dstUnitInfo[3],
+    const entropy::RestorationUnitInfo** unitInfoPtrs, const l10_filters::restoration::SaverCm* cm,
+    entropy::RestorationRunningRefs* refs, l10_filters::restoration::MiSizeFn mi_size, KeyframeRestorationState* out) {
+    for (int p = 0; p < 3; ++p) {
+        if (rsi[p].frameRestorationType != l10_filters::restoration::RESTORE_NONE) {
+            dstUnitInfo[p] = convertRestorationUnitInfo(srcUnitInfo[p]);
+            unitInfoPtrs[p] = &dstUnitInfo[p];
+        } else {
+            unitInfoPtrs[p] = nullptr;
+        }
+    }
+    out->cm = cm;
+    out->rsi = rsi;
+    out->unit_info = unitInfoPtrs;
+    out->refs = refs;
+    out->mi_size = mi_size;
+}
+
 // CDEF-4c-4c: the keyframe-walk entry point (entropy_coding.c:5440-:5463 loops
 // planes 0..MAX_PLANES-1 inside svt_aom_write_modes_sb). Each plane delegates
 // to writeLoopRestorationSbPlane, which no-ops on a RESTORE_NONE plane - so a

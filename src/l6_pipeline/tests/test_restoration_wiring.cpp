@@ -3,6 +3,7 @@
 #include <restoration.h>
 #include <header_symbols.h>
 #include <restoration_wiring.h>
+#include <restoration_emission.h>
 
 #include <pipeline.h>  // rate_est.h macros come after the l10/l7 enumerators
 
@@ -102,4 +103,53 @@ TEST_CASE("encodeFrameKeyframeGridQ emits loop restoration when the state is act
         if (refs.wiener_info[0].hfilter[i] != refsB.wiener_info[0].hfilter[i]) refsEqual = false;
     }
     CHECK(refsEqual);
+}
+
+// CDEF-4d R4b-1: the state builder the two-pass driver uses to turn the
+// restorationDriveFrame search output into a KeyframeRestorationState for the
+// keyframe walk. Per plane: a RESTORE_NONE plane gets a null unit_info slot;
+// otherwise the l10 unit is converted (R4a) into the caller's dst buffer and
+// the slot points at it. The caller owns dst[3] and ui[3]. RED:
+// buildKeyframeRestorationState does not exist yet.
+TEST_CASE("CDEF-4d buildKeyframeRestorationState builds the emission state from the search output") {
+    namespace R = l10_filters::restoration;
+    R::RestorationInfo rsi[3]{};
+    rsi[0].restorationUnitSize = 64;
+    rsi[0].unitsPerTile = 1;
+    rsi[0].horzUnitsPerTile = 1;
+    rsi[0].vertUnitsPerTile = 1;
+    rsi[0].frameRestorationType = R::RESTORE_WIENER;
+    // rsi[1], rsi[2] stay RESTORE_NONE.
+
+    R::RestorationUnitInfo src[3]{};
+    src[0].restoration_type = R::RESTORE_WIENER;
+    src[0].wiener_info.vfilter[0] = 3;
+    src[0].wiener_info.vfilter[1] = -2;
+    src[0].wiener_info.hfilter[0] = 5;
+
+    entropy::RestorationUnitInfo dst[3]{};
+    const entropy::RestorationUnitInfo* ui[3] = {nullptr, nullptr, nullptr};
+    R::SaverCm cm{};
+    cm.frameWidth = 64;
+    cm.frameHeight = 64;
+    cm.superresUpscaledWidth = 64;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+    entropy::RestorationRunningRefs refs{};
+
+    pipeline::KeyframeRestorationState st{};
+    pipeline::buildKeyframeRestorationState(rsi, src, dst, ui, &cm, &refs, &miSizeStandInWiring, &st);
+
+    CHECK(st.cm == &cm);
+    CHECK(st.rsi == rsi);
+    CHECK(st.refs == &refs);
+    CHECK(st.mi_size == &miSizeStandInWiring);
+    CHECK(ui[0] == &dst[0]);
+    CHECK(ui[1] == nullptr);
+    CHECK(ui[2] == nullptr);
+    CHECK(dst[0].restoration_type == entropy::HD_RESTORE_WIENER);
+    CHECK(dst[0].wiener_info.vfilter[0] == 3);
+    CHECK(dst[0].wiener_info.vfilter[1] == -2);
+    CHECK(dst[0].wiener_info.hfilter[0] == 5);
 }
