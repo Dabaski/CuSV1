@@ -136,6 +136,15 @@ typedef struct Av1GpuCfg {
      * with width/height multiples of 64; mono / lossless / multi-frame /
      * low-delay P / multi-tile / 10-bit are refused at create. */
     int cdef;
+    /* CDEF-4d R4b-2 additive: loop restoration of the keyframe recon. 0 = off
+     * (every pre-R4b-2 stream byte-identical); 1 = run the two-pass restoration
+     * orchestration (pass 1 builds the recon, restorationDriveFrame searches +
+     * filters it, pass 2 emits the restoration coefficients), filter the recon
+     * and declare the per-plane restoration type/unit size in the frame header
+     * (SPS enable_restoration = 1). 8-bit 4:2:0 single-frame keyframes with
+     * width/height multiples of 64; mono / lossless / multi-frame /
+     * low-delay P / multi-tile / 10-bit are refused at create. */
+    int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's
      * min_qp_allowed / max_qp_allowed, EbSvtAv1Enc.h:417/420). 0 = unset
      * (the reference default: min resolves to 4 in rate-control mode per

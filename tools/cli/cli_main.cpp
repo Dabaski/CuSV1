@@ -159,7 +159,8 @@ void usage() {
     std::printf(
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless]\n"
         "                   [--gop N] [--bitrate N] [--tiles CxR] [--recon out.raw]\n"
-        "                   [--level N] [--sps-max WxH] [--deblock] [--cdef] [--bench] [--version]\n"
+        "                   [--level N] [--sps-max WxH] [--deblock] [--cdef] [--restoration]\n"
+        "                   [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 10-bit C420p10 4:2:0; 64x64\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
@@ -192,6 +193,11 @@ void usage() {
         "                strength in the frame header (SPS enable_cdef=1; 8-bit 4:2:0\n"
         "                single-frame keyframes, multiples of 64, single-tile;\n"
         "                mono/lossless/multi-frame/tiles/10-bit refused)\n"
+        "  --restoration  apply loop restoration to the keyframe recon (CDEF-4d R4b-2): two-pass\n"
+        "                search + filter + emit, declare the per-plane restoration type in the\n"
+        "                frame header (SPS enable_restoration=1; 8-bit 4:2:0 single-frame\n"
+        "                keyframes, multiples of 64, single-tile; mono/lossless/multi-frame/\n"
+        "                tiles/10-bit refused)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
         "                from the SPS max dims + fps (P4-2 default)\n"
         "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
@@ -232,6 +238,7 @@ int cliMain(int argc, char** argv) {
     bool bench = false;
     bool deblock = false;
     bool cdef = false;
+    bool restoration = false;
     bool sawQp = false;
     int gop = 0;
     bool sawGop = false;
@@ -281,6 +288,8 @@ int cliMain(int argc, char** argv) {
             deblock = true;
         } else if (arg == "--cdef") {
             cdef = true;
+        } else if (arg == "--restoration") {
+            restoration = true;
         } else if (arg == "--recon") {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "av1_gpu_cli: --recon needs a file argument\n");
@@ -408,6 +417,7 @@ int cliMain(int argc, char** argv) {
     cfg.tile_rows_log2 = tileRowsLog2;
     cfg.deblock = deblock ? 1 : 0;
     cfg.cdef = cdef ? 1 : 0;  // P5 CDEF-1b: CDEF application on the keyframe recon
+    cfg.restoration = restoration ? 1 : 0;  // CDEF-4d R4b-2: loop restoration of the keyframe recon
     cfg.bitrate = bitrate;  // P4-12b: 0 = rate control off (the fixed --qp path)
     cfg.min_qp_allowed = minQpAllowed;  // P4-12d-3: 0 = unset (the reference default)
     cfg.max_qp_allowed = maxQpAllowed;

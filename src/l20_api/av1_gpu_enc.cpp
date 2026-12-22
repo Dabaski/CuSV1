@@ -18,6 +18,14 @@
 #include <string>
 #include <vector>
 
+// CDEF-4d R4b-2: the restoration search/emission headers. restoration.h MUST
+// precede header_symbols.h (pulled by stream_writer.h): entropy.h #defines
+// RESTORE_SWITCHABLE_TYPES, which would corrupt restoration.h's RestorationType
+// enumerator of the same name (the restoration_emission.h:10-17 precedent). So
+// these land before bitstream.h / stream_writer.h / pipeline.h.
+#include "restoration_pick.h"
+#include "restoration_emission.h"
+
 // Include order matters: l7's inter_symbols.h (via stream_writer.h ->
 // header_symbols.h) must precede pipeline.h, which pulls l16_rdo/rate_est.h
 // and its SWITCHABLE_FILTERS macro (see inter_rate_bridge.h:13-16).
@@ -38,6 +46,22 @@ constexpr int kKeyHeight = 64;
 std::string& createError() {
     static std::string err;
     return err;
+}
+
+// CDEF-4d R4b-2: the l14 mi-size lookup wall for the keyframe restoration
+// emission (MiSizeFn: (bsize, is_wide) -> mi step count). The generic keyframe
+// grid is built from 64x64 NONE leaves (the uniform grid the deblock/CDEF
+// applies also rely on), and a 64x64 block is 64/MI_SIZE = 16 mi units per
+// side (MI_SIZE_LOG2 = 2), so the step count is 16 - the same value the
+// CDEF-4c-4c wiring oracle proves produces the correct dispatcher bits. Named
+// deviation: the reference reads the l16_rdo miSizeWide/miSizeHigh tables per
+// bsize; the keyframe grid only ever presents the 64x64 leaf bsize here, so the
+// flat 16 is exact for this path (a future non-64 leaf geometry forces the real
+// table lookup).
+std::int32_t miSizeKeyframeGrid(int bsize, std::int32_t isWide) {
+    (void)bsize;
+    (void)isWide;
+    return 16;
 }
 
 }  // namespace
@@ -75,6 +99,12 @@ struct Av1GpuEnc {
     // The CDEF damping the apply used + the header declares (CDEF_DAMPING_FROM_QP
     // = 3 + (effQ >> 6), enc_cdef.c:895) - the same value on both sides.
     std::int32_t cdefDamping = 3;
+    // CDEF-4d R4b-2: the restoration state. restorationApplied = the recon
+    // carries the restoration-filtered pixels; restorationType / restorationUnitSize
+    // are the per-plane {type, unit size} the frame header declares.
+    bool restorationApplied = false;
+    std::int32_t restorationType[3] = {0, 0, 0};
+    std::int32_t restorationUnitSize[3] = {0, 0, 0};
     // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
     // temporal unit per KEY_FRAME queued at send time; receive pops them in
     // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
@@ -146,6 +176,10 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     // P5 CDEF-1b: the SPS enable_cdef gate (the frame header carries the cdef
     // params only when it is 1). 0 keeps every pre-CDEF stream byte-identical.
     sc.cdefLevel = enc->cfg.cdef ? 1 : 0;
+    // CDEF-4d R4b-2: the SPS enable_restoration gate (the frame header carries
+    // the per-plane restoration mode only when it is 1). 0 keeps every
+    // pre-restoration stream byte-identical.
+    sc.enableRestoration = enc->cfg.restoration ? 1 : 0;
     return sc;
 }
 
@@ -438,6 +472,126 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     // covers the worst measured cell by a wide margin; odEcStopEncode + w.pos
     // bounds the real size).
     std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
+    const int lossless = enc->cfg.qp == 0 ? 1 : 0;
+
+    // CDEF-4d R4b-2: the two-pass loop-restoration orchestration (8-bit 4:2:0
+    // only; mono/lossless/multi-frame/multi-tile/10-bit are refused at create).
+    // Pass 1 builds the recon with no emission; deblock + CDEF run on it (the
+    // reference order deblock -> CDEF -> restoration); the restoration search +
+    // apply runs over tight-stride copies of the filtered recon and the source;
+    // pass 2 re-runs the walk with the KeyframeRestorationState threaded in so
+    // the restoration coefficients are emitted. The final recon is the
+    // restoration-FILTERED recon (the decoder applies the same filter to its
+    // decode of the unfiltered recon, so encoder recon == decoder recon).
+    if (enc->cfg.restoration && !monochrome) {
+        // Pass 1: build the recon, no emission (a scratch writer is unused).
+        {
+            std::vector<std::uint8_t> scratch((std::size_t)W * H * 8 + 65536, 0);
+            entropy::AomWriter w1{};
+            w1.ec.buf = scratch.data();
+            entropy::EcFrameContext fc{};
+            entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+            std::memset(&naY, 0xFF, sizeof(naY));
+            std::memset(&naU, 0xFF, sizeof(naU));
+            std::memset(&naV, 0xFF, sizeof(naV));
+            pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
+                                               coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
+                                               eobsV.data(), enc->effQ, &w1, &fc, &naY, &naU, &naV,
+                                               monochrome, lossless);
+        }
+        // The recon into the session buffers, then deblock + CDEF (reference
+        // order), exactly as the baseline path does.
+        enc->reconY.resize((std::size_t)W * H);
+        for (int row = 0; row < H; ++row)
+            for (int col = 0; col < W; ++col)
+                enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
+        enc->reconU.resize((std::size_t)cw * ch);
+        enc->reconV.resize((std::size_t)cw * ch);
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
+                enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
+            }
+        if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+        if (enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
+        // Tight-stride copies of the (deblock/CDEF'd) recon + the source for
+        // the restoration drive.
+        std::vector<std::uint8_t> recBuf((std::size_t)W * H);
+        std::vector<std::uint8_t> recUBuf((std::size_t)cw * ch);
+        std::vector<std::uint8_t> recVBuf((std::size_t)cw * ch);
+        std::vector<std::uint8_t> srcBuf((std::size_t)W * H);
+        std::vector<std::uint8_t> srcUBuf((std::size_t)cw * ch);
+        std::vector<std::uint8_t> srcVBuf((std::size_t)cw * ch);
+        for (int row = 0; row < H; ++row)
+            for (int col = 0; col < W; ++col) {
+                recBuf[(std::size_t)row * W + col] = enc->reconY[(std::size_t)row * W + col];
+                srcBuf[(std::size_t)row * W + col] = srcY.at(col, row);
+            }
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                recUBuf[(std::size_t)row * cw + col] = enc->reconU[(std::size_t)row * cw + col];
+                recVBuf[(std::size_t)row * cw + col] = enc->reconV[(std::size_t)row * cw + col];
+                srcUBuf[(std::size_t)row * cw + col] = srcU.at(col, row);
+                srcVBuf[(std::size_t)row * cw + col] = srcV.at(col, row);
+            }
+        // The restoration search + apply (recBuf is filtered in-place).
+        l10_filters::restoration_pick::RestSegPcs pcs{};
+        std::int32_t restype[3] = {0, 0, 0};
+        l10_filters::restoration::RestorationInfo rsi[3]{};
+        l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3]{};
+        if (!l10_filters::restoration_pick::restorationDriveFrame(
+                recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
+                srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo))
+            return false;
+        // The emission state. The SaverCm is the frame-geometry carrier the
+        // emission reads (the drive's internal RestCm is not exported); 4:2:0
+        // 8-bit, no superres, matching the drive's subsampling flags.
+        l10_filters::restoration::SaverCm cm{};
+        cm.frameWidth = static_cast<std::uint16_t>(W);
+        cm.frameHeight = static_cast<std::uint16_t>(H);
+        cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
+        cm.superresDenominator = 0;
+        cm.subsamplingX = 1;
+        cm.subsamplingY = 1;
+        cm.bitDepth = 8;
+        cm.useHighbd = 0;
+        entropy::RestorationUnitInfo dstUnitInfo[3]{};
+        const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+        entropy::RestorationRunningRefs refs{};
+        pipeline::KeyframeRestorationState rst{};
+        pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs, &cm,
+                                                &refs, &miSizeKeyframeGrid, &rst);
+        // Record the per-plane type + unit size for the frame header.
+        for (int p = 0; p < 3; ++p) {
+            enc->restorationType[p] = restype[p];
+            enc->restorationUnitSize[p] = rsi[p].restorationUnitSize;
+        }
+        enc->restorationApplied = true;
+        // Pass 2: emit with the restoration state (fresh fc + na; KEY_FRAME
+        // resets the CDFs).
+        entropy::AomWriter w{};
+        entropy::EcFrameContext fc{};
+        entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        w.ec.buf = tile.data();
+        pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
+                                           coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
+                                           eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
+                                           monochrome, lossless, &rst);
+        if (w.pos == 0 || w.pos > tile.size()) return false;
+        tile.resize((std::size_t)w.pos);
+        *tileOut = std::move(tile);
+        // The final recon is the restoration-FILTERED recon (recBuf), not the
+        // pass 2 walk's unfiltered recon.
+        enc->reconY = recBuf;
+        enc->reconU = recUBuf;
+        enc->reconV = recVBuf;
+        return true;
+    }
+
+    // Baseline single pass (no restoration).
     entropy::AomWriter w{};
     entropy::EcFrameContext fc{};
     entropy::DcSignLevelCoeffNaWide naY, naU, naV;
@@ -448,7 +602,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
-                                       monochrome, enc->cfg.qp == 0 ? 1 : 0);
+                                       monochrome, lossless);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -627,6 +781,15 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
         frame.nbCdefStrengths = 1;
         frame.cdefYStrength[0] = enc->cdefStrength[0];
         frame.cdefUVStrength[0] = enc->cdefStrength[1];
+    }
+    // CDEF-4d R4b-2: declare the applied loop restoration (the per-plane type +
+    // unit size the search produced) so the declared params match the applied
+    // filter (the SPS enable_restoration gate is set in makeStreamConfig).
+    if (enc->restorationApplied) {
+        for (int p = 0; p < 3; ++p) {
+            frame.restorationType[p] = enc->restorationType[p];
+            frame.restorationUnitSize[p] = enc->restorationUnitSize[p];
+        }
     }
     std::vector<std::uint8_t> out(tile.size() + 512, 0);
     const std::uint8_t* tilePtr = tile.data();
@@ -885,6 +1048,45 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
+    if (cfg->restoration != 0) {
+        // CDEF-4d R4b-2: restoration is the 64-aligned 4:2:0 8-bit single-frame
+        // keyframe surface (restorationDriveFrame's single-unit search + the
+        // keyframe grid's uniform 64x64 NONE leaves are exact together). mono /
+        // lossless / multi-frame / low-delay P / multi-tile / 10-bit are refused
+        // (named); the RDO-driven multi-unit search is a named follow-up.
+        if (cfg->restoration != 1) {
+            createError() = "restoration must be 0 or 1";
+            return nullptr;
+        }
+        if (hbd10) {
+            createError() = "10-bit restoration is not wired (CDEF-4d R4b-2 8-bit only)";
+            return nullptr;
+        }
+        if (cfg->chroma != AV1_GPU_CHROMA_420) {
+            createError() = "restoration requires 4:2:0 chroma (CDEF-4d R4b-2 mono not wired)";
+            return nullptr;
+        }
+        if (cfg->gop_size != 1) {
+            createError() =
+                "restoration multi-frame / low-delay P is not wired (CDEF-4d R4b-2 single keyframe)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "restoration multi-tile is not wired (CDEF-4d R4b-2 single tile)";
+            return nullptr;
+        }
+        if (cfg->qp == 0) {
+            createError() = "restoration lossless is not wired (CDEF-4d R4b-2 qindex 1..255)";
+            return nullptr;
+        }
+        if ((cfg->width & 63) != 0 || (cfg->height & 63) != 0) {
+            createError() =
+                "restoration requires width/height multiples of 64 (the single-unit search is "
+                "exact for the uniform 64x64 NONE-leaf grid; partial-edge geometries are a named "
+                "follow-up)";
+            return nullptr;
+        }
+    }
     if (cfg->preset != 0) {
         createError() = "preset is reserved (the mode_config conveyor is P4-6)";
         return nullptr;
@@ -1107,7 +1309,11 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     }
     // P4-9: lossless keyframes use the generic keyframe grid walk (the pinned
     // 64x64 decision walk is the q100 lossy path).
-    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10;
+    // CDEF-4d R4b-2: --restoration runs the two-pass orchestration in
+    // encodeKeyframeTileGrid, so a restoration frame takes the generic-grid path
+    // even at 64x64 (the pinned decision walk has no restoration hook yet). The
+    // restorationDriveFrame surface is one 64x64 unit per plane.
+    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10 && enc->cfg.restoration == 0;
     const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;

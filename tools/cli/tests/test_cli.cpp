@@ -2372,6 +2372,100 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
     std::filesystem::remove(reconNo);
 }
 
+// CDEF-4d R4b-2: CLI --restoration runs the two-pass loop-restoration
+// orchestration on the keyframe recon and signals it (SPS enable_restoration=1
+// + the per-plane frame restoration type/unit size). The noisy 64x64 fixture
+// makes the luma Wiener search active, so the --restoration stream must differ
+// from the --qp 100 stream (restoration signalled + coefficients emitted) and
+// its recon must differ (the filter applied). 64x64 is the restorationDriveFrame
+// surface (one 64x64 restoration unit per plane); multi-unit frames are a named
+// follow-up. The real-decoder content gate is the R6 conformance-matrix row.
+TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals") {
+    const std::filesystem::path dir = testDir();
+    const int w = 64, h = 64;
+    // Noisy 4:2:0 8-bit fixture (LCG noise on the gradient so the luma Wiener
+    // search picks a filter).
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h);
+    std::vector<std::uint8_t> u(static_cast<std::size_t>(w / 2) * (h / 2));
+    std::vector<std::uint8_t> v(u.size());
+    std::uint32_t s = 123456789u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            y[static_cast<std::size_t>(r) * w + c] =
+                static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (w / 2) + c;
+            u[i] = static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            v[i] = static_cast<std::uint8_t>(255 - u[i]);
+        }
+    const std::filesystem::path in = dir / "rest_64.y4m";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {y}, {u}, {v}));
+    const std::filesystem::path outRes = dir / "rest.obu";
+    const std::filesystem::path outNo = dir / "noRest.obu";
+    const std::filesystem::path reconRes = dir / "rest_recon.raw";
+    const std::filesystem::path reconNo = dir / "noRest_recon.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outRes.string(), "--restoration",
+                       "--recon", reconRes.string()}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outNo.string(), "--qp", "100",
+                       "--recon", reconNo.string()}),
+               0);
+    std::vector<std::uint8_t> ra, rb;
+    REQUIRE(readFile(outRes.string(), &ra));
+    REQUIRE(readFile(outNo.string(), &rb));
+    // Restoration is signalled: the streams differ.
+    CHECK(ra != rb);
+    REQUIRE(readFile(reconRes.string(), &ra));
+    REQUIRE(readFile(reconNo.string(), &rb));
+    // Restoration is applied: the recons differ.
+    REQUIRE(ra.size() == rb.size());
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < ra.size(); ++i)
+        if (ra[i] != rb[i]) ++diff;
+    CHECK(diff > 0);
+
+    // Refusals (create errors, exit 4): same unsupported surface as --cdef.
+    const std::filesystem::path out = dir / "rest_rc.obu";
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 4);
+    {
+        const std::filesystem::path in2 = dir / "rest_2f.y4m";
+        writeFile(in2.string(),
+                  makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {y, y}, {u, u}, {v, v}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--restoration"}), 4);
+        std::filesystem::remove(in2);
+    }
+    {
+        const std::filesystem::path inBad = dir / "rest_176.y4m";
+        writeFile(inBad.string(), fixtureGridY4m420(176, 144));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--restoration"}), 4);
+        std::filesystem::remove(inBad);
+    }
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--tiles",
+                     "2x1"}),
+             4);
+    {
+        const std::filesystem::path in10 = dir / "rest_10.y4m";
+        writeFile(in10.string(), hbdY4m420p10(128, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--restoration"}), 4);
+        std::filesystem::remove(in10);
+    }
+    {
+        const std::filesystem::path inMono = dir / "rest_mono.y4m";
+        writeFile(inMono.string(), fixtureGridY4mMono(128, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--restoration"}), 4);
+        std::filesystem::remove(inMono);
+    }
+    std::filesystem::remove(in);
+    std::filesystem::remove(outRes);
+    std::filesystem::remove(outNo);
+    std::filesystem::remove(reconRes);
+    std::filesystem::remove(reconNo);
+}
+
 // ---------------------------------------------------------------------------
 // P4-12d-1: the min_qp_allowed / max_qp_allowed config surface.
 // ---------------------------------------------------------------------------
