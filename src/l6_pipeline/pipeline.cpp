@@ -2683,6 +2683,9 @@ struct KeyframeGridCtx {
     // single-tile callers keep (0, 0) so the pinned walk is unchanged.
     int tileX0;
     int tileY0;
+    // CDEF-4c-4c: restoration state threaded from the caller (nullptr = no
+    // restoration emission).
+    const KeyframeRestorationState* rst;
 };
 
 // P4-9: lossless 4x4 WHT TU helper (reference svt_aom_estimate_transform
@@ -3090,6 +3093,13 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
     const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
     const entropy::PartitionType part =
         leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
+    // CDEF-4c-4c: the restoration block of svt_aom_write_modes_sb
+    // (entropy_coding.c:5440-:5463) runs per top-level SB before
+    // encode_partition_av1 (writePartition). emitKeyframeRestorationSb no-ops
+    // on a RESTORE_NONE plane; rst == nullptr skips it entirely.
+    if (size == 64 && g.rst != nullptr && g.emit) {
+        emitKeyframeRestorationSb(g.rst, g.fc, miRow, miCol, static_cast<int>(bs), static_cast<int>(bs), g.w);
+    }
     if (g.emit) {
         entropy::writePartition(g.w, g.fc, bs, hasRows ? 1 : 0, hasCols ? 1 : 0,
                                 g.pAbove[miCol], g.pLeft[miRow], part);
@@ -3353,7 +3363,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int lossless) {
+                              int lossless, const KeyframeRestorationState* rst) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
@@ -3387,6 +3397,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
+    g.rst = rst;
     if (g.emit) {
         entropy::initDefaultEcFrameContext(fc, qindex);
         entropy::odEcEncReset(&w->ec);
@@ -3441,6 +3452,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
             return 0;
     }
     KeyframeGridCtx g;
+    g.rst = nullptr;  // CDEF-4c-4c: TilesQ has no restoration wiring yet; keep the walk's rst gate false.
     g.W = W;
     g.H = H;
     g.cw = cw;

@@ -10,6 +10,7 @@
 #include <entropy.h>
 #include "rdlite.h"
 #include "coding_loop_driver.h"  // cl::InterPredictionFn + the inter-args wall (a4b)
+#include "restoration_wiring.h"  // CDEF-4c-4c: KeyframeRestorationState (forward-decl only, collision-free)
 
 namespace pipeline {
 
@@ -353,7 +354,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int lossless = 0);
+                              int lossless = 0, const KeyframeRestorationState* rst = nullptr);
 // P4-9: trailing lossless = 1 selects the lossless 4x4 WHT leaf path
 // (qindex 0; keyframeLosslessGeometryValid geometry; per-leaf coeffs/eobs
 // are NOT populated - eobs are set to the 0xFFFF sentinel when supplied -

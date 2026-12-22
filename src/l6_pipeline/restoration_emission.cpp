@@ -1,3 +1,4 @@
+#include "restoration_wiring.h"
 #include "restoration_emission.h"
 
 namespace pipeline {
@@ -20,6 +21,20 @@ void writeLoopRestorationSbPlane(const l10_filters::restoration::RestorationInfo
     const entropy::HdRestorationType frame_rtype = static_cast<entropy::HdRestorationType>(rsi.frameRestorationType);
     entropy::writeLoopRestorationSbUnits(frame_rtype, frame_context, refs, unit_info, rstride, tile_tl_idx, rcol0,
         rcol1, rrow0, rrow1, w, plane);
+}
+
+// CDEF-4c-4c: the keyframe-walk entry point (entropy_coding.c:5440-:5463 loops
+// planes 0..MAX_PLANES-1 inside svt_aom_write_modes_sb). Each plane delegates
+// to writeLoopRestorationSbPlane, which no-ops on a RESTORE_NONE plane - so a
+// monochrome or per-plane-NONE frame emits nothing for the skipped planes.
+// rst == nullptr skips the whole SB.
+void emitKeyframeRestorationSb(const KeyframeRestorationState* rst, entropy::EcFrameContext* fc, int mi_row, int mi_col,
+                               int bsize, int sb_size, entropy::AomWriter* w) {
+    if (rst == nullptr) return;
+    for (int plane = 0; plane < entropy::HD_MAX_PLANES; ++plane) {
+        writeLoopRestorationSbPlane(rst->rsi[plane], *rst->cm, fc, rst->refs, rst->unit_info[plane], plane, mi_row,
+                                    mi_col, bsize, sb_size, rst->mi_size, w);
+    }
 }
 
 } // namespace pipeline
