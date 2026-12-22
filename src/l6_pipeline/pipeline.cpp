@@ -3552,7 +3552,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
-                       int ifsLevel, int interintraLevel, bool keepCdfState) {
+                       int ifsLevel, int interintraLevel, bool keepCdfState,
+                        const KeyframeRestorationState* rst) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -3851,6 +3852,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 
     // ---- the decoder-order symbol block, then the three coefficient chains ----
     if (w && fc) {
+        // CDEF-4d R9: the restoration block of svt_aom_write_modes_sb
+        // (entropy_coding.c:5440-:5463) runs per top-level SB BEFORE the
+        // partition symbol. The single 64x64 leaf is one top-level SB, so the
+        // hook fires once here. rst == nullptr keeps the walk byte-identical.
+        if (rst != nullptr && lumaB == 64) {
+            emitKeyframeRestorationSb(rst, fc, 0, 0, static_cast<int>(entropy::BLOCK_64X64),
+                                      static_cast<int>(entropy::BLOCK_64X64), w);
+        }
         // [partition NONE][skip=0][is_inter=1][single ref LAST][NEARESTMV]
         // through the landed l7 inter writers; no tx-type symbol at TX_64X64
         // (DCTONLY set) and none for chroma.

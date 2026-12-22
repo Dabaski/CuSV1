@@ -2086,11 +2086,104 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
             result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
             result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
         }
-        pipeline::encodeFrameInterQ(
-            srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
-            coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w,
-            &enc->cdf, &naY, &naU, &naV, &interPredictAdapter, 64, &blk, nullptr, 0,
-            nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true);
+        if (enc->restoration) {
+            // CDEF-4d R9b: two-pass restoration for the P frame (mirrors the
+            // keyframe arm): pass 1 emits the unfiltered recon (scratch,
+            // discarded); the restoration drive filters it; pass 2 re-emits the
+            // tile with the restoration state threaded in. The decision (blk) is
+            // computed once and shared by both passes.
+            std::vector<std::uint8_t> scratch((std::size_t)64 * 64 * 8 + 65536, 0);
+            entropy::AomWriter w1{};
+            w1.ec.buf = scratch.data();
+            entropy::EcFrameContext fc1{};
+            entropy::DcSignLevelCoeffNa naY1, naU1, naV1;
+            std::memset(&naY1, 0xFF, sizeof(naY1));
+            std::memset(&naU1, 0xFF, sizeof(naU1));
+            std::memset(&naV1, 0xFF, sizeof(naV1));
+            pipeline::encodeFrameInterQ(
+                srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
+                coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w1,
+                &fc1, &naY1, &naU1, &naV1, &interPredictAdapter, 64, &blk, nullptr, 0,
+                nullptr, nullptr, nullptr, nullptr, 0, 0, 0, false, nullptr);
+            // Tight-stride copies of the unfiltered recon + the source.
+            std::vector<std::uint8_t> recBuf((std::size_t)64 * 64);
+            std::vector<std::uint8_t> recUBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> recVBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> srcBuf((std::size_t)64 * 64);
+            std::vector<std::uint8_t> srcUBuf((std::size_t)32 * 32);
+            std::vector<std::uint8_t> srcVBuf((std::size_t)32 * 32);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) {
+                    recBuf[y * 64 + x] = reconY->at(x, y);
+                    srcBuf[y * 64 + x] = srcY.at(x, y);
+                }
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    recUBuf[y * 32 + x] = reconU->at(x, y);
+                    recVBuf[y * 32 + x] = reconV->at(x, y);
+                    srcUBuf[y * 32 + x] = srcU.at(x, y);
+                    srcVBuf[y * 32 + x] = srcV.at(x, y);
+                }
+            l10_filters::restoration_pick::RestSegPcs restPc{};
+            l10_filters::restoration::RestorationInfo rsi[3]{};
+            l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3]{};
+            std::int32_t restype[3] = {0, 0, 0};
+            if (!l10_filters::restoration_pick::restorationDriveFrame(
+                    recBuf.data(), recUBuf.data(), recVBuf.data(),
+                    srcBuf.data(), srcUBuf.data(), srcVBuf.data(),
+                    64, 32, 32, 64, 64, &restPc, restype, rsi, srcUnitInfo))
+                return 0;
+            for (int p = 0; p < 3; ++p) {
+                frameRestType[p] = restype[p];
+                frameRestUnitSize[p] = rsi[p].restorationUnitSize;
+            }
+            frameRestApplied = true;
+            // The emission state (SaverCm matching the drive's 8-bit 4:2:0 flags).
+            l10_filters::restoration::SaverCm cm{};
+            cm.frameWidth = 64;
+            cm.frameHeight = 64;
+            cm.superresUpscaledWidth = 64;
+            cm.superresDenominator = 0;
+            cm.subsamplingX = 1;
+            cm.subsamplingY = 1;
+            cm.bitDepth = 8;
+            cm.useHighbd = 0;
+            entropy::RestorationUnitInfo dstUnitInfo[3]{};
+            const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+            entropy::RestorationRunningRefs refs{};
+            entropy::resetLoopRestoration(&refs);
+            pipeline::KeyframeRestorationState rst{};
+            pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs,
+                                                    &cm, &refs, &miSizeLowDelay, &rst);
+            // Pass 2 — re-emit with the restoration state threaded in.
+            entropy::AomWriter w2{};
+            entropy::EcFrameContext fc2{};
+            entropy::DcSignLevelCoeffNa naY2, naU2, naV2;
+            std::memset(&naY2, 0xFF, sizeof(naY2));
+            std::memset(&naU2, 0xFF, sizeof(naU2));
+            std::memset(&naV2, 0xFF, sizeof(naV2));
+            w2.ec.buf = enc->tileBuf.data();
+            pipeline::encodeFrameInterQ(
+                srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
+                coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w2,
+                &fc2, &naY2, &naU2, &naV2, &interPredictAdapter, 64, &blk, nullptr, 0,
+                nullptr, nullptr, nullptr, nullptr, 0, 0, 0, false, &rst);
+            w = w2;
+            // The final recon is the restoration-FILTERED recon.
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) reconY->at(x, y) = recBuf[y * 64 + x];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    reconU->at(x, y) = recUBuf[y * 32 + x];
+                    reconV->at(x, y) = recVBuf[y * 32 + x];
+                }
+        } else {
+            pipeline::encodeFrameInterQ(
+                srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
+                coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w,
+                &enc->cdf, &naY, &naU, &naV, &interPredictAdapter, 64, &blk, nullptr, 0,
+                nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true);
+        }
     }
     if (w.pos == 0 || w.pos > enc->tileBuf.size()) return 0;
 

@@ -457,7 +457,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        int motionModeLevel = 0,
                        int ifsLevel = 0,
                        int interintraLevel = 0,
-                       bool keepCdfState = false);
+                       bool keepCdfState = false,
+                       const KeyframeRestorationState* rst = nullptr);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
