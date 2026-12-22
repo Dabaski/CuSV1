@@ -285,7 +285,8 @@ void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojI
 // RESTORE_NONE frame type returns before coding anything (the reference's
 // first statement). The WIENER frame arm (symbol + write_wiener_filter for a
 // non-NONE unit) landed in 4c-2b-1/4c-2b-2; the SGRPROJ frame arm (symbol +
-// write_sgrproj_filter) landed in 4c-2b-3; the SWITCHABLE arm lands in 4c-2c.
+// write_sgrproj_filter) landed in 4c-2b-3; the SWITCHABLE arm (unit-type
+// symbol + per-unit filter switch) landed in 4c-2c-1/4c-2c-2/4c-2c-3.
 void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext* frame_context,
                                   RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
                                   AomWriter* w, std::int32_t plane) {
@@ -318,8 +319,8 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
         // entropy_coding.c:4113-:4130: a RESTORE_SWITCHABLE frame codes the
         // unit's restoration type itself (unit_rtype, not a boolean) against
         // switchable_restore_cdf over RESTORE_SWITCHABLE_TYPES symbols, then
-        // switches on unit_rtype. The WIENER case is 4c-2c-2; the SGRPROJ case
-        // + default assert are 4c-2c-3.
+        // switches on unit_rtype: WIENER -> write_wiener_filter, SGRPROJ ->
+        // write_sgrproj_filter, default asserts RESTORE_NONE.
         odEcWriteSymbol(w, rui->restoration_type, frame_context->switchable_restore_cdf,
                         RESTORE_SWITCHABLE_TYPES);
         switch (rui->restoration_type) {
@@ -330,8 +331,13 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
             writeWienerFilter(win, &rui->wiener_info, &refs->wiener_info[plane], w);
             break;
         }
+        case HD_RESTORE_SGRPROJ:
+            // entropy_coding.c:4123-:4126: write_sgrproj_filter.
+            writeSgrprojFilter(&rui->sgrproj_info, &refs->sgrproj_info[plane], w);
+            break;
         default:
-            // NONE (no filter) and SGRPROJ (4c-2c-3) land here for now.
+            // entropy_coding.c:4127-:4129: only RESTORE_NONE remains.
+            assert(rui->restoration_type == HD_RESTORE_NONE);
             break;
         }
     }

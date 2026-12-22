@@ -2152,3 +2152,37 @@ TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame WIENER unit recenters t
         CHECK_EQ(refs.wiener_info[0].hfilter[t], rui.wiener_info.hfilter[t]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-2c-3: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
+// SWITCHABLE frame arm, SGRPROJ unit case. The reference's switch on unit_rtype
+// (entropy_coding.c:4123-:4126) calls write_sgrproj_filter when the unit is
+// RESTORE_SGRPROJ; write_sgrproj_filter memcpy's the unit filter into the
+// running ref (4c-1c), so after the call refs.sgrproj_info[plane] must equal
+// rui.sgrproj_info. This also replaces the 4c-2c-2 default-break stub with the
+// reference's default assert(unit_rtype == RESTORE_NONE) (:4127-:4129), which
+// completes the dispatcher.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame SGRPROJ unit recenters the running filter") {
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 0);
+    entropy::RestorationRunningRefs refs{};  // running refs start zeroed
+    entropy::RestorationUnitInfo rui{};
+    rui.restoration_type = entropy::HD_RESTORE_SGRPROJ;
+    // ep 0 carries r = {2, 1}: both radii nonzero, so both xqd offsets are
+    // coded. In-range: PRJ0 [-96,31], PRJ1 [-32,95] (both-radius test values).
+    rui.sgrproj_info.ep = 0;
+    rui.sgrproj_info.xqd[0] = 10;
+    rui.sgrproj_info.xqd[1] = 20;
+    entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_SWITCHABLE, &fc, &refs, &rui, &w, 0);
+    // writeSgrprojFilter memcpy'd rui.sgrproj_info into refs.sgrproj_info[0].
+    CHECK_EQ(refs.sgrproj_info[0].xqd[0], rui.sgrproj_info.xqd[0]);
+    CHECK_EQ(refs.sgrproj_info[0].xqd[1], rui.sgrproj_info.xqd[1]);
+}
