@@ -2466,6 +2466,70 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(reconNo);
 }
 
+// CDEF-4d R6b: CLI --restoration --deblock --cdef runs the full in-loop filter
+// chain (deblock -> CDEF -> restoration) over the keyframe recon. The reference
+// saves the internal restoration boundaries from the DEBLOCKED recon (before
+// CDEF runs, dlf_process.c:134) and the frame-edge boundaries from the CDEF'd
+// recon (after CDEF runs, cdef_process.c:734). The port must do the same, or
+// the stripe-overlap context is built from the CDEF'd recon and the decoder
+// reconstructs offset taps (the R6b: 5 x +/-1 Y diffs at the stripe boundary).
+// The full chain must produce a stream + recon that differ from the
+// restoration-only stream (the filters chain) and decode (libdav1d + libaom)
+// to 0 diffs - the real-decoder gate is the conformance-matrix row.
+TEST_CASE("CDEF-4d R6b: CLI --restoration --deblock --cdef chains all filters") {
+    const std::filesystem::path dir = testDir();
+    const int w = 64, h = 64;
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h);
+    std::vector<std::uint8_t> u(static_cast<std::size_t>(w / 2) * (h / 2));
+    std::vector<std::uint8_t> v(u.size());
+    std::uint32_t s = 123456789u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            y[static_cast<std::size_t>(r) * w + c] =
+                static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (w / 2) + c;
+            u[i] = static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            v[i] = static_cast<std::uint8_t>(255 - u[i]);
+        }
+    const std::filesystem::path in = dir / "full_chain_64.y4m";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {y}, {u}, {v}));
+    const std::filesystem::path outFull = dir / "full_chain.obu";
+    const std::filesystem::path reconFull = dir / "full_chain_recon.raw";
+    const std::filesystem::path outRest = dir / "rest_only.obu";
+    const std::filesystem::path reconRest = dir / "rest_only_recon.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outFull.string(), "--restoration",
+                       "--deblock", "--cdef", "--recon", reconFull.string()}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outRest.string(), "--restoration",
+                       "--recon", reconRest.string()}),
+               0);
+    std::vector<std::uint8_t> fullOut, restOut, fullRecon, restRecon;
+    REQUIRE(readFile(outFull.string(), &fullOut));
+    REQUIRE(readFile(outRest.string(), &restOut));
+    // The chained flags produce a different stream (the filters signal + the
+    // restoration coefficient context changes).
+    CHECK(fullOut != restOut);
+    REQUIRE(readFile(reconFull.string(), &fullRecon));
+    REQUIRE(readFile(reconRest.string(), &restRecon));
+    // The chained recon differs (deblock + CDEF filter the recon differently).
+    REQUIRE(fullRecon.size() == restRecon.size());
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < fullRecon.size(); ++i)
+        if (fullRecon[i] != restRecon[i]) ++diff;
+    CHECK(diff > 0);
+
+    std::filesystem::remove(in);
+    std::filesystem::remove(outFull);
+    std::filesystem::remove(reconFull);
+    std::filesystem::remove(outRest);
+    std::filesystem::remove(reconRest);
+}
+
 // ---------------------------------------------------------------------------
 // P4-12d-1: the min_qp_allowed / max_qp_allowed config surface.
 // ---------------------------------------------------------------------------

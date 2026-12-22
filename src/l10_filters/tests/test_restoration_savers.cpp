@@ -2421,3 +2421,71 @@ TEST_CASE("CDEF-4d restorationDriveFrame exposes the restoration unit info") {
     CHECK(static_cast<std::int32_t>(rsi[0].frameRestorationType) == type[0]);
     CHECK(rsi[0].unitInfo == &unitInfo[0]);
 }
+
+// CDEF-4d R6b: the internal stripe boundaries are saved from the PRE-CDEF
+// recon (the deblocked context, dlf_process.c:134), NOT the CDEF'd one the
+// filter reads from. The drive takes an optional preFilteredY/U/V frame; when
+// provided it saves internal boundaries from that frame. When absent it falls
+// back to the filter frame itself (the no-CDEF case). A drive that ignores the
+// pre-filtered frame produces identical output for both calls; a correct drive
+// produces different output (the two boundary sources differ).
+TEST_CASE("CDEF-4d R6b restorationDriveFrame saves internal boundaries from the pre-CDEF recon") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 64, h = 64, cw = 32, ch = 32;
+    std::vector<std::uint8_t> deblockedY((std::size_t)w * h), deblockedU((std::size_t)cw * ch),
+        deblockedV((std::size_t)cw * ch);
+    std::vector<std::uint8_t> inY((std::size_t)w * h), inU((std::size_t)cw * ch), inV((std::size_t)cw * ch);
+    unsigned seed = 12345u;
+    auto rnd = [&seed]() { seed = seed * 1103515245u + 12345u; return static_cast<int>((seed >> 16) & 0x7FFF); };
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const int base = (r + c) / 2;
+            inY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80;
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            deblockedY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(val);
+        }
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            const int base = (r + c) / 2;
+            inU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            inV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80;
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            deblockedU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+            deblockedV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+        }
+    // The CDEF'd recon differs from the deblocked context: a DC shift on the
+    // stripe-boundary region (the pixels whose boundary save the drive reads).
+    std::vector<std::uint8_t> cdefedY = deblockedY, cdefedU = deblockedU, cdefedV = deblockedV;
+    for (int r = 52; r < 58; ++r) {
+        for (int c = 0; c < w; ++c) {
+            cdefedY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(cdefedY[(std::size_t)r * w + c] + 24);
+        }
+    }
+    for (int r = 26; r < 29; ++r) {
+        for (int c = 0; c < cw; ++c) {
+            cdefedU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(cdefedU[(std::size_t)r * cw + c] + 24);
+            cdefedV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(cdefedV[(std::size_t)r * cw + c] + 24);
+        }
+    }
+    // Two drives on the SAME CDEF'd recon; one with the pre-filtered (deblocked)
+    // frame for the internal boundary save, one without.
+    std::vector<std::uint8_t> recA = cdefedY, recB = cdefedY;
+    std::vector<std::uint8_t> recAU = cdefedU, recBU = cdefedU;
+    std::vector<std::uint8_t> recAV = cdefedV, recBV = cdefedV;
+    P::RestSegPcs pcs{};
+    std::int32_t typeA[3] = {-1, -1, -1}, typeB[3] = {-1, -1, -1};
+    bool okA = P::restorationDriveFrame(recA.data(), recAU.data(), recAV.data(), inY.data(), inU.data(),
+        inV.data(), w, cw, cw, w, h, &pcs, typeA, nullptr, nullptr, deblockedY.data(), deblockedU.data(),
+        deblockedV.data());
+    bool okB = P::restorationDriveFrame(recB.data(), recBU.data(), recBV.data(), inY.data(), inU.data(),
+        inV.data(), w, cw, cw, w, h, &pcs, typeB);
+    REQUIRE(okA);
+    REQUIRE(okB);
+    // Both drives run the same search and pick the same filter, but the
+    // internal boundary context differs (deblocked vs CDEF'd), so the filtered
+    // recon must differ.
+    CHECK(recA != recB);
+}

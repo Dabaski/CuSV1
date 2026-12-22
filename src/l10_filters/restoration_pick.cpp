@@ -1998,7 +1998,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
     std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3],
-    restoration::RestorationInfo* outRsi, restoration::RestorationUnitInfo* outUnitInfo) {
+    restoration::RestorationInfo* outRsi, restoration::RestorationUnitInfo* outUnitInfo,
+    const std::uint8_t* preFilteredY, const std::uint8_t* preFilteredU,
+    const std::uint8_t* preFilteredV) {
     const std::int32_t cw = width / 2; // 4:2:0 chroma
     const std::int32_t ch = height / 2;
     const std::int32_t pad = 8; // bordered margin each side, >= the search's
@@ -2153,39 +2155,73 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         fill(reconU, strideU, cw, ch, strideC, appU);
         fill(reconV, strideV, cw, ch, strideC, appV);
 
-        // Save the stripe boundary lines from the recon frame before the
-        // filter runs (reference cdef_process.c:734 / restoration.c:1667).
-        // The save reads the SAME bordered recon copies the filter reads from.
+        // Save the stripe boundary lines from the recon frame before the filter
+        // runs (reference cdef_process.c:734 / restoration.c:1667). The save
+        // reads the SAME bordered recon copies the filter reads from.
+        // The internal stripe boundaries are saved from the PRE-CDEF recon
+        // (the deblocked context, dlf_process.c:134); the frame-edge boundaries
+        // from the CDEF'd recon (cdef_process.c:734).
+        restoration::SaverCm saverCm{};
+        saverCm.frameWidth = static_cast<std::uint16_t>(width);
+        saverCm.frameHeight = static_cast<std::uint16_t>(height);
+        saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+        saverCm.superresDenominator = 0;
+        saverCm.subsamplingX = 1;
+        saverCm.subsamplingY = 1;
+        saverCm.bitDepth = 8;
+        saverCm.useHighbd = 0;
+        restoration::RestorationStripeBoundaries* bnds[3] = {
+            &cm.rstInfo[0].boundaries, &cm.rstInfo[1].boundaries, &cm.rstInfo[2].boundaries};
+        // Internal stripe boundaries: deblocked context (after_cdef = 0).
+        // The reference saves these BEFORE CDEF runs (dlf_process.c:134), so
+        // the save reads the deblocked recon, NOT the CDEF'd one.
+        if (preFilteredY != nullptr) {
+            std::vector<std::uint8_t> preY, preU, preV;
+            fill(preFilteredY, strideY, width, height, strideL, preY);
+            fill(preFilteredU, strideU, cw, ch, strideC, preU);
+            fill(preFilteredV, strideV, cw, ch, strideC, preV);
+            restoration::SaverFrame preFrame{};
+            preFrame.buf[0] = framePtr(preY, strideL);
+            preFrame.buf[1] = framePtr(preU, strideC);
+            preFrame.buf[2] = framePtr(preV, strideC);
+            preFrame.stride[0] = strideL;
+            preFrame.stride[1] = strideC;
+            preFrame.stride[2] = strideC;
+            preFrame.cropWidth[0] = width;
+            preFrame.cropWidth[1] = cw;
+            preFrame.cropHeight[0] = height;
+            preFrame.cropHeight[1] = ch;
+            restoration::loopRestorationSaveBoundaryLines(&preFrame, &saverCm, 0, bnds, nullptr);
+        } else {
+            restoration::SaverFrame cdefFrame{};
+            cdefFrame.buf[0] = framePtr(appY, strideL);
+            cdefFrame.buf[1] = framePtr(appU, strideC);
+            cdefFrame.buf[2] = framePtr(appV, strideC);
+            cdefFrame.stride[0] = strideL;
+            cdefFrame.stride[1] = strideC;
+            cdefFrame.stride[2] = strideC;
+            cdefFrame.cropWidth[0] = width;
+            cdefFrame.cropWidth[1] = cw;
+            cdefFrame.cropHeight[0] = height;
+            cdefFrame.cropHeight[1] = ch;
+            restoration::loopRestorationSaveBoundaryLines(&cdefFrame, &saverCm, 0, bnds, nullptr);
+        }
+        // Frame-edge boundaries: CDEF context (after_cdef = 1), matching
+        // cdef_process.c:734 in the reference. Overwrites only the frame
+        // edges; the internal boundaries from the first call stay intact.
         {
-            restoration::SaverFrame saverFrame{};
-            saverFrame.buf[0] = framePtr(appY, strideL);
-            saverFrame.buf[1] = framePtr(appU, strideC);
-            saverFrame.buf[2] = framePtr(appV, strideC);
-            saverFrame.stride[0] = strideL;
-            saverFrame.stride[1] = strideC;
-            saverFrame.stride[2] = strideC;
-            saverFrame.cropWidth[0] = width;
-            saverFrame.cropWidth[1] = cw;
-            saverFrame.cropHeight[0] = height;
-            saverFrame.cropHeight[1] = ch;
-            restoration::SaverCm saverCm{};
-            saverCm.frameWidth = static_cast<std::uint16_t>(width);
-            saverCm.frameHeight = static_cast<std::uint16_t>(height);
-            saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
-            saverCm.superresDenominator = 0;
-            saverCm.subsamplingX = 1;
-            saverCm.subsamplingY = 1;
-            saverCm.bitDepth = 8;
-            saverCm.useHighbd = 0;
-            restoration::RestorationStripeBoundaries* bnds[3] = {
-                &cm.rstInfo[0].boundaries, &cm.rstInfo[1].boundaries, &cm.rstInfo[2].boundaries};
-            // Internal stripe boundaries: deblocked context (after_cdef = 0),
-            // matching dlf_process.c:134 in the reference.
-            restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 0, bnds, nullptr);
-            // Frame-edge boundaries: CDEF context (after_cdef = 1), matching
-            // cdef_process.c:734 in the reference. Overwrites only the frame
-            // edges; the internal boundaries from the first call stay intact.
-            restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 1, bnds, nullptr);
+            restoration::SaverFrame cdefFrame{};
+            cdefFrame.buf[0] = framePtr(appY, strideL);
+            cdefFrame.buf[1] = framePtr(appU, strideC);
+            cdefFrame.buf[2] = framePtr(appV, strideC);
+            cdefFrame.stride[0] = strideL;
+            cdefFrame.stride[1] = strideC;
+            cdefFrame.stride[2] = strideC;
+            cdefFrame.cropWidth[0] = width;
+            cdefFrame.cropWidth[1] = cw;
+            cdefFrame.cropHeight[0] = height;
+            cdefFrame.cropHeight[1] = ch;
+            restoration::loopRestorationSaveBoundaryLines(&cdefFrame, &saverCm, 1, bnds, nullptr);
         }
 
         DriveFrameBufs dstBufs{}, frameBufs{};

@@ -513,6 +513,23 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
             }
         if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+        // Snapshot the deblocked recon (before CDEF) so the restoration drive
+        // can save internal boundaries from the deblocked context, matching
+        // the reference (dlf_process.c:134 saves BEFORE cdef_process.c runs).
+        std::vector<std::uint8_t> preFilteredY, preFilteredU, preFilteredV;
+        if (enc->cfg.cdef) {
+            preFilteredY.resize((std::size_t)W * H);
+            preFilteredU.resize((std::size_t)cw * ch);
+            preFilteredV.resize((std::size_t)cw * ch);
+            for (int row = 0; row < H; ++row)
+                for (int col = 0; col < W; ++col)
+                    preFilteredY[(std::size_t)row * W + col] = enc->reconY[(std::size_t)row * W + col];
+            for (int row = 0; row < ch; ++row)
+                for (int col = 0; col < cw; ++col) {
+                    preFilteredU[(std::size_t)row * cw + col] = enc->reconU[(std::size_t)row * cw + col];
+                    preFilteredV[(std::size_t)row * cw + col] = enc->reconV[(std::size_t)row * cw + col];
+                }
+        }
         if (enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
         // Tight-stride copies of the (deblock/CDEF'd) recon + the source for
         // the restoration drive.
@@ -541,7 +558,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3]{};
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
-                srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo))
+                srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo,
+                enc->cfg.cdef ? preFilteredY.data() : nullptr,
+                enc->cfg.cdef ? preFilteredU.data() : nullptr,
+                enc->cfg.cdef ? preFilteredV.data() : nullptr))
             return false;
         // The emission state. The SaverCm is the frame-geometry carrier the
         // emission reads (the drive's internal RestCm is not exported); 4:2:0
