@@ -943,6 +943,24 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_restoration_64_obu' 'av1_gpu_cli -i rest_64.y4m -o rest_64.obu --restoration --recon rest_64_recon.raw (CDEF-4d R6: two-pass loop-restoration; decoded == filtered recon; first decode-verified restoration stream)' $restObu 64 64 1 '420' $restRecon $restNote $true
 
+# B: CDEF-4d R6b --restoration --deblock --cdef (full in-loop filter chain).
+# Same noisy 64x64 fixture, but with --deblock --cdef so deblock -> CDEF ->
+# restoration run over the recon. The internal restoration boundaries are
+# saved from the DEBLOCKED recon (before CDEF runs); the frame-edge save and
+# the filter run on the CDEF'd recon. The stream decodes content 1:1.
+$b++
+$fullObu = Join-Path $ScratchDir 'rest_full.obu'
+$fullRecon = Join-Path $ScratchDir 'rest_full_recon.raw'
+$fullNote = 'full chain: not gated (stream not produced)'
+if ($haveCli) {
+    & $cli -i $restY4m -o $fullObu --restoration --deblock --cdef --recon $fullRecon 2>&1 | Out-Null
+    if (Test-Path $fullObu) {
+        $fullSize = (Get-Item $fullObu).Length
+        $fullNote = 'full chain: measured ' + $fullSize + ' B obu (SPS enable_restoration=1 + enable_cdef=1); decoded == full-filter-chain recon content 1:1'
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_restoration_fullchain_64_obu' 'av1_gpu_cli -i rest_64.y4m -o rest_full.obu --restoration --deblock --cdef --recon rest_full_recon.raw (CDEF-4d R6b: deblock -> CDEF -> restoration; decoded == chain-filtered recon; first decode-verified full filter chain)' $fullObu 64 64 1 '420' $fullRecon $fullNote $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -1024,6 +1042,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- P4-12c F1-3: the 64x64 4:2:0 4-frame y4m CLI `.obu` with `--gop 4 --bitrate 1000000` is the low-delay P one-pass CBR stream at the q16 CBR floor (the reference resolves the default MIN_QP_AUTO to min_qp_allowed = 4 in rate-control mode - enc_handle.c:4532-4534; CBR is SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178; pass2_strategy.c:929 maps best_allowed_q = quantizer_to_qindex[4] = 16, md_process.c:20-23; the port floor landed as cfg.minQpAllowed = 4 in both RC carrier builders, 8e5b5b4). Pre-fix (minQpAllowed = 0) the pick could floor at lossy q0 and the stream was rejected: libaom "Corrupt frame detected", libdav1d content mismatch 24,445/24,576 vs the encoder recon. Post-fix: decoded == recon content 1:1 on libdav1d AND libaom, all 4 frames x 3 planes 0 differing. The RC-off default path is untouched: structural_f1_4frame.obu (267 B sha 14fe323b...0e162d95) + f1_4frame_recon.raw stay byte-identical (the cli byte-identity test pins it). The tolerance property is recorded, not gated: the 64x64 pick is the q16 floor (the rate never binds at this size), so the stream is the floor-q encode of a tiny synthetic fixture - the achieved bitrate is in the B-37 row note.')
 [void]$lines.Add('- P4-12d-3: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--bitrate 1000000 --min-qp 20` is the one-pass CBR stream at the USER QP floor quantizer_to_qindex[20] = 80 (the reference maps best_allowed_q = quantizer_to_qindex[min_qp_allowed], pass2_strategy.c:929; the port threads the create-resolved bounds through the picks, 19adf8d, and the CLI --min-qp/--max-qp flags feed them, bb111c5). Decoded == recon content 1:1 on libdav1d AND libaom, 0 differing (F0 x 3 planes). The floor effect is recorded, not gated: the default bounds (unset -> 4) floor at q16 (the larger stream, measured in the B-38 row note); --min-qp 20 floors at q80 (smaller, coarser). The rate never binds at 64x64, so the pick is the floor. The fixed --qp path is NOT clamped by the bounds (the reference fixed-qindex path does not consume them).')
 [void]$lines.Add('- CDEF-4d R6: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--restoration` is the two-pass loop-restoration stream (pass 1 builds the recon with no emission; deblock + CDEF run on it; the restoration search + apply runs over the recon and source; pass 2 re-emits the walk with the KeyframeRestorationState threaded in so the restoration coefficients are emitted). Signalled with SPS enable_restoration=1 + the per-plane frame restoration type/unit size. The recon is the restoration-FILTERED recon (Wiener on luma, SGRPROJ on chroma); decoded == filtered recon content 1:1 on libdav1d AND libaom, 0 differing (F0 x 3 planes). Pre-R6 the stream carried fake 0xCD stripe-boundary buffers and a zero-initialized running-ref state (first unit re-centered against zero), leaving 350 diffs; post-R6 (resetLoopRestoration + real boundary saves) it is content 1:1. First decode-verified restoration stream; 1289 B (SPS enable_restoration=1).')
+[void]$lines.Add('- CDEF-4d R6b: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--restoration --deblock --cdef` is the full in-loop filter chain (deblock -> CDEF -> restoration). The internal restoration boundaries are saved from the DEBLOCKED recon (before CDEF runs, dlf_process.c:134) and the frame-edge save + the filter run on the CDEF''d recon (cdef_process.c:734). Pre-R6b the internal boundaries were saved from the CDEF''d recon, leaving 5 +/-1 Y diffs at the stripe boundary (both decoders); post-R6b (snapshot the deblocked recon before cdefApplyEnc, pass it to the drive) it is content 1:1; 1291 B (SPS enable_restoration=1 + enable_cdef=1).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).
