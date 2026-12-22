@@ -18,33 +18,7 @@
   and is the bulk of the remaining work.
 - **Perf:** correctness-first. Throughput is tracked in a separate benchmark
   pass (AGENTS.md rule), never gating the RED/GREEN loop.
-- **Repo reality (re-measured 2026-12-10 at the W29-close tree; this paragraph
-  previously said "no bitstream, no quantizer, no chroma, no entropy
-  coder", which was all four false and is the CS6 currency fix, refreshed
-  again here):** the port DOES have a quantizer (`transforms::quantizeFpN`/`quantizeBN` at all
-  five sizes), DOES have chroma (a 4:2:0 chroma-emitting SB-tree walk,
-  `encodeFrameChromaQ`, plus the uv_mode / uv angle-delta entropy
-  surfaces), DOES have an entropy coder (the od_ec writer and reader, the
-  full intra token chain with neighbour-derived contexts), DOES emit
-  a bitstream (nine committed `.obu` artifacts; ALL NINE decode
-  content-1:1 on every plane - the five grayscale plus the four
-  color artifacts, the color chase closed at CS7 `5ce0224` and
-  RT21 `927e697`; see `docs/decode_conformance.md` for
-  the authoritative matrix), and DOES have landed host-side kernels for the
-  in-loop filters (DF/CDEF/restoration families in `src/l10_filters`) plus
-  rate-control tables/arithmetic, inter-symbol and frame-header writer
-  surfaces and packetizer helpers. Portable-C coverage stands at 75.6%
-  (113,328 of 149,812 non-blank reference lines, post-ruler; measured
-  2026-12-09 by `tools/coverage.ps1`, re-verified against the current tree
-  per `docs/project_status.md`) - but that metric counts PORTED LINES:
-  WIRED SHARE is 45.1% (covered lines wired into the emission) and many
-  filtered/analysis ports are not yet connected to an encode loop.
-  What is still missing is inter/motion compensation wired end-to-end, the partition
-  tree beyond a fixed uniform grid, rate control integrated into decisions,
-  wiring of the in-loop filters into an encode loop, and multi-frame
-  sequencing. This document's C-ABI sketch remains a target contract for a future library boundary, not a description of
-  today's code: the current surface is per-frame functions over
-  `pixels::Plane`, not a create/send/receive encoder handle.
+- **Repo reality (re-measured 2026-12-22; earlier text said "no bitstream, no quantizer, no chroma, no entropy coder", which was all four false and was the CS6 currency fix, refreshed again here):** the port DOES have a quantizer (`transforms::quantizeFpN`/`quantizeBN` at all five sizes), DOES have chroma (a 4:2:0 chroma-emitting SB-tree walk, `encodeFrameChromaQ`, plus the uv_mode / uv angle-delta entropy surfaces), DOES have an entropy coder (the od_ec writer and reader, the full intra token chain with neighbour-derived contexts), DOES emit a bitstream (37 committed `.obu` artifacts, every plane/frame content-1:1 on real decoders - five grayscale + four color keyframes, searched inter-decision streams (single 64x64 + 2x2 grid + OBMC + WARPED + GLOBALMV + IFS + inter-intra), multi-frame all-intra and low-delay P streams, uniform-multi-tile keyframes, lossless keyframes, 10-bit keyframes and one-pass CBR streams - see `docs/decode_conformance.md` for the authoritative matrix), DOES have landed host-side kernels for the in-loop filters (DF/CDEF/restoration in `src/l10_filters`) plus rate-control tables/arithmetic, inter-symbol and frame-header writer surfaces and packetizer helpers. Portable-C coverage stands at 74.4% (111,418 of 149,812 non-blank reference lines; pre-ruler 70.6%; measured 2026-12-17 post A2/A5/A7 reset; the coverage tool is still on that hand-audited areas file, so treat the figure as 2026-12-17's) - but that metric counts PORTED LINES: WIRED SHARE is 44.2% (49,240 / 111,418; covered lines wired into the emission) and many filtered/analysis ports are not yet connected to an encode loop. What is still missing is full-parity RD/ME parity for the wider surface (partition search, rate-control loop beyond the one-pass CBR pick, film-grain, multi-frame beyond the low-delay P surface, 10-bit inter, full reference looped filters), and the FFmpeg `av1_gpuenc.c` wrapper itself. The current surface IS a create/send/receive C ABI (`Av1GpuEnc`, P4-8) consumed by the `av1_gpu_cli` CLI - the blueprint sketch below is broadly matched by that ABI today; the remaining work is the native-FFmpeg-side wiring, not the shape of the core.
 
 ## Prerequisite: the encoder-core C contract FFmpeg will consume
 

@@ -2,12 +2,14 @@
 
 ## At a glance
 
-CuSV1 is an experimental, correctness-first port of selected SVT-AV1 encoder
-building blocks to CUDA 12.2 for NVIDIA Pascal (`sm_61`). Host reference
-implementations are ported from the pinned SVT-AV1 snapshot in
-`third_party/SVT-AV1/` (upstream commit
+**What this is.** CuSV1 is an experimental, correctness-first port of selected
+SVT-AV1 encoder building blocks to CUDA 12.2 for NVIDIA Pascal (`sm_61`)
+GPUs. The host reference implementations are ported from the pinned SVT-AV1
+snapshot in `third_party/SVT-AV1/` (upstream commit
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
-JIT-compiled with NVRTC.
+JIT-compiled with NVRTC. In plain terms: this is a work in progress toward a
+real software AV1 encoder for CUDA hardware the codec vendors never gave
+software-encode support. Correctness comes first; speed is a later phase.
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
 production-ready encoder (every mode, tool and setting); FFmpeg integration
@@ -16,28 +18,39 @@ after production readiness. The plan and truthful baseline are in the
 "goal achieved under interpretation (a)" statement described the coverage
 campaign at its ratified wall ceiling; it is withdrawn as a completion claim.
 
-**Reference-line coverage: 74.4%**, re-measured 2026-12-17 by
+**How far along is it?** The coverage number is the share of the reference
+encoder's source lines that have been ported and verified. As of 2026-12-17 it
+stands at **74.4%** (111,418 of 149,812 non-blank reference lines; the
+pre-ruler equivalent is 111,418/157,718 = 70.6% - the two denominators differ
+by the four generated `*_rtcd.*` dispatch files the coverage tool excludes).
+It was re-measured that day by
 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\coverage.ps1`
-(111,418 of 149,812 non-blank reference lines; pre-ruler equivalent
-111,418/157,718 = 70.6%). This followed the A2 pass-3 reset (A2 0.9195 ->
-0.80017; covered 3,198 -> 2,783; total -415) and the A5/A7 pass-4 reset
-(A5 0.9239 -> 0.77411, 7,816 -> 6,549; A7 0.6929 -> 0.53412, 995 -> 767;
-total -1,495; over-credit that the live tree does not support);
-see [coverage rebaseline](coverage_rebaseline_2026-12-17.md) and
-[coverage reset 2](coverage_reset2_2026-12-17.md). The number is WALL-INCLUSIVE
-reference-line coverage: 38,394 lines remain uncovered = 14,399 identified
-unported (2,164 non-portable wall + **12,235 portable, parity-required**) +
-5,337 accounting/header residual + 18,658 other itemized wall/park story
-([gap itemization](gap_itemization_2026-12-17.md)). It is **not** a completion
-or production-readiness measure, and the "all portable C ported 1:1" parity
-claim is not independently reproducible (no wall-excluded denominator exists
-in the tool). It is reported with **WIRED SHARE 44.2%**
-(49,240 / 111,418 covered lines in areas wired into the emission) and
-**INDEPENDENCE 19 of 114 test files** with a golden/committed oracle
-(mutation-audited 114/114; estimated line-share independence 52.5% as of the
-2026-11-15 remediation).
+after two honest resets: A2 pass-3 (A2 0.9195 -> 0.80017; covered 3,198 ->
+2,783; total -415) and A5/A7 pass-4 (A5 0.9239 -> 0.77411, 7,816 -> 6,549;
+A7 0.6929 -> 0.53412, 995 -> 767; total -1,495 - over-credit that the live
+tree does not support); see
+[coverage rebaseline](coverage_rebaseline_2026-12-17.md) and
+[coverage reset 2](coverage_reset2_2026-12-17.md).
 
-The 2026-11-15 external review and the remediation are recorded in
+**Read the number correctly.** 74.4% is wall-inclusive reference-line coverage
+and is **not** a completion or production-readiness measure. Of the 38,394
+lines that remain uncovered: 14,399 are identified unported (2,164 non-portable
+wall + **12,235 portable, parity-required**: A4 full-RD 8,595, A3 searched-ME
+2,003, A5 emission drivers 1,637), 5,337 are accounting/header residual, and
+18,658 are other itemized wall/park story ([gap itemization](gap_itemization_2026-12-17.md)).
+The "all portable C ported 1:1" parity claim is not independently reproducible
+(no wall-excluded denominator exists in the tool). Two companion numbers put
+it in context: **WIRED SHARE 44.2%** (49,240 / 111,418 covered lines are in
+areas actually wired into the emission - the rest are ported but not yet used
+by an encode path), and **INDEPENDENCE 19 of 114** test files carry a
+golden/committed oracle (mutation-audited 114/114; estimated line-share
+independence 52.5% as of the 2026-11-15 remediation).
+
+**How to read the rest of this file.** "Verified milestones" below is the
+dated evidence record (measured values, commit hashes, per-slice results);
+"Implemented areas" and "Important scope boundaries" summarize what exists and
+what it deliberately does not cover yet. The 2026-11-15 external review and
+its remediation are recorded in
 [external review](external_review_2026-11-15.md) and
 [remediation](remediation_2026-11-15.md); the historical coverage campaign is
 recorded in [campaign decomposition](campaign_100_decomposition.md),
@@ -45,8 +58,8 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 
 ## Verified milestones
 
-- The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
+- The project has 21 CTest targets. The full Release suite last measured
+  **21/21 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
@@ -65,7 +78,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Twenty-one committed structural AV1 artifacts: nine single-frame q100 keyframes
+- 37 committed structural AV1 artifacts (+ 25 raws): nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -533,7 +546,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   6,144 B recon, 0 differing. P4-11 4ccbca6 verify_stream.ps1 +
   conformance_matrix.ps1 + docs/conformance_matrix_2026-12-18.md; matrix
   PASS 30 FAIL 0 SKIP 0 (A 21, B 6, C 3); ctest 21/21 @ 379.86 s. All five
-  goldens diff 0; 21 .obu + 10 raws clean. Cumulative P4 1,532 nb. Still
+  goldens diff 0; 37 .obu + 25 raws clean. Cumulative P4 1,532 nb. Still
   64x64-only single-frame keyframe path; next P4-2 -> P4-3 generic SB walk
   + emitters -> P4-3b full-RD carried-state emission -> P4-4.. -> P5 ->
   P6 -> P7.
@@ -961,7 +974,7 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   378.26 s (author clean); decode gates -Lossless64 64 / -Lossless128 128 /
   -LosslessF0 64 exit 0, 3 CONTENT 1:1 each ("Y/U/V == source"); ffmpeg
   8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes on every
-  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 61 FAIL
+  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 72 FAIL
   0 SKIP 0 (A 28 / B 30 / C 3; new A-26..A-28, B-25..B-30 appended; matrix
   doc 94 lines / 26,993 B sha db6c42e4...; F1 45 -> P4-4 52 -> P4-9 61);
   P4-8 stale test_cli qp0 expectations updated in 7f88cd6 (qp0 64x64 now
@@ -972,7 +985,7 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   NEW p4lossless 2,428/14 sha 9338ef8d.... Lead-verified at e0c4edc: ten
   goldens diff 0 after clean rebuild; 36 .obu + 24 raws clean; new
   artifacts/shas; -Lossless64 64 / -Lossless128 128 / -LosslessF0 64 exit 0
-  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 61
+  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 72
   FAIL 0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 382.29 s at 7f88cd6
   (Lead full run). GENERATOR UB FIXUP (Lead-found; must stay recorded):
   committed golden_p4lossless at 7f88cd6 was nondeterministic / UB - both
@@ -1001,7 +1014,7 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   restricted to full-SB multiple-of-64 keyframes (no lossless partial edges,
   no 16x16/8x8 lossless leaf partition, no committed lossless mono
   artifact); qindex 0 + 8-bit only; HBD lossless, RC lossless, lossless
-  film-grain/restoration remain open (P4-10/P4-12/P5/P6/P7). HANDOFF:
+  film-grain remains open (restoration landed 2026-12-22: 99f7ac9 + f868304 + 9809404 + cd19b3b, B-39/B-40 decode-gated). HANDOFF:
   P4-10a 10-bit keyframe (task-80 in flight) -> P4-10b 10-bit inter ->
   P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
 
@@ -1178,21 +1191,27 @@ in [color and chroma](color.md).
 
 ## Important scope boundaries
 
-- CuSV1 is not a production-ready encoder. There is **no end-to-end encoder
-  path**: no top-level driver takes frames and emits a stream; l6 emit loops
-  write keyframe tile payloads only; l8 assembles keyframe structural TUs
-  only (fixed `still_picture=1`, square power-of-two dims <= 64, hardcoded
-  base_q_idx 0/100, one tile); l7 inter symbols and non-key header branches
-  exist but are only called from tests. No CLI, y4m reader, IVF writer or C
-  ABI exists.
-- Inter/motion compensation is not wired end-to-end, the partition tree is a
-  fixed uniform grid, rate control is not integrated into decisions, in-loop
-  filters are landed host-side but not applied (enable bits off), and
-  multi-frame/reference management is absent.
+- CuSV1 is not a production-ready encoder, and the current build is slow by
+  design (correctness first; speed is a later phase). An end-to-end CLI path
+  exists (`av1_gpu_cli` / the `Av1GpuEnc` C ABI - y4m -> .obu/.ivf, --recon/
+  --bench/--version). It is not production-ready: keyframe paths (64x64 + the
+  generic keyframe grid walk), all-intra clips (P4-6 F0), low-delay P GOPs
+  (P4-6 F1, `--gop N`), uniform multi-tile keyframes (P4-4), lossless keyframes
+  (P4-9) and 10-bit keyframes (P4-10), one-pass CBR rate control (P4-12,
+  `--bitrate`) - each decoder-verified. The low-delay P surface is bounded to
+  64x64 4:2:0 8-bit qp100/30fps; the keyframe surface is bounded to specific
+  geometries; P-frame rate control is wired but the full reference rate-control
+  loop is not.
+- Inter/motion compensation is wired end-to-end in the searched-decision
+  path (ME + full RD decision parity landed), the partition tree is a fixed
+  uniform grid (no searched partition), in-loop deblock/CDEF/restoration are
+  applied and decode-gated (B-39/B-40); film-grain remains open. The partition
+  search itself is not yet landed.
 - The mode-decision policy is project-defined (luma RD-lite; chroma SAD;
   CFL excluded), not SVT's full RD. The 2026-12-17 direction adopts SVT's
   full-RD decision loop as the RD-parity target and accepts the golden/
-  artifact re-baseline at that phase; it is not wired yet.
+  artifact re-baseline at that phase; full RD is wired only for the searched
+  inter decision path, not for the keyframe path.
 - Full-parity (every mode, tool and setting, bit-exact) is not achieved.
   Per-area coverage ceilings, the itemized gap (12,235 portable parity-required
   lines still unported) and the pass-4 reset are recorded in

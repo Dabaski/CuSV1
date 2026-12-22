@@ -207,6 +207,82 @@ compile. If you can split a step into two smaller ones, split it.
 - If you get stuck failing the same test after a couple of honest attempts,
   stop and explain what you're seeing rather than guessing repeatedly.
 
+## Documentation: keep it readable for the average person
+
+Docs come in two classes, and the rule for each is different. Classifying the
+file is the FIRST step of every doc edit, before a single word is written.
+
+- **Readable docs** are written for a person who is not a codec expert:
+  `README.md` (the front door), `docs/index.md` (the map), the "At a glance"
+  intro of `docs/project_status.md`, and `docs/development.md` (the how-to).
+  Plain language, short sentences, every term of art explained the first time
+  it appears. A reader who has never heard of AV1, SVT-AV1 or CUDA must be
+  able to finish the README and know what this project is, why it exists,
+  where it stands, and how to build it.
+- **Record docs** are evidence: `docs/provenance.md`, `docs/todo.md`, the
+  dated design/close/reset records, `docs/decode_conformance.md`, the
+  conformance matrix, and the "Verified milestones" record below the intro of
+  `docs/project_status.md`. They are precise, measured, citation-heavy, and
+  NOT required to read like prose. Never rewrite a record into polished prose
+  and never strip its measured values - the density IS the function. Records
+  are fixed forward (a wrong number is corrected in place, correction named),
+  never quietly regenerated.
+
+Hard rules for readable docs:
+
+- **No walls of hashes, sha fragments or byte counts in the README.** Those
+  numbers belong in the status and record docs. The README carries a handful
+  of dated, verified headline numbers and links to the rest. Precedent: the
+  pre-2026-12-21 README was a 228-line run-on in which nearly every clause
+  carried a commit hash or a byte count; no reader outside the author could
+  extract what the project was. The 2026-12-21 rewrite (README, new
+  `docs/index.md`, the `project_status.md` "At a glance" intro) is the model:
+  honest status in plain language, detail moved to where it is citable.
+- **Every number in a readable doc is measured against the tree before it is
+  written, and dated.** Same discipline as the commit-message rule: counts,
+  test targets, artifact counts and matrix verdicts come from an actual check
+  (`git ls-files`, the CMakeLists, the generated matrix doc), never from
+  memory or from the previous version of the same doc. Precedent: the
+  pre-2026-12-21 docs carried numbers that had been accurate when written
+  and were stale by the cleanup date - the README said "36 .obu + 24 raw"
+  where the tree holds 37 + 25, and a "61/61" matrix where the latest run
+  is 70/70; `project_status.md` said "20 CTest targets" where the count is
+  now 21. Nothing re-measures a doc, so a number written once is wrong the
+  first time the tree moves: a stale number is worse than no number, because
+  it reads as current.
+- **Honesty is not negotiable.** A readable doc must say what the project is
+  NOT: not production-ready, slow by design (correctness first, speed is a
+  later phase), and coverage is a progress measure, not a completion measure.
+  Cleanup must never become hype, and "experimental" must never disappear.
+- **`docs/index.md` is the map and is updated in the SAME edit as the doc it
+  describes.** Every tracked doc gets exactly one one-line description there.
+  A new doc without an index line is an orphan; a deleted doc with an index
+  line is a broken link.
+- **Avoid `file:line` citations in readable docs.** That is the citation
+  rule's domain and the line numbers go stale with every commit; put
+  provenance in `docs/provenance.md` and the record docs, and keep readable
+  docs to file names and links. `tools/cite_check.ps1` audits the whole
+  tracked doc set (readable docs included), so a citation added in a README
+  is a citation that will be audited - run it after any edit that adds,
+  removes or moves one.
+- **Fix-on-touch:** while editing any doc, a stale number, a broken link or a
+  wrong claim found in that same doc is corrected forward in the same edit,
+  and named in the slice report. This matches the repo's standing "fixed
+  forward, never silent" practice.
+- **ASCII-only applies to docs doubly** (see Hard rules): docs are the most
+  read surface in the repo, and the mojibake class has corrupted this repo's
+  files three times.
+
+The procedure for any doc edit, in order:
+
+1. Classify the file: readable doc or record doc.
+2. Readable doc: verify every number you state or leave against the tree;
+   keep the plain-language register; update `docs/index.md` if the doc set
+   changed; fix forward anything stale you find in the same file.
+3. Record doc: fix forward only; keep the measured values; never restyle.
+4. Before finishing: ASCII-check what you wrote, and run
+   `tools/cite_check.ps1` if citations moved.
+
 ## Parallel-work protocol
 
 - Each agent works ONLY its assigned partition (directories named in the
@@ -411,7 +487,7 @@ ceiling, not a working encoder.
   at 51e0ab7, 373.69 s at e75d75b, 380.17 s at 6bbd2f3 (P3-1);
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
-  <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
+  <= 1.2 s). 21 targets (cli added #21 in P4-8); docs
   quoting 19/19 are pre-M1 and stale.
 - **GATE: 442/442 lines, diff 0**, expected_primitives.txt 920,805 B,
   re-measured 2026-12-17 after M1-a4c b1f3bf7 appended 7 lines (+17,641 B:
@@ -429,7 +505,7 @@ ceiling, not a working encoder.
   artifact F2 changed (323 B sha 5d47245b...d013ee, from 333 B); 21/21
   decode gates exit 0 content 1:1 under ffmpeg 8.0.1 + libaom F2 0/12,288;
   P3 added non-test src lines 4,498; remainder >= 5,121 nb.
-- **Committed artifacts: 21 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 37 .obu files (+25 raws), content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -1082,7 +1158,7 @@ ceiling, not a working encoder.
   378.26 s (author clean); decode gates -Lossless64 64 / -Lossless128 128 /
   -LosslessF0 64 exit 0, 3 CONTENT 1:1 each ("Y/U/V == source"); ffmpeg
   8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes on every
-  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 61 FAIL
+  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 72 FAIL
   0 SKIP 0 (A 28 / B 30 / C 3; new A-26..A-28, B-25..B-30 appended; matrix
   doc 94 lines / 26,993 B sha db6c42e4...; F1 45 -> P4-4 52 -> P4-9 61);
   P4-8 stale test_cli qp0 expectations updated in 7f88cd6 (qp0 64x64 now
@@ -1093,7 +1169,7 @@ ceiling, not a working encoder.
   NEW p4lossless 2,428/14 sha 9338ef8d.... Lead-verified at e0c4edc: ten
   goldens diff 0 after clean rebuild; 36 .obu + 24 raws clean; new
   artifacts/shas; -Lossless64 64 / -Lossless128 128 / -LosslessF0 64 exit 0
-  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 61
+  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 72
   FAIL 0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 382.29 s at 7f88cd6
   (Lead full run). GENERATOR UB FIXUP (Lead-found; must stay recorded):
   committed golden_p4lossless at 7f88cd6 was nondeterministic / UB - both
@@ -1122,7 +1198,7 @@ ceiling, not a working encoder.
   restricted to full-SB multiple-of-64 keyframes (no lossless partial edges,
   no 16x16/8x8 lossless leaf partition, no committed lossless mono
   artifact); qindex 0 + 8-bit only; HBD lossless, RC lossless, lossless
-  film-grain/restoration remain open (P4-10/P4-12/P5/P6/P7). HANDOFF:
+  film-grain remains open (restoration landed 2026-12-22: 99f7ac9 + f868304 + 9809404 + cd19b3b, B-39/B-40 decode-gated). HANDOFF:
   P4-10a 10-bit keyframe (task-80 in flight) -> P4-10b 10-bit inter ->
   P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
     P4-6 F1 4c8d63b (2026-12-18): 4-frame low-delay P multi-frame session

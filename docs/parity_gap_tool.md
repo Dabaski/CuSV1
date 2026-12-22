@@ -97,7 +97,7 @@ powershell -File tools\parity_gap.ps1 -SelfTest      # the built-in checks
 ```
 
 It reads the reference tree and `src/` only. It does not build anything and
-does not run the encoder. A full run takes about half a minute.
+does not run the encoder. A full run takes about ten seconds.
 
 ## What the report shows
 
@@ -141,16 +141,21 @@ A full run with `-Docs` on this tree, measured 2026-12-22:
 - 1,938 name-matched (77.6%); 558 unmatched.
 - Of the 558 unmatched: 9 content-evidenced, 89 documented-parked, and 460
   unclassified (no evidence found - not "proven missing").
-- Elapsed: about 31 seconds.
+- Elapsed: about 8.5 seconds.
 - Self-test: 10 of 10 pass (see the mutation demos above).
 
-Spot-checks done the same day: `write_inter_segment_id` is unmatched, which
-agrees with the gap itemization that lists it as an unported emitter;
-`full_loop_core` is matched, because the port does carry `fullLoopCore` - the
-older record that called it unported is the judgement layer being stale, not the
-tool being wrong. The N2/N4 and `highbd_inv_txfm_add_*` transform families show
-as *unclassified* even though the areas rationale parks them by family - the
-exact example of the family-mention limitation above.
+Spot-checks done the same day: `full_loop_core` is matched, because the port
+does carry `fullLoopCore` - the older record that called it unported is the
+judgement layer being stale, not the tool being wrong. The N2/N4 and
+`highbd_inv_txfm_add_*` transform families show as *unclassified* even though
+the areas rationale parks them by family - the exact example of the
+family-mention limitation above.
+
+(An earlier version of this example cited `write_inter_segment_id` as an
+unmatched spot-check. It does not appear in the current tool output at all -
+neither the unmatched list nor the documented-parked tier - so the spot-check
+could not be confirmed; the claims that did survive verification are kept
+above.)
 
 ## Related tools
 
