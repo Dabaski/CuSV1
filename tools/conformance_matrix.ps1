@@ -901,6 +901,48 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_min_qp_64x64_obu' 'av1_gpu_cli -i d38_bounds.y4m -o d38_min20.obu --bitrate 1000000 --min-qp 20 --recon d38_min20_recon.raw (P4-12d-3: user QP floor quantizer_to_qindex[20] = 80; decoded == recon)' $d38Obu 64 64 1 '420' $d38Recon $d38Note $true
 
+# B: CDEF-4d R6 --restoration. Noisy 64x64 4:2:0 single frame (LCG noise on a
+# gradient, the same fixture family as the CLI --restoration test, so the luma
+# Wiener search picks a filter). The stream is signalled with enable_restoration=1
+# + the per-plane frame restoration type + unit size, and the recon is the
+# restoration-filtered recon; decoded == recon on libdav1d + libaom (0 diffs).
+$b++
+$restY4m = Join-Path $ScratchDir 'rest_64.y4m'
+$restObu = Join-Path $ScratchDir 'rest_64.obu'
+$restRecon = Join-Path $ScratchDir 'rest_64_recon.raw'
+$restHdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`nFRAME`n")
+$restBytes = New-Object System.Collections.Generic.List[byte]
+$restBytes.AddRange($restHdr)
+$restS = [uint64]123456789
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        $restS = ($restS * [uint64]1664525 + [uint64]1013904223) % [uint64]4294967296
+        $restBytes.Add([byte](((($restS -shr 16) -band 0x7) + ($c * 3 + $r * 5 + 11)) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        $restS = ($restS * [uint64]1664525 + [uint64]1013904223) % [uint64]4294967296
+        $restBytes.Add([byte](((($restS -shr 16) -band 0x7) + ($c * 7 + $r * 3 + 29)) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        $restS = ($restS * [uint64]1664525 + [uint64]1013904223) % [uint64]4294967296
+        $restBytes.Add([byte](255 - (((($restS -shr 16) -band 0x7) + ($c * 7 + $r * 3 + 29)) -band 0xff)))
+    }
+}
+[IO.File]::WriteAllBytes($restY4m, $restBytes.ToArray())
+$restNote = 'restoration: not gated (stream not produced)'
+if ($haveCli) {
+    & $cli -i $restY4m -o $restObu --restoration --recon $restRecon 2>&1 | Out-Null
+    if (Test-Path $restObu) {
+        $restSize = (Get-Item $restObu).Length
+        $restNote = 'restoration: measured ' + $restSize + ' B obu (SPS enable_restoration=1); decoded == restoration-filtered recon content 1:1'
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_restoration_64_obu' 'av1_gpu_cli -i rest_64.y4m -o rest_64.obu --restoration --recon rest_64_recon.raw (CDEF-4d R6: two-pass loop-restoration; decoded == filtered recon; first decode-verified restoration stream)' $restObu 64 64 1 '420' $restRecon $restNote $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -950,7 +992,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P4-12c F1-3 --bitrate 4-frame low-delay P + the P4-12d-3 --bitrate --min-qp 64x64 keyframe + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P4-12c F1-3 --bitrate 4-frame low-delay P + the P4-12d-3 --bitrate --min-qp 64x64 keyframe + the P5 CDEF-1b --cdef 128x128 keyframe + the CDEF-4d R6 --restoration 64x64 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -981,6 +1023,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- P4-10a: the 10-bit 128x128 4:2:0 y4m CLI `.obu` with `--qp 100` is byte-identical to `structural_keyframe_10bit_128.obu` (2,973 B; 64x64-leaf DC-only walk; `0a` = bitdepth_minus_8=2); `--recon` == `keyframe_10bit_128_recon.raw` (49,152 B = 2 bytes/sample Y/U/V); ffprobe `pix_fmt=yuv420p10le`; verify_decode4 -TenBit128 128 content-1:1 (Y/U/V). The non-square 64x128 accepted probe is pinned in tools/cli/tests/test_cli.cpp (no committed artifact).')
 [void]$lines.Add('- P4-12c F1-3: the 64x64 4:2:0 4-frame y4m CLI `.obu` with `--gop 4 --bitrate 1000000` is the low-delay P one-pass CBR stream at the q16 CBR floor (the reference resolves the default MIN_QP_AUTO to min_qp_allowed = 4 in rate-control mode - enc_handle.c:4532-4534; CBR is SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178; pass2_strategy.c:929 maps best_allowed_q = quantizer_to_qindex[4] = 16, md_process.c:20-23; the port floor landed as cfg.minQpAllowed = 4 in both RC carrier builders, 8e5b5b4). Pre-fix (minQpAllowed = 0) the pick could floor at lossy q0 and the stream was rejected: libaom "Corrupt frame detected", libdav1d content mismatch 24,445/24,576 vs the encoder recon. Post-fix: decoded == recon content 1:1 on libdav1d AND libaom, all 4 frames x 3 planes 0 differing. The RC-off default path is untouched: structural_f1_4frame.obu (267 B sha 14fe323b...0e162d95) + f1_4frame_recon.raw stay byte-identical (the cli byte-identity test pins it). The tolerance property is recorded, not gated: the 64x64 pick is the q16 floor (the rate never binds at this size), so the stream is the floor-q encode of a tiny synthetic fixture - the achieved bitrate is in the B-37 row note.')
 [void]$lines.Add('- P4-12d-3: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--bitrate 1000000 --min-qp 20` is the one-pass CBR stream at the USER QP floor quantizer_to_qindex[20] = 80 (the reference maps best_allowed_q = quantizer_to_qindex[min_qp_allowed], pass2_strategy.c:929; the port threads the create-resolved bounds through the picks, 19adf8d, and the CLI --min-qp/--max-qp flags feed them, bb111c5). Decoded == recon content 1:1 on libdav1d AND libaom, 0 differing (F0 x 3 planes). The floor effect is recorded, not gated: the default bounds (unset -> 4) floor at q16 (the larger stream, measured in the B-38 row note); --min-qp 20 floors at q80 (smaller, coarser). The rate never binds at 64x64, so the pick is the floor. The fixed --qp path is NOT clamped by the bounds (the reference fixed-qindex path does not consume them).')
+[void]$lines.Add('- CDEF-4d R6: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--restoration` is the two-pass loop-restoration stream (pass 1 builds the recon with no emission; deblock + CDEF run on it; the restoration search + apply runs over the recon and source; pass 2 re-emits the walk with the KeyframeRestorationState threaded in so the restoration coefficients are emitted). Signalled with SPS enable_restoration=1 + the per-plane frame restoration type/unit size. The recon is the restoration-FILTERED recon (Wiener on luma, SGRPROJ on chroma); decoded == filtered recon content 1:1 on libdav1d AND libaom, 0 differing (F0 x 3 planes). Pre-R6 the stream carried fake 0xCD stripe-boundary buffers and a zero-initialized running-ref state (first unit re-centered against zero), leaving 350 diffs; post-R6 (resetLoopRestoration + real boundary saves) it is content 1:1. First decode-verified restoration stream; 1289 B (SPS enable_restoration=1).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).
