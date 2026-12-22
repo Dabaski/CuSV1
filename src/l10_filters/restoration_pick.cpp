@@ -1997,7 +1997,8 @@ constexpr std::int32_t kNumPlanes = 3;
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
-    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]) {
+    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3],
+    restoration::RestorationInfo* outRsi, restoration::RestorationUnitInfo* outUnitInfo) {
     const std::int32_t cw = width / 2; // 4:2:0 chroma
     const std::int32_t ch = height / 2;
     const std::int32_t pad = 8; // bordered margin each side, >= the search's
@@ -2205,6 +2206,20 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     outPcs->restExtendFlag[2] = pcs.restExtendFlag[2];
     for (std::int32_t p = 0; p < 3; ++p)
         outType[p] = static_cast<std::int32_t>(cm.rstInfo[p].frameRestorationType);
+
+    // CDEF-4d: copy the search's per-plane result out for the emission feed.
+    // One unit per plane (the drive's single-unit configuration); each copied
+    // rsi's unit_info pointer is re-pointed at the caller's storage so it
+    // outlives this frame's locals. The copied boundaries pointers still name
+    // this frame's stripe-boundary scratch; nothing on the emission path reads
+    // them (named deviation).
+    if (outRsi != nullptr && outUnitInfo != nullptr) {
+        for (std::int32_t p = 0; p < 3; ++p) {
+            outRsi[p] = cm.rstInfo[p];
+            outUnitInfo[p] = cm.rstInfo[p].unitInfo[0];
+            outRsi[p].unitInfo = &outUnitInfo[p];
+        }
+    }
     return true;
 }
 

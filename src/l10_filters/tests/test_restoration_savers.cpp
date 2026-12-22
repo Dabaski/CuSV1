@@ -2372,3 +2372,52 @@ TEST_CASE("CDEF-4b restorationDriveFrame applies the chosen filter") {
     // the apply reduced the luma distortion toward the input.
     CHECK(sseLuma(inY, recY) < sseLuma(inY, recCopy));
 }
+
+// CDEF-4d brick 1: restorationDriveFrame EXPOSES the search's per-plane unit
+// info so the keyframe emission (4c-4c) can be fed. RED: the two trailing
+// exposure parameters do not exist on restorationDriveFrame yet, so this case
+// fails to compile until the copy-out lands.
+TEST_CASE("CDEF-4d restorationDriveFrame exposes the restoration unit info") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 64, h = 64, cw = 32, ch = 32;
+    // degraded recon fixture (smooth input + strong pseudo-random noise): the
+    // finish search picks a filter on luma (the brick-2 scenario).
+    std::vector<std::uint8_t> inY((std::size_t)w * h), inU((std::size_t)cw * ch), inV((std::size_t)cw * ch);
+    std::vector<std::uint8_t> recY((std::size_t)w * h), recU((std::size_t)cw * ch), recV((std::size_t)cw * ch);
+    unsigned seed = 12345u;
+    auto rnd = [&seed]() {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<int>((seed >> 16) & 0x7FFF);
+    };
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const int base = (r + c) / 2;
+            inY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80;
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            recY[(std::size_t)r * w + c] = static_cast<std::uint8_t>(val);
+        }
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            const int base = (r + c) / 2;
+            inU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            inV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(base);
+            int val = base + (rnd() % 161) - 80;
+            val = val < 0 ? 0 : (val > 255 ? 255 : val);
+            recU[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+            recV[(std::size_t)r * cw + c] = static_cast<std::uint8_t>(val);
+        }
+    P::RestSegPcs pcs{};
+    std::int32_t type[3] = {-1, -1, -1};
+    R::RestorationInfo rsi[3]{};
+    R::RestorationUnitInfo unitInfo[3]{};
+    bool ok = P::restorationDriveFrame(recY.data(), recU.data(), recV.data(), inY.data(), inU.data(), inV.data(),
+        w, cw, cw, w, h, &pcs, type, rsi, unitInfo);
+    REQUIRE(ok);
+    REQUIRE(type[0] != R::RESTORE_NONE);
+    // the rsi was copied (its frame type matches the reported type, not the
+    // zero-init) and its unit_info pointer was re-pointed at caller storage.
+    CHECK(static_cast<std::int32_t>(rsi[0].frameRestorationType) == type[0]);
+    CHECK(rsi[0].unitInfo == &unitInfo[0]);
+}

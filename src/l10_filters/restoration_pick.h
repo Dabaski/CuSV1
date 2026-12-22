@@ -674,10 +674,17 @@ void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const Re
 // receives the rest_extend_flag state the search produced. Returns false only
 // if the search could not run. The apply (the filtered recon) is the next
 // brick; the decode gate is CDEF-4d.
+// CDEF-4d: outRsi/outUnitInfo optionally copy the search's per-plane result
+// out - one RestorationInfo per plane plus one RestorationUnitInfo per plane
+// (the drive's single-unit configuration), with each copied rsi's unit_info
+// pointer re-pointed at the caller's outUnitInfo storage. Both must be
+// non-null for the copy-out to run; existing callers keep the defaults.
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
-    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3]);
+    std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3],
+    restoration::RestorationInfo* outRsi = nullptr,
+    restoration::RestorationUnitInfo* outUnitInfo = nullptr);
 
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
