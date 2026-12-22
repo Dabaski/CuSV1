@@ -72,6 +72,17 @@ kernel launches, so its measurements include launch and synchronization
 overhead. Performance claims require paired before/after measurements with the
 same configuration; the project rules and dated baseline are in `AGENTS.md`.
 
+### Configuration matrix
+
+`tools/bench_matrix/av1_bench_matrix` is a second benchmark tool: it sweeps a
+matrix of encode configurations (frame size, frame rate, quality, GOP
+structure, tiles, in-loop filters, chroma format, bit depth, source pattern),
+measures the encode over the encoder's C ABI, decodes each produced stream
+with ffmpeg, and ranks the report by slowest encode and worst bitrate
+convergence. It is not a CTest target; its pure logic is covered by its
+built-in `--selftest`. See [benchmark_tool.md](benchmark_tool.md) for the
+full explanation, the flag reference, and a dated measured example.
+
 ## Reference and third-party components
 
 Third-party components and reference trees:
