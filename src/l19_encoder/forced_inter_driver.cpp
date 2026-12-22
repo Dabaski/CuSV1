@@ -1811,8 +1811,9 @@ static constexpr int kF1Border = 128;
 static constexpr int kF1Extend = kF1Border - 1;
 
 struct LowDelayPEncoder {
-    LowDelayPEncoder(int g)
+    LowDelayPEncoder(int g, bool restoration)
         : gopSize(g),
+          restoration(restoration),
           frameIndex(0),
           prevY(64, 64, kF1Border),
           prevU(32, 32, kF1Border),
@@ -1822,6 +1823,7 @@ struct LowDelayPEncoder {
         for (int s = 0; s < 8; ++s) dpbPictureNumber[s] = 0;
     }
     int gopSize;
+    bool restoration;
     std::uint32_t frameIndex;
     pixels::Plane prevY;
     pixels::Plane prevU;
@@ -1863,9 +1865,9 @@ static void copyReconToPrev(const pixels::Plane& rY, const pixels::Plane& rU,
     extendBordersFull(*pV);
 }
 
-LowDelayPEncoder* lowDelayPCreate(int gopSize) {
+LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration) {
     if (gopSize < 1) return nullptr;
-    return new LowDelayPEncoder(gopSize);
+    return new LowDelayPEncoder(gopSize, restoration);
 }
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
@@ -1992,6 +1994,10 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     sc.stillPicture = 0;
     sc.monochrome = 0;
     sc.frameRate = 30.0;
+    // CDEF-4d R7: the enable_restoration SPS gate, plumbed for the
+    // inter-frame restoration slice (anchored now; the search/emission/
+    // frame-header plumbing follows in later slices).
+    sc.enableRestoration = enc->restoration ? 1 : 0;
     bitstream::FrameConfig frame{};
     frame.frameType = keyframe ? 0 : 1;
     frame.baseQIdx = baseQIdx;

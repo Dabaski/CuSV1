@@ -404,7 +404,11 @@ struct F1FrameDecision {
 // frame's extended recon and emits the carried TX_MODE_SELECT syntax
 // (encodeFrameInterQ, keepCdfState = true) with the real a1 adapter.
 struct LowDelayPEncoder;
-LowDelayPEncoder* lowDelayPCreate(int gopSize);
+// restoration (CDEF-4d R7): the wire for the inter-frame restoration slice;
+// the create-time gate (l20_api) refuses multi-frame restoration, so the flag
+// is never set by an accepted CLI session today. It is the anchor for the
+// later search/emission slices.
+LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =
