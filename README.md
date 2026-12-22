@@ -106,7 +106,7 @@ In plain terms, three layers:
    compared byte-for-byte with the encoder's own reconstruction.
 3. **Conformance matrix.** An automated harness runs the full set of checks
    over the committed streams and the CLI; the latest run is
-   [70 PASS / 0 FAIL](docs/conformance_matrix_2026-12-18.md).
+   [72 PASS / 0 FAIL](docs/conformance_matrix_2026-12-18.md).
 
 ## Documentation
 

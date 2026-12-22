@@ -108,11 +108,18 @@ affiliated with or endorsed by SVT-AV1's authors or the Alliance for Open Media.
 
 ## Documentation index
 
+The reader-friendly index is [index.md](index.md); it is the map of every doc.
+Key entries:
+
 - [Project status](project_status.md) - measured progress and scope
 - [Layer stack](layers.md) - implementation details by module
 - [Bitstream](bitstream.md) and [emission walks](emission.md)
 - [Color and chroma](color.md)
 - [Decoder conformance](decode_conformance.md)
+- [Conformance matrix](conformance_matrix_2026-12-18.md) - the generated matrix (A/B/C rows)
+- [bench_matrix](benchmark_tool.md) - the configuration-matrix benchmark tool
+- [parity gap](parity_gap_tool.md) - the function-level parity-gap locator
+- [Production program](production_program_2026-12-17.md) and the [gap itemization](gap_itemization_2026-12-17.md)
 - [SVT test inventory](svt_tests.md) - SVT's test suites, data sources, and
   the plan for reusing that data against the port
 - [Provenance](provenance.md)

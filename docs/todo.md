@@ -16,7 +16,7 @@ integration follows once production-ready. The 2026-12-10 "GOAL ACHIEVED
 under interpretation (a)" is WITHDRAWN as a completion claim - it described
 the coverage campaign at its ratified wall ceiling, not a working encoder.
 Reference-line coverage is 74.4% (111,418/149,812, wall-inclusive; re-
-measured 2026-12-18 after the A2 pass-3 AND A5/A7 pass-4 resets of
+measured 2026-12-17 after the A2 pass-3 AND A5/A7 pass-4 resets of
 2026-12-17 - the 75.6% / 75.4% headlines are pre-reset history, see
 docs/coverage_rebaseline_2026-12-17.md); it is NOT a completion metric. The M1
 forced-decision-inter plan and the reset program are recorded in the

@@ -96,3 +96,5 @@ not updated later; read them for provenance, not current state.
 | File | What it is |
 |---|---|
 | [../AGENTS.md](../AGENTS.md) | The project's working agreement: the TDD rules, citation rules, bench rules, and the full measured history. Written for contributors and coding agents, not for casual reading. |
+| [../AUTOSWARM.md](../AUTOSWARM.md) | The harness-side swarm coordination notes (session exchange record; not a project doc). |
+| [../HM1_WORKLOG.md](../HM1_WORKLOG.md) | A point-in-time worklog record (2026-11-05 era; dated, do not treat as current). |

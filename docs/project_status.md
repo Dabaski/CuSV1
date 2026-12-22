@@ -974,9 +974,12 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   378.26 s (author clean); decode gates -Lossless64 64 / -Lossless128 128 /
   -LosslessF0 64 exit 0, 3 CONTENT 1:1 each ("Y/U/V == source"); ffmpeg
   8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes on every
-  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 72 FAIL
+  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 61 FAIL
   0 SKIP 0 (A 28 / B 30 / C 3; new A-26..A-28, B-25..B-30 appended; matrix
-  doc 94 lines / 26,993 B sha db6c42e4...; F1 45 -> P4-4 52 -> P4-9 61);
+  doc 94 lines / 26,993 B sha db6c42e4...; F1 45 -> P4-4 52 -> P4-9 61).
+  (Forward note 2026-12-22: re-measured by the At a glance section and the
+  README, current value PASS 72 (A 29 / B 40 / C 3); this milestone record
+  keeps the 61 that was true at P4-9 time.)
   P4-8 stale test_cli qp0 expectations updated in 7f88cd6 (qp0 64x64 now
   exit 0; -1/256 create errors). GOLDENS: TEN diff 0 at e0c4edc - primitives
   920,805/442 sha 8F022E82...; rdo 672,983/6,615 sha a1d5f09b...; p2search
@@ -985,8 +988,10 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   NEW p4lossless 2,428/14 sha 9338ef8d.... Lead-verified at e0c4edc: ten
   goldens diff 0 after clean rebuild; 36 .obu + 24 raws clean; new
   artifacts/shas; -Lossless64 64 / -Lossless128 128 / -LosslessF0 64 exit 0
-  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 72
-  FAIL 0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 382.29 s at 7f88cd6
+  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 61
+  FAIL 0 SKIP 0 (matrix doc clean). (Forward note 2026-12-22: current value
+  PASS 72 (A 29 / B 40 / C 3); this record keeps the 61 that was true then.)
+  full ctest 21/21 @ 382.29 s at 7f88cd6
   (Lead full run). GENERATOR UB FIXUP (Lead-found; must stay recorded):
   committed golden_p4lossless at 7f88cd6 was nondeterministic / UB - both
   WHT eob loops in composition.c svtd_p4lossless_drive did lv[q] = buf[q]/4;
