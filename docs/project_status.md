@@ -56,6 +56,25 @@ its remediation are recorded in
 recorded in [campaign decomposition](campaign_100_decomposition.md),
 [todo](todo.md), and [campaign handoff](campaign_handoff_2026-12-09.md).
 
+**2026-12-22 addendum (this session).** Three slices landed and are verified
+green: loop-restoration emission for the P-frame arm of the low-delay P GOP
+(`1a2572f`: the l6 inter walk's `encodeFrameInterQ` now emits the restoration
+block before the partition symbol when given a state, mirroring the keyframe
+walk; the l19 P-frame arm does the same two-pass restoration the keyframe arm
+does; l6 `test_inter_restoration.cpp` pins the hook, l19 pins the exact 29 B -
+> 42 B P-frame TU growth; RED via two mutations); the `tools/bench_matrix`
+configuration-matrix benchmark tool (`c946997`; `--selftest` 72/72); and a
+stale-claims sweep of the readable docs (`effa763`, `9c6e05e`; matrix headline
+70 -> 72, ffmpeg_integration/project_status/README corrections). Verified
+fresh at HEAD `9c6e05e`: ctest 21/21 (404.41 s), GATE 920,805 B / 442 lines
+diff 0, live conformance matrix PASS 72 / FAIL 0 / SKIP 0 (doc regenerated
+byte-identical), l19 33/33, l6 453/453, cite_check 4,066 / 4,046 resolved /
+0 out-of-range, parity_gap `-Docs` 2,496 fns / 1,938 matched (77.6%) / 558
+unmatched (9 content / 89 parked / 460 unclassified). The Definition-of-Done
+still reads 0 of 6 checkpoints (5 partial, 1 not met - checkpoint 4's
+"zero named deviations unresolved" clause is false at HEAD: FS5d and P5-3f
+are open), so the FFmpeg integration gate remains blocked.
+
 ## Verified milestones
 
 - The project has 21 CTest targets. The full Release suite last measured
