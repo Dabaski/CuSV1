@@ -4,10 +4,11 @@
 > correction in `docs/coverage_reset2_2026-12-17.md` (A5 0.9239 -> 0.77411,
 > covered 7,816 -> 6,549; A7 0.6929 -> 0.53412, covered 995 -> 767) moved the
 > TOTAL from 112,913/149,812 = 75.4% to **111,418/149,812 = 74.4%**
-> (pre-ruler 70.6%), WIRED 44.2% (49,240/111,418), gap 36,899 -> 38,394.
-> This document's A2 span arithmetic and its 75.4% snapshot remain the
-> pass-3 record; use the reset2 doc for the current headline. The gap
-> itemization is in `docs/gap_itemization_2026-12-17.md`.
+> (pre-ruler 70.6%), WIRED SHARE 44.9% -> 44.2% (49,240/111,418), gap
+> 36,899 -> 38,394. The 75.4% / WIRED SHARE 44.9% / 36,899 headline is
+> SUPERSEDED; this document's A2 span arithmetic and its 75.4% snapshot
+> remain the pass-3 record; use the reset2 doc for the current headline.
+> The gap itemization is in `docs/gap_itemization_2026-12-17.md`.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned writes: `tools/coverage_areas.txt` (A2 row only, line 41) and this report.
@@ -24,6 +25,8 @@ entry, and the USER DIRECTION entry in `docs/todo.md`.
 ---
 
 ## 1. Headline result (copied from tools/coverage.ps1 stdout, 2026-12-17)
+
+_Pass-3 snapshot, retained as historical record; superseded by the pass-4 reset (see the SUPERSEDED HEADLINE block above and coverage_reset2_2026-12-17.md)._
 
 The post-edit run printed, verbatim:
 
@@ -66,7 +69,9 @@ same coverage prints 71.9% pre-ruler / 75.6% post-ruler (before this reset) and
 other area moved.
 
 Per-area table from the same stdout (covered, gap = lines - covered, printed
-cov%):
+cov%). Pass-3 record; superseded by the pass-4 reset above for the TOTAL row
+and the A5/A7 rows (A5 6,549 / A7 767 / TOTAL 111,418 / 74.4%). Kept as
+historical record:
 
 | id | area | files | lines | covered | gap | cov% | gap story |
 |---|---|---:|---:|---:|---:|---:|---|

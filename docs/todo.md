@@ -5966,7 +5966,10 @@ decoder-verified keyframe fixtures, ctest 20/20, GATE diff 0, and
 112,913/149,812 = 75.4% wall-inclusive reference-line coverage, while there
 is no end-to-end encoder path and none of the six Definition-of-Done
 checkpoints (section 8) is met. Quote 75.4% ONLY as reference-line coverage,
-never as completion progress.
+never as completion progress. SUPERSEDED (pass-4 reset): 37 .obu + 25 raws
+(37 decoder-verified artifacts), ctest 21/21, 74.4% (111,418/149,812) per
+coverage_rebaseline 2026-12-17 / pass-4 reset; this entry's 9-fixture / 20/20 /
+75.4% figures are pass-3-era and no longer current.
 
 (2) RD DECISION - DELEGATED BY THE 2026-12-17 DIRECTION. "Full parity,
 bit-exact, every mode, tool and setting" requires SVT's actual full-RD
@@ -9178,7 +9181,7 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   restricted to full-SB multiple-of-64 keyframes (no lossless partial edges,
   no 16x16/8x8 lossless leaf partition, no committed lossless mono
   artifact); qindex 0 + 8-bit only; HBD lossless, RC lossless, lossless
-  film-grain/restoration remain open (P4-10/P4-12/P5/P6/P7). HANDOFF:
+  film-grain remains open (restoration landed 2026-12-22: 99f7ac9 + f868304 + 9809404 + cd19b3b, B-39/B-40 decode-gated). HANDOFF:
   P4-10a 10-bit keyframe (task-80 in flight) -> P4-10b 10-bit inter ->
   P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
 
