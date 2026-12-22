@@ -281,6 +281,29 @@ void writeSgrprojFilter(const SgrprojInfo* sgrprojInfo, SgrprojInfo* refSgrprojI
     std::memcpy(refSgrprojInfo, sgrprojInfo, sizeof(*sgrprojInfo));
 }
 
+// svt_av1_reset_loop_restoration (entropy_coding.c:4014-:4019): reset the
+// running refs to the default Wiener/SGRProj filter. set_default_wiener
+// (restoration.h:248-:257) seeds the 7-tap luma default (center tap at
+// WIENER_HALFWIN = -2*(TAP2+TAP1+TAP0) as the implicit-step delta);
+// set_default_sgrproj (restoration.h:243-:246) seeds the mid-range xqd. The
+// reference calls it at tile start so the first restoration unit re-centers
+// against the default, matching the decoder's initial running-ref state.
+void resetLoopRestoration(RestorationRunningRefs* refs) {
+    for (std::int32_t p = 0; p < HD_MAX_PLANES; ++p) {
+        WienerInfo& w = refs->wiener_info[p];
+        w.vfilter[0] = w.hfilter[0] = (std::int16_t)wienerFiltTap0Midv;
+        w.vfilter[1] = w.hfilter[1] = (std::int16_t)wienerFiltTap1Midv;
+        w.vfilter[2] = w.hfilter[2] = (std::int16_t)wienerFiltTap2Midv;
+        w.vfilter[wienerWin >> 1] = w.hfilter[wienerWin >> 1] =
+            (std::int16_t)(-2 * (wienerFiltTap2Midv + wienerFiltTap1Midv + wienerFiltTap0Midv));
+        w.vfilter[4] = w.hfilter[4] = (std::int16_t)wienerFiltTap2Midv;
+        w.vfilter[5] = w.hfilter[5] = (std::int16_t)wienerFiltTap1Midv;
+        w.vfilter[6] = w.hfilter[6] = (std::int16_t)wienerFiltTap0Midv;
+        refs->sgrproj_info[p].xqd[0] = (sgrprojPrjMin0 + sgrprojPrjMax0) / 2;
+        refs->sgrproj_info[p].xqd[1] = (sgrprojPrjMin1 + sgrprojPrjMax1) / 2;
+    }
+}
+
 // loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154). The
 // RESTORE_NONE frame type returns before coding anything (the reference's
 // first statement). The WIENER frame arm (symbol + write_wiener_filter for a

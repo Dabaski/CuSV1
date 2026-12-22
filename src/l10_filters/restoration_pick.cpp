@@ -2058,12 +2058,29 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     cm.rstInfo[0].restorationUnitSize = 64;
     cm.rstInfo[1] = cm.rstInfo[0];
     cm.rstInfo[2] = cm.rstInfo[0];
-    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
-    for (std::int32_t p = 0; p < 3; ++p) {
-        cm.rstInfo[p].boundaries.stripe_boundary_stride = 64;
-        cm.rstInfo[p].boundaries.stripe_boundary_above = bnd.data();
-        cm.rstInfo[p].boundaries.stripe_boundary_below = bnd.data();
-    }
+    // Real boundary buffers sized like the reference's allocRestorationBuffers
+    // (restoration.c:1684-:1732): num_stripes = (ext_h + 63) / 64 for a single
+    // tile row, buf_size = num_stripes * stride * CTX_VERT << 1 per plane.
+    // The contents are saved from the recon frame before the filter runs.
+    const std::int32_t mi_h_calc = (height + restoration::miSize - 1) >> restoration::miSizeLog2;
+    const std::int32_t ext_h_calc = restoration::restorationUnitOffset + (mi_h_calc << restoration::miSizeLog2);
+    const std::int32_t num_stripes = (ext_h_calc + 63) / 64;
+    const std::int32_t luma_stride = restoration::alignPowerOfTwo(width + 2 * restoration::restorationExtraHorz, 5);
+    const std::int32_t chroma_stride = restoration::alignPowerOfTwo(cw + 2 * restoration::restorationExtraHorz, 5);
+    const std::size_t luma_buf_bytes = (std::size_t)num_stripes * luma_stride * restoration::restorationCtxVert * 2;
+    const std::size_t chroma_buf_bytes = (std::size_t)num_stripes * chroma_stride * restoration::restorationCtxVert * 2;
+    std::vector<std::uint8_t> bndYAbove(luma_buf_bytes, 0), bndYBelow(luma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndUAbove(chroma_buf_bytes, 0), bndUBelow(chroma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndVAbove(chroma_buf_bytes, 0), bndVBelow(chroma_buf_bytes, 0);
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = luma_stride;
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bndYAbove.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bndYBelow.data();
+    cm.rstInfo[1].boundaries.stripe_boundary_stride = chroma_stride;
+    cm.rstInfo[1].boundaries.stripe_boundary_above = bndUAbove.data();
+    cm.rstInfo[1].boundaries.stripe_boundary_below = bndUBelow.data();
+    cm.rstInfo[2].boundaries.stripe_boundary_stride = chroma_stride;
+    cm.rstInfo[2].boundaries.stripe_boundary_above = bndVAbove.data();
+    cm.rstInfo[2].boundaries.stripe_boundary_below = bndVBelow.data();
     // the finish search's copy_unit_info writes the winner into rst_info
     // .unit_info (restoration_pick.c:1811); one unit per plane at unit size 64.
     restoration::RestorationUnitInfo unitInfos[3][1];
@@ -2135,6 +2152,41 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         fill(reconY, strideY, width, height, strideL, appY);
         fill(reconU, strideU, cw, ch, strideC, appU);
         fill(reconV, strideV, cw, ch, strideC, appV);
+
+        // Save the stripe boundary lines from the recon frame before the
+        // filter runs (reference cdef_process.c:734 / restoration.c:1667).
+        // The save reads the SAME bordered recon copies the filter reads from.
+        {
+            restoration::SaverFrame saverFrame{};
+            saverFrame.buf[0] = framePtr(appY, strideL);
+            saverFrame.buf[1] = framePtr(appU, strideC);
+            saverFrame.buf[2] = framePtr(appV, strideC);
+            saverFrame.stride[0] = strideL;
+            saverFrame.stride[1] = strideC;
+            saverFrame.stride[2] = strideC;
+            saverFrame.cropWidth[0] = width;
+            saverFrame.cropWidth[1] = cw;
+            saverFrame.cropHeight[0] = height;
+            saverFrame.cropHeight[1] = ch;
+            restoration::SaverCm saverCm{};
+            saverCm.frameWidth = static_cast<std::uint16_t>(width);
+            saverCm.frameHeight = static_cast<std::uint16_t>(height);
+            saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+            saverCm.superresDenominator = 0;
+            saverCm.subsamplingX = 1;
+            saverCm.subsamplingY = 1;
+            saverCm.bitDepth = 8;
+            saverCm.useHighbd = 0;
+            restoration::RestorationStripeBoundaries* bnds[3] = {
+                &cm.rstInfo[0].boundaries, &cm.rstInfo[1].boundaries, &cm.rstInfo[2].boundaries};
+            // Internal stripe boundaries: deblocked context (after_cdef = 0),
+            // matching dlf_process.c:134 in the reference.
+            restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 0, bnds, nullptr);
+            // Frame-edge boundaries: CDEF context (after_cdef = 1), matching
+            // cdef_process.c:734 in the reference. Overwrites only the frame
+            // edges; the internal boundaries from the first call stay intact.
+            restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 1, bnds, nullptr);
+        }
 
         DriveFrameBufs dstBufs{}, frameBufs{};
         dstBufs.bufs[0] = dstY.data() + (std::size_t)dstPad * dstStrideL + dstPad;

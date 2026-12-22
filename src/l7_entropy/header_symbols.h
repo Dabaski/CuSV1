@@ -258,6 +258,12 @@ constexpr std::int32_t wienerFiltTap2Minv = -17;  // WIENER_FILT_TAP2_MINV (:143
 constexpr std::int32_t wienerFiltTap2Maxv = 46;  // WIENER_FILT_TAP2_MAXV (:147)
 constexpr std::int32_t wienerFiltTap2SubexpK = 3;  // WIENER_FILT_TAP2_SUBEXP_K (:151)
 
+// Central tap values (restoration.h:129-:131): the default-filter seed the
+// running-ref reset installs and the recenter mid values.
+constexpr std::int32_t wienerFiltTap0Midv = 3;   // WIENER_FILT_TAP0_MIDV (:129)
+constexpr std::int32_t wienerFiltTap1Midv = -7;  // WIENER_FILT_TAP1_MIDV (:130)
+constexpr std::int32_t wienerFiltTap2Midv = 15;  // WIENER_FILT_TAP2_MIDV (:131)
+
 // SGRProj constants (restoration.h:90-:108).
 constexpr std::int32_t sgrprojParamsBits = 4;  // SGRPROJ_PARAMS_BITS (:90)
 constexpr std::int32_t sgrprojPrjMin0 = -96;  // SGRPROJ_PRJ_MIN0 (:101)
@@ -320,6 +326,14 @@ struct RestorationRunningRefs {
     WienerInfo  wiener_info[HD_MAX_PLANES];
     SgrprojInfo sgrproj_info[HD_MAX_PLANES];
 };
+
+// svt_av1_reset_loop_restoration (entropy_coding.c:4014-:4019): reset the
+// running refs to the default Wiener/SGRProj filter. The reference invokes it
+// at tile start (x_sb_index==0 && y_sb_index==0, ec_process.c:197-:198) so the
+// first restoration unit re-centers against the default, matching the
+// decoder's initial running-ref state. Without this reset the first unit
+// re-centers against zero and the decoder reconstructs offset taps.
+void resetLoopRestoration(RestorationRunningRefs* refs);
 
 // loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154): the per-SB
 // restoration-coefficient dispatcher. frame_rtype is the plane's frame

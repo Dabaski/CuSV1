@@ -558,6 +558,11 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         entropy::RestorationUnitInfo dstUnitInfo[3]{};
         const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
         entropy::RestorationRunningRefs refs{};
+        // CDEF-4d R6: reset the running refs to the default filter (the
+        // reference's svt_av1_reset_loop_restoration, entropy_coding.c:4014,
+        // invoked at tile start). Without this the first restoration unit
+        // re-centers against zero and the decoder reconstructs offset taps.
+        entropy::resetLoopRestoration(&refs);
         pipeline::KeyframeRestorationState rst{};
         pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs, &cm,
                                                 &refs, &miSizeKeyframeGrid, &rst);

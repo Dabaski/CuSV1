@@ -2092,6 +2092,40 @@ TEST_CASE("loopRestorationWriteSbCoeffs SGRPROJ frame SGRPROJ unit recenters the
 }
 
 // ---------------------------------------------------------------------------
+// CDEF-4d R6: svt_av1_reset_loop_restoration (entropy_coding.c:4014-:4019).
+// The reference resets the running refs to the default Wiener/SGRProj filter at
+// tile start (ec_process.c:197-:198) so the first restoration unit re-centers
+// against the default. A zeroed running ref makes the first unit re-center
+// against zero, so the decoder reconstructs offset taps (the R6 decode-gate
+// divergence). This pins the reset to the reference defaults.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("resetLoopRestoration seeds the default Wiener and SGRProj running refs") {
+    entropy::RestorationRunningRefs refs{};
+    entropy::resetLoopRestoration(&refs);
+    for (int p = 0; p < entropy::HD_MAX_PLANES; ++p) {
+        // set_default_wiener (restoration.h:248-:257): [3,-7,15,-22,15,-7,3].
+        CHECK_EQ(refs.wiener_info[p].vfilter[0], 3);
+        CHECK_EQ(refs.wiener_info[p].vfilter[1], -7);
+        CHECK_EQ(refs.wiener_info[p].vfilter[2], 15);
+        CHECK_EQ(refs.wiener_info[p].vfilter[3], -22);
+        CHECK_EQ(refs.wiener_info[p].vfilter[4], 15);
+        CHECK_EQ(refs.wiener_info[p].vfilter[5], -7);
+        CHECK_EQ(refs.wiener_info[p].vfilter[6], 3);
+        CHECK_EQ(refs.wiener_info[p].hfilter[0], 3);
+        CHECK_EQ(refs.wiener_info[p].hfilter[1], -7);
+        CHECK_EQ(refs.wiener_info[p].hfilter[2], 15);
+        CHECK_EQ(refs.wiener_info[p].hfilter[3], -22);
+        CHECK_EQ(refs.wiener_info[p].hfilter[4], 15);
+        CHECK_EQ(refs.wiener_info[p].hfilter[5], -7);
+        CHECK_EQ(refs.wiener_info[p].hfilter[6], 3);
+        // set_default_sgrproj (restoration.h:243-:246): mid-range xqd.
+        CHECK_EQ(refs.sgrproj_info[p].xqd[0], (entropy::sgrprojPrjMin0 + entropy::sgrprojPrjMax0) / 2);
+        CHECK_EQ(refs.sgrproj_info[p].xqd[1], (entropy::sgrprojPrjMin1 + entropy::sgrprojPrjMax1) / 2);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CDEF-4c-2c-1: loop_restoration_write_sb_coeffs (entropy_coding.c:4097-:4154)
 // SWITCHABLE frame arm. The reference codes the unit's restoration type itself
 // (unit_rtype, not a boolean) against switchable_restore_cdf over
