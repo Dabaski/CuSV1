@@ -89,3 +89,29 @@ TEST_CASE("writeLoopRestorationSbPlane emits the overlapping unit for a Wiener f
     }
     CHECK(bufEqual);
 }
+
+// CDEF-4d R4a: the l10->entropy unit-info conversion the two-pass driver uses
+// to feed the exposed restorationDriveFrame result into the 4c-4c emission.
+// The two RestorationUnitInfo structs are field-identical (SgrprojInfo and the
+// int16[8] WienerKernel taps match byte-for-byte); only the restoration_type
+// enumerator name differs, so this is a copy plus an enum cast. RED:
+// convertRestorationUnitInfo does not exist yet.
+TEST_CASE("CDEF-4d convertRestorationUnitInfo copies the coefficients across namespaces") {
+    namespace R = l10_filters::restoration;
+    R::RestorationUnitInfo src{};
+    src.restoration_type = R::RESTORE_WIENER;
+    src.wiener_info.vfilter[0] = 3;
+    src.wiener_info.vfilter[1] = -2;
+    src.wiener_info.hfilter[0] = 5;
+    src.sgrproj_info.ep = 7;
+    src.sgrproj_info.xqd[0] = 11;
+    src.sgrproj_info.xqd[1] = -13;
+    const entropy::RestorationUnitInfo dst = pipeline::convertRestorationUnitInfo(src);
+    CHECK(dst.restoration_type == entropy::HD_RESTORE_WIENER);
+    CHECK(dst.wiener_info.vfilter[0] == 3);
+    CHECK(dst.wiener_info.vfilter[1] == -2);
+    CHECK(dst.wiener_info.hfilter[0] == 5);
+    CHECK(dst.sgrproj_info.ep == 7);
+    CHECK(dst.sgrproj_info.xqd[0] == 11);
+    CHECK(dst.sgrproj_info.xqd[1] == -13);
+}

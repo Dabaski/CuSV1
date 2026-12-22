@@ -32,4 +32,11 @@ void writeLoopRestorationSbPlane(const l10_filters::restoration::RestorationInfo
     entropy::RestorationRunningRefs* refs, const entropy::RestorationUnitInfo* unit_info, int plane, int mi_row,
     int mi_col, int bsize, int sb_size, l10_filters::restoration::MiSizeFn mi_size, entropy::AomWriter* w);
 
+// CDEF-4d R4a: the l10->entropy unit-info conversion the two-pass driver uses
+// to feed the exposed restorationDriveFrame result into the emission. The two
+// RestorationUnitInfo structs are field-identical (SgrprojInfo and the int16[8]
+// WienerKernel taps match byte-for-byte); only the restoration_type enumerator
+// name differs, so this is a copy plus an enum cast.
+entropy::RestorationUnitInfo convertRestorationUnitInfo(const l10_filters::restoration::RestorationUnitInfo& src);
+
 } // namespace pipeline

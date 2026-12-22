@@ -23,6 +23,19 @@ void writeLoopRestorationSbPlane(const l10_filters::restoration::RestorationInfo
         rcol1, rrow0, rrow1, w, plane);
 }
 
+entropy::RestorationUnitInfo convertRestorationUnitInfo(const l10_filters::restoration::RestorationUnitInfo& src) {
+    entropy::RestorationUnitInfo dst{};
+    dst.restoration_type = static_cast<entropy::HdRestorationType>(src.restoration_type);
+    for (int i = 0; i < 8; ++i) {
+        dst.wiener_info.vfilter[i] = src.wiener_info.vfilter[i];
+        dst.wiener_info.hfilter[i] = src.wiener_info.hfilter[i];
+    }
+    dst.sgrproj_info.ep = src.sgrproj_info.ep;
+    dst.sgrproj_info.xqd[0] = src.sgrproj_info.xqd[0];
+    dst.sgrproj_info.xqd[1] = src.sgrproj_info.xqd[1];
+    return dst;
+}
+
 // CDEF-4c-4c: the keyframe-walk entry point (entropy_coding.c:5440-:5463 loops
 // planes 0..MAX_PLANES-1 inside svt_aom_write_modes_sb). Each plane delegates
 // to writeLoopRestorationSbPlane, which no-ops on a RESTORE_NONE plane - so a
