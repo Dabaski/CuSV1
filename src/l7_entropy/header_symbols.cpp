@@ -343,6 +343,23 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
     }
 }
 
+// entropy_coding.c:5454-:5461: the per-SB restoration-unit iteration. rrow is
+// the outer loop, rcol the inner; runit_idx = tile_tl_idx + rcol + rrow *
+// rstride indexes the plane's unit_info. The reference reads rstride from
+// rst_info[plane].horz_units_per_tile; the caller threads it here.
+void writeLoopRestorationSbUnits(HdRestorationType frame_rtype, EcFrameContext* frame_context,
+                                 RestorationRunningRefs* refs, const RestorationUnitInfo* unit_info,
+                                 std::int32_t rstride, std::int32_t tile_tl_idx, std::int32_t rcol0,
+                                 std::int32_t rcol1, std::int32_t rrow0, std::int32_t rrow1, AomWriter* w,
+                                 std::int32_t plane) {
+    for (std::int32_t rrow = rrow0; rrow < rrow1; ++rrow) {
+        for (std::int32_t rcol = rcol0; rcol < rcol1; ++rcol) {
+            const std::int32_t runit_idx = tile_tl_idx + rcol + rrow * rstride;
+            loopRestorationWriteSbCoeffs(frame_rtype, frame_context, refs, &unit_info[runit_idx], w, plane);
+        }
+    }
+}
+
 // write_delta_q (entropy_coding.c:2365-:2372)
 void writeDeltaQ(AomWriteBitBuffer* wb, std::int32_t delta_q) {
     if (delta_q != 0) {

@@ -2186,3 +2186,75 @@ TEST_CASE("loopRestorationWriteSbCoeffs SWITCHABLE frame SGRPROJ unit recenters 
     CHECK_EQ(refs.sgrproj_info[0].xqd[0], rui.sgrproj_info.xqd[0]);
     CHECK_EQ(refs.sgrproj_info[0].xqd[1], rui.sgrproj_info.xqd[1]);
 }
+
+// ---------------------------------------------------------------------------
+// CDEF-4c-4a: the per-SB restoration-unit iteration (entropy_coding.c:5454-:5461,
+// inside svt_aom_write_modes_sb). Given the corners from
+// svt_av1_loop_restoration_corners_in_sb + the plane's horz_units_per_tile
+// (rstride) + the unit_info base, visit each overlapping restoration unit with
+// rrow outer / rcol inner and runit_idx = tile_tl_idx + rcol + rrow * rstride,
+// dispatching loop_restoration_write_sb_coeffs for each. This slice is the
+// iteration + fan-out only; the corners computation lands in the l6 composer
+// (4c-4b). The test is discriminating: writer A runs the iteration, writer B
+// manually composes the dispatcher for the exact units the reference order
+// visits (rrow0=0 rrow1=2, rcol0=0 rcol1=2, rstride=3, tile_tl_idx=0 ->
+// runit_idx 0, 1, 3, 4), with distinct per-index taps so a wrong rstride,
+// tile offset, index arithmetic, or visit order diverges in bits and running
+// refs.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("writeLoopRestorationSbUnits visits the overlapping units in reference order") {
+    entropy::RestorationUnitInfo units[8]{};
+    for (int i = 0; i < 8; ++i) {
+        units[i].restoration_type = entropy::HD_RESTORE_WIENER;
+        // Distinct in-range taps per index (tap0 [-5,10], tap1 [-23,8]).
+        units[i].wiener_info.vfilter[0] = static_cast<std::int16_t>(i + 1);
+        units[i].wiener_info.vfilter[1] = static_cast<std::int16_t>(-1 - i);
+        units[i].wiener_info.hfilter[0] = static_cast<std::int16_t>(i + 2);
+    }
+
+    // Writer A: the iteration function.
+    entropy::AomWriter wa{};
+    unsigned char bufA[1024] = {0};
+    wa.ec.buf = bufA;
+    entropy::odEcEncReset(&wa.ec);
+    wa.allow_update_cdf = 0;
+    wa.pos = 0;
+    entropy::EcFrameContext fca{};
+    entropy::initDefaultEcFrameContext(&fca, 0);
+    entropy::RestorationRunningRefs refsA{};
+    entropy::writeLoopRestorationSbUnits(entropy::HD_RESTORE_WIENER, &fca, &refsA, units, /*rstride=*/3,
+                                         /*tile_tl_idx=*/0, /*rcol0=*/0, /*rcol1=*/2, /*rrow0=*/0, /*rrow1=*/2, &wa,
+                                         /*plane=*/0);
+
+    // Writer B: manual composition of the dispatcher for units 0, 1, 3, 4.
+    entropy::AomWriter wb{};
+    unsigned char bufB[1024] = {0};
+    wb.ec.buf = bufB;
+    entropy::odEcEncReset(&wb.ec);
+    wb.allow_update_cdf = 0;
+    wb.pos = 0;
+    entropy::EcFrameContext fcb{};
+    entropy::initDefaultEcFrameContext(&fcb, 0);
+    entropy::RestorationRunningRefs refsB{};
+    const int order[4] = {0, 1, 3, 4};
+    for (int k = 0; k < 4; ++k) {
+        entropy::loopRestorationWriteSbCoeffs(entropy::HD_RESTORE_WIENER, &fcb, &refsB, &units[order[k]], &wb, 0);
+    }
+
+    CHECK(entropy::odEcEncTell(&wa.ec) == entropy::odEcEncTell(&wb.ec));
+    bool refsEqual = true;
+    for (int i = 0; i < 8; ++i) {
+        if (refsA.wiener_info[0].vfilter[i] != refsB.wiener_info[0].vfilter[i]) refsEqual = false;
+        if (refsA.wiener_info[0].hfilter[i] != refsB.wiener_info[0].hfilter[i]) refsEqual = false;
+    }
+    CHECK(refsEqual);
+    bool bufEqual = true;
+    for (int i = 0; i < 1024; ++i) {
+        if (bufA[i] != bufB[i]) {
+            bufEqual = false;
+            break;
+        }
+    }
+    CHECK(bufEqual);
+}

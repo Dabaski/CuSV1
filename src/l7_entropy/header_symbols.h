@@ -329,6 +329,20 @@ void loopRestorationWriteSbCoeffs(HdRestorationType frame_rtype, EcFrameContext*
                                   RestorationRunningRefs* refs, const RestorationUnitInfo* rui,
                                   AomWriter* w, std::int32_t plane);
 
+// entropy_coding.c:5454-:5461 (inside svt_aom_write_modes_sb): the per-SB
+// restoration-unit iteration. Given the corners from
+// svt_av1_loop_restoration_corners_in_sb (rcol0/rcol1/rrow0/rrow1/tile_tl_idx)
+// + the plane's horz_units_per_tile (rstride) + the unit_info base, visit each
+// overlapping restoration unit with rrow outer / rcol inner and
+// runit_idx = tile_tl_idx + rcol + rrow * rstride, dispatching
+// loopRestorationWriteSbCoeffs for each. The corners computation lands in the
+// l6 composer (4c-4b); this slice is the iteration + fan-out only.
+void writeLoopRestorationSbUnits(HdRestorationType frame_rtype, EcFrameContext* frame_context,
+                                 RestorationRunningRefs* refs, const RestorationUnitInfo* unit_info,
+                                 std::int32_t rstride, std::int32_t tile_tl_idx, std::int32_t rcol0,
+                                 std::int32_t rcol1, std::int32_t rrow0, std::int32_t rrow1, AomWriter* w,
+                                 std::int32_t plane);
+
 // QuantizationParams (av1_structs.h:339-:353) - the writer-consumed fields
 // (qindex[MAX_SEGMENTS] is not consumed by any span in this surface).
 struct HdrQuantizationParams {
