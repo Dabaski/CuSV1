@@ -2466,6 +2466,52 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(reconNo);
 }
 
+// CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session
+// (the restoration drive is wired for both the keyframe AND the P frames in
+// the low-delay P path since R8/R9). The refusal pinned by R4b-2 for the
+// 2-frame all-intra y4m (gop_size = 0) is unchanged. The restored 2-frame
+// stream must differ from the --gop 2 baseline (restoration signalled +
+// coefficients emitted) and its recons must differ (the filter applied).
+TEST_CASE("CDEF-4d R10: CLI --restoration --gop N keeps restoration wired for low-delay P") {
+    const std::filesystem::path dir = testDir();
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    // A 2-frame slice of the F1 fixture (frames 0, 1).
+    std::vector<std::vector<std::uint8_t>> twoYs{ys[0], ys[1]};
+    std::vector<std::vector<std::uint8_t>> twoUs{us[0], us[1]};
+    std::vector<std::vector<std::uint8_t>> twoVs{vs[0], vs[1]};
+    const std::filesystem::path in = dir / "r10_2f.y4m";
+    const std::filesystem::path outRes = dir / "r10_res.obu";
+    const std::filesystem::path outNo = dir / "r10_no.obu";
+    const std::filesystem::path reconRes = dir / "r10_res_recon.raw";
+    const std::filesystem::path reconNo = dir / "r10_no_recon.raw";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420", twoYs, twoUs, twoVs));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outRes.string(), "--gop", "2",
+                     "--restoration", "--recon", reconRes.string()}),
+             0);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outNo.string(), "--gop", "2",
+                     "--recon", reconNo.string()}),
+             0);
+    std::vector<std::uint8_t> ra, rb;
+    REQUIRE(readFile(outRes.string(), &ra));
+    REQUIRE(readFile(outNo.string(), &rb));
+    // Restoration is signalled: the streams differ.
+    CHECK(ra != rb);
+    REQUIRE(readFile(reconRes.string(), &ra));
+    REQUIRE(readFile(reconNo.string(), &rb));
+    // Restoration is applied: the recons differ.
+    REQUIRE(ra.size() == rb.size());
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < ra.size(); ++i)
+        if (ra[i] != rb[i]) ++diff;
+    CHECK(diff > 0);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outRes);
+    std::filesystem::remove(outNo);
+    std::filesystem::remove(reconRes);
+    std::filesystem::remove(reconNo);
+}
+
 // CDEF-4d R6b: CLI --restoration --deblock --cdef runs the full in-loop filter
 // chain (deblock -> CDEF -> restoration) over the keyframe recon. The reference
 // saves the internal restoration boundaries from the DEBLOCKED recon (before

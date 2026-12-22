@@ -1074,11 +1074,12 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->restoration != 0) {
-        // CDEF-4d R4b-2: restoration is the 64-aligned 4:2:0 8-bit single-frame
-        // keyframe surface (restorationDriveFrame's single-unit search + the
-        // keyframe grid's uniform 64x64 NONE leaves are exact together). mono /
-        // lossless / multi-frame / low-delay P / multi-tile / 10-bit are refused
-        // (named); the RDO-driven multi-unit search is a named follow-up.
+        // CDEF-4d R10: restoration drives both the single-frame keyframe
+        // surface (R4b-2) AND the low-delay P surface (R8/R9, keyframe + P
+        // frames) - the l19-level orchestration wires both. The all-intra
+        // multi-frame surface (gop_size == 0) has no restoration orchestration
+        // yet, so it is still refused (named); mono / lossless / multi-tile /
+        // 10-bit / non-64-multiples remain refused (named).
         if (cfg->restoration != 1) {
             createError() = "restoration must be 0 or 1";
             return nullptr;
@@ -1091,9 +1092,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "restoration requires 4:2:0 chroma (CDEF-4d R4b-2 mono not wired)";
             return nullptr;
         }
-        if (cfg->gop_size != 1) {
-            createError() =
-                "restoration multi-frame / low-delay P is not wired (CDEF-4d R4b-2 single keyframe)";
+        if (cfg->gop_size == 0) {
+            createError() = "restoration multi-frame all-intra (gop_size == 0) is not wired (CDEF-4d R4b-2 / R10 single keyframe + low-delay P)";
             return nullptr;
         }
         if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
@@ -1245,7 +1245,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                                                   enc->rcMinQpAllowed, enc->rcMaxQpAllowed);
     }
     if (enc->cfg.gop_size > 1) {
-        enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size);
+        // CDEF-4d R10: thread the restoration flag through the low-delay P
+        // session (R8/R9 wire the keyframe + P-frame two-pass restoration in
+        // the l19 walk).
+        enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
+                                                     enc->cfg.restoration != 0);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;
