@@ -43,9 +43,64 @@ function Get-CompilerBanner {
     return 'unknown'
 }
 
+$script:AllowedParamTypes    = @('int','int8_t','int16_t','int32_t','int64_t',
+                                 'uint8_t','uint16_t','uint32_t','uint64_t','size_t')
+$script:AllowedReturnTypes   = @('int','int8_t','int16_t','int32_t','int64_t',
+                                 'uint8_t','uint16_t','uint32_t','uint64_t','size_t')
+$script:SignedReturnTypes    = @('int','int8_t','int16_t','int32_t','int64_t')
+$script:UnsignedReturnTypes  = @('uint8_t','uint16_t','uint32_t','uint64_t','size_t')
+$script:UnsignedParamTypes   = @('uint8_t','uint16_t','uint32_t','uint64_t','size_t')
+
+function Get-FunctionSignature {
+    param([string]$BodyText)
+
+    # Skip everything until the line that begins the function signature,
+    # then accumulate lines until the '{' that opens the function body.
+    $lines = @($BodyText -split "`r?`n")
+    $sigStart = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t = $lines[$i].Trim()
+        if ($t -match '^(static\s+)?[A-Za-z_]\w*\s+\w+\s*\(') { $sigStart = $i; break }
+    }
+    if ($sigStart -lt 0) { throw "no function signature found in candidate source" }
+    $sigText = $null
+    for ($j = $sigStart; $j -lt $lines.Count; $j++) {
+        $line = $lines[$j].Trim()
+        if ($null -eq $sigText) { $sigText = $line }
+        else { $sigText = $sigText + ' ' + $line }
+        if ($sigText -match '\{') { break }
+    }
+    $sigText = $sigText.Trim()
+    $m = [regex]::Match($sigText, '^(?:static\s+)?(?<ret>[A-Za-z_]\w*)\s+(?<name>\w+)\s*\((?<params>[^{]*)\)\s*\{')
+    if (-not $m.Success) { throw "could not parse function signature from candidate source" }
+    $ret = $m.Groups['ret'].Value
+    $name = $m.Groups['name'].Value
+    $params = @()
+    $paramsRaw = $m.Groups['params'].Value
+    foreach ($p in @($paramsRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })) {
+        $pm = [regex]::Match($p, '^(?<t>[A-Za-z_]\w*)\s+(?<n>\w+)$')
+        if (-not $pm.Success) { throw "could not parse parameter '$p'" }
+        $pt = $pm.Groups['t'].Value
+        $pn = $pm.Groups['n'].Value
+        if ($pt -notin $script:AllowedParamTypes) {
+            throw "unsupported parameter type '$pt' (allowed: $($script:AllowedParamTypes -join ', '))"
+        }
+        $params += [PSCustomObject]@{ Type = $pt; Name = $pn }
+    }
+    if (@($params).Count -ne 2) {
+        throw "unsupported function shape (expected exactly 2 parameters, got $(@($params).Count))"
+    }
+    if ($ret -notin $script:AllowedReturnTypes) {
+        throw "unsupported return type '$ret' (allowed: $($script:AllowedReturnTypes -join ', '))"
+    }
+    return [PSCustomObject]@{ Return = $ret; Name = $name; Params = $params }
+}
+
 function New-DriverSource {
-    param([string]$Language, [string]$Name)
-    # Reads "a b" pairs from stdin, calls Name(a, b), prints each int32_t result.
+    param([string]$Language, [object]$Sig)
+    # Reads "a b" pairs from stdin, calls Sig.Name(a, b), prints the result
+    # with the signedness/width of the declared return type. Parameter names
+    # are left anonymous in the declaration (only types must match).
     if ($Language -eq 'c') {
         $inc = "#include <stdio.h>`r`n#include <stdint.h>"
         $mainSig = 'int main(void) {'
@@ -54,35 +109,54 @@ function New-DriverSource {
         $inc = "#include <cstdio>`r`n#include <cstdint>"
         $mainSig = 'int main() {'
     }
-    return @"
+
+    $signed = $script:SignedReturnTypes -contains $Sig.Return
+    $retWide = @('int64_t','uint64_t','size_t') -contains $Sig.Return
+    if ($retWide) {
+        $rvCast = if ($signed) { '(long long)rv' } else { '(unsigned long long)rv' }
+        $rvFmt = if ($signed) { '%I64d' } else { '%I64u' }
+    }
+    else {
+        $rvCast = if ($signed) { '(int)rv' } else { '(unsigned int)rv' }
+        $rvFmt = if ($signed) { '%d' } else { '%u' }
+    }
+
+    $paramTypes = @($Sig.Params | ForEach-Object { $_.Type })
+    $decl = "$($paramTypes[0]), $($paramTypes[1])"
+    $callCast = "($($paramTypes[0]))a, ($($paramTypes[1]))b"
+
+    $driver = @"
 $inc
-int32_t $Name(int in_length, int out_length);
+$($Sig.Return) $($Sig.Name)($decl);
 $mainSig
     int a, b;
     while (scanf("%d %d", &a, &b) == 2) {
-        printf("%d\n", (int)$Name(a, b));
+        $($Sig.Return) rv = $($Sig.Name)($callCast);
+        printf("$rvFmt\n", $rvCast);
     }
     return 0;
 }
 "@
+    return $driver
 }
 
 function New-DefaultCorpus {
     param([int]$Seed, [int]$RandomCount)
     $lines = New-Object System.Collections.ArrayList
-    # Deterministic edge cases. Domain: out_length >= 1 (avoid division by zero),
-    # in_length in [0, 131071] so (in_length << 14) cannot overflow a signed int.
+    # Deterministic edge cases. Bounds are intentionally small so that any
+    # (int,int) -> integer function can be exercised without signed-overflow
+    # or shift-overflow UB in either side of the comparison.
     $edges = @(
         @(0, 1), @(1, 1), @(1, 2), @(2, 1), @(15, 16), @(16, 16), @(16, 1),
-        @(1, 16), @(4095, 4096), @(4096, 4096), @(4096, 1), @(0, 4096),
-        @(65535, 4096), @(131071, 4096), @(131071, 1), @(8191, 8192)
+        @(1, 16), @(0, 4096), @(4096, 4096), @(4096, 1), @(4095, 4096),
+        @(2048, 2048), @(4095, 1), @(1, 4095), @(1024, 2048)
     )
     foreach ($e in $edges) { [void]$lines.Add("$($e[0]) $($e[1])") }
     # Randomized, reproducible via the seed.
     $rng = New-Object System.Random $Seed
     for ($i = 0; $i -lt $RandomCount; $i++) {
-        $a = $rng.Next(0, 131072)   # 0..131071
-        $b = $rng.Next(1, 8193)     # 1..8192
+        $a = $rng.Next(0, 4096)   # 0..4095
+        $b = $rng.Next(1, 4097)   # 1..4096
         [void]$lines.Add("$a $b")
     }
     return $lines
@@ -123,6 +197,13 @@ function Invoke-DifferentialTest {
         }
     }
 
+    # Parse the candidate's signature; validate it matches the requested name,
+    # then generate drivers that declare the function with the same types.
+    $sig = Get-FunctionSignature $candText
+    if ($sig.Name -ne $Name) {
+        throw "candidate signature names '$($sig.Name)' but caller asked for '$Name'"
+    }
+
     $work = Join-Path $PWD "build\cuport\difftest\$Name"
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Path $work -Force | Out-Null
@@ -133,8 +214,8 @@ function Invoke-DifferentialTest {
     # Sources: reference C + candidate C++ copied verbatim; drivers generated.
     [IO.File]::WriteAllText("$work\ref.c", (Get-Content $RefCPath -Raw), $script:Utf8)
     [IO.File]::WriteAllText("$work\gen.cpp", (Get-Content $CandCppPath -Raw), $script:Utf8)
-    [IO.File]::WriteAllText("$work\driver.c", (New-DriverSource 'c' $Name), $script:Utf8)
-    [IO.File]::WriteAllText("$work\driver.cpp", (New-DriverSource 'cpp' $Name), $script:Utf8)
+    [IO.File]::WriteAllText("$work\driver.c", (New-DriverSource 'c' $sig), $script:Utf8)
+    [IO.File]::WriteAllText("$work\driver.cpp", (New-DriverSource 'cpp' $sig), $script:Utf8)
 
     # Corpus (identical inputs for both sides).
     $corpus = New-DefaultCorpus $Seed $RandomCount
@@ -278,6 +359,13 @@ if ($SelfTest) {
     $ok = Invoke-DifferentialTest -Name 'cuport_tf' -RefCPath "$tmp\ref.c" -CandCppPath "$tmp\gen_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok" -Quiet
     $bad = Invoke-DifferentialTest -Name 'cuport_tf' -RefCPath "$tmp\ref.c" -CandCppPath "$tmp\gen_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad" -Quiet
 
+    [IO.File]::WriteAllText("$tmp\ref_u16.c", "#include <stdint.h>`r`nuint32_t cuport_tfu16(uint16_t x, uint16_t y) { return (uint32_t)x * 3 + (uint32_t)y; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_u16_ok.cpp", "#include <cstdint>`r`nuint32_t cuport_tfu16(uint16_t x, uint16_t y) { return (uint32_t)x * 3 + (uint32_t)y; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_u16_bad.cpp", "#include <cstdint>`r`nuint32_t cuport_tfu16(uint16_t x, uint16_t y) { return (uint32_t)x * 4 + (uint32_t)y; }`r`n", $script:Utf8)
+
+    $ok2 = Invoke-DifferentialTest -Name 'cuport_tfu16' -RefCPath "$tmp\ref_u16.c" -CandCppPath "$tmp\gen_u16_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok_u16" -Quiet
+    $bad2 = Invoke-DifferentialTest -Name 'cuport_tfu16' -RefCPath "$tmp\ref_u16.c" -CandCppPath "$tmp\gen_u16_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad_u16" -Quiet
+
     $pass = $true
     if ($ok.Verdict -ne 'MATCH') {
         Write-Host "SELFTEST FAIL: correct candidate verdict '$($ok.Verdict)', expected MATCH"
@@ -285,6 +373,14 @@ if ($SelfTest) {
     }
     if ($bad.Verdict -ne 'MISMATCH') {
         Write-Host "SELFTEST FAIL: wrong candidate verdict '$($bad.Verdict)', expected MISMATCH"
+        $pass = $false
+    }
+    if ($ok2.Verdict -ne 'MATCH') {
+        Write-Host "SELFTEST FAIL: uint16-typed correct candidate verdict '$($ok2.Verdict)', expected MATCH"
+        $pass = $false
+    }
+    if ($bad2.Verdict -ne 'MISMATCH') {
+        Write-Host "SELFTEST FAIL: uint16-typed wrong candidate verdict '$($bad2.Verdict)', expected MISMATCH"
         $pass = $false
     }
     if (-not $pass) { exit 1 }
