@@ -1,0 +1,302 @@
+# tools/cuport/difftest.ps1 - CuPort M3: differential checker.
+#
+# Compiles a reference C function and a candidate C++ function as TWO SEPARATE
+# executables, feeds both identical reproducible inputs, and compares the
+# outputs byte-for-byte. A candidate is VERIFIED only on a full byte-exact
+# match across the whole corpus (deterministic edge cases + seeded random).
+# Compiling, or matching on a few inputs, is never enough.
+#
+# Independence: this tool takes ready reference/candidate source files and does
+# not call the generator. It cannot resolve both sides to one implementation
+# because each side is compiled from its own source into its own executable.
+#
+# ASCII-only. Standalone instrument; not a gate; never touches src/.
+param(
+    [switch]$SelfTest,
+    [string]$FunctionName,
+    [string]$ReferenceC,
+    [string]$CandidateCpp,
+    [int]$Seed = 20261222,
+    [int]$RandomCount = 500,
+    [string]$EvidenceDir,
+    [switch]$Quiet
+)
+
+$ErrorActionPreference = 'Stop'
+$script:Utf8 = New-Object Text.UTF8Encoding $false
+
+function Find-VcVars {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { throw "vswhere not found at $vswhere" }
+    $ip = & $vswhere -latest -property installationPath
+    $v = Join-Path $ip 'VC\Auxiliary\Build\vcvars64.bat'
+    if (-not (Test-Path $v)) { throw "vcvars64.bat not found at $v" }
+    return $v
+}
+
+function Get-CompilerBanner {
+    param([string]$VcVars)
+    # cl with no args prints its version banner to stderr; capture the version line.
+    $out = cmd /c "call `"$VcVars`" >nul 2>&1 && cl 2>&1"
+    $line = $out | Select-String -Pattern 'Version' | Select-Object -First 1
+    if ($line) { return $line.Line.Trim() }
+    return 'unknown'
+}
+
+function New-DriverSource {
+    param([string]$Language, [string]$Name)
+    # Reads "a b" pairs from stdin, calls Name(a, b), prints each int32_t result.
+    if ($Language -eq 'c') {
+        $inc = "#include <stdio.h>`r`n#include <stdint.h>"
+        $mainSig = 'int main(void) {'
+    }
+    else {
+        $inc = "#include <cstdio>`r`n#include <cstdint>"
+        $mainSig = 'int main() {'
+    }
+    return @"
+$inc
+int32_t $Name(int in_length, int out_length);
+$mainSig
+    int a, b;
+    while (scanf("%d %d", &a, &b) == 2) {
+        printf("%d\n", (int)$Name(a, b));
+    }
+    return 0;
+}
+"@
+}
+
+function New-DefaultCorpus {
+    param([int]$Seed, [int]$RandomCount)
+    $lines = New-Object System.Collections.ArrayList
+    # Deterministic edge cases. Domain: out_length >= 1 (avoid division by zero),
+    # in_length in [0, 131071] so (in_length << 14) cannot overflow a signed int.
+    $edges = @(
+        @(0, 1), @(1, 1), @(1, 2), @(2, 1), @(15, 16), @(16, 16), @(16, 1),
+        @(1, 16), @(4095, 4096), @(4096, 4096), @(4096, 1), @(0, 4096),
+        @(65535, 4096), @(131071, 4096), @(131071, 1), @(8191, 8192)
+    )
+    foreach ($e in $edges) { [void]$lines.Add("$($e[0]) $($e[1])") }
+    # Randomized, reproducible via the seed.
+    $rng = New-Object System.Random $Seed
+    for ($i = 0; $i -lt $RandomCount; $i++) {
+        $a = $rng.Next(0, 131072)   # 0..131071
+        $b = $rng.Next(1, 8193)     # 1..8192
+        [void]$lines.Add("$a $b")
+    }
+    return $lines
+}
+
+function Invoke-DifferentialTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$RefCPath,
+        [Parameter(Mandatory = $true)][string]$CandCppPath,
+        [int]$Seed,
+        [int]$RandomCount,
+        [string]$Evidence,
+        [switch]$Quiet
+    )
+
+    if (-not (Test-Path $RefCPath)) { throw "reference C not found: $RefCPath" }
+    if (-not (Test-Path $CandCppPath)) { throw "candidate C++ not found: $CandCppPath" }
+
+    # The reference and the generated candidate must not resolve to the same
+    # implementation: the candidate must be a different file, and its #include
+    # directives must not resolve to the reference source. (The bodies
+    # legitimately share the same algorithm; independence comes from separate
+    # compilation, not from differing text. Provenance comments citing the
+    # reference path are required and are not includes.)
+    $refFull = (Resolve-Path $RefCPath).Path
+    $candFull = (Resolve-Path $CandCppPath).Path
+    if ($refFull -ieq $candFull) {
+        throw "reference and candidate are the same file: $refFull"
+    }
+    $refBase = Split-Path $refFull -Leaf
+    $candText = Get-Content $CandCppPath -Raw
+    foreach ($m in [regex]::Matches($candText, '(?m)^\s*#\s*include\s*(?:<([^>]+)>|"([^"]+)")')) {
+        $inc = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        $incNorm = $inc -replace '\\', '/'
+        if ($incNorm -match [regex]::Escape($refBase)) {
+            throw "candidate includes the reference source ($refBase); the generated candidate must not pull in the reference implementation"
+        }
+    }
+
+    $work = Join-Path $PWD "build\cuport\difftest\$Name"
+    if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    if (-not $Evidence) { $Evidence = Join-Path $PWD "build\cuport\evidence\$Name" }
+    if (Test-Path $Evidence) { Remove-Item -Recurse -Force $Evidence }
+    New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
+
+    # Sources: reference C + candidate C++ copied verbatim; drivers generated.
+    [IO.File]::WriteAllText("$work\ref.c", (Get-Content $RefCPath -Raw), $script:Utf8)
+    [IO.File]::WriteAllText("$work\gen.cpp", (Get-Content $CandCppPath -Raw), $script:Utf8)
+    [IO.File]::WriteAllText("$work\driver.c", (New-DriverSource 'c' $Name), $script:Utf8)
+    [IO.File]::WriteAllText("$work\driver.cpp", (New-DriverSource 'cpp' $Name), $script:Utf8)
+
+    # Corpus (identical inputs for both sides).
+    $corpus = New-DefaultCorpus $Seed $RandomCount
+    $inputsPath = Join-Path $Evidence 'inputs.txt'
+    [IO.File]::WriteAllText($inputsPath, (($corpus -join "`r`n") + "`r`n"), $script:Utf8)
+
+    # Compile each side into its own executable.
+    $vcvars = Find-VcVars
+    $banner = Get-CompilerBanner $vcvars
+    $bat = @"
+@echo off
+call "$vcvars" >nul 2>&1
+cl /nologo /Fe:"$work\ref.exe" "$work\ref.c" "$work\driver.c"
+if errorlevel 1 exit /b 10
+cl /nologo /Fe:"$work\gen.exe" "$work\gen.cpp" "$work\driver.cpp"
+if errorlevel 1 exit /b 11
+"@
+    [IO.File]::WriteAllText("$work\build.bat", $bat, $script:Utf8)
+    cmd /c "$work\build.bat" | Out-Null
+    $buildExit = $LASTEXITCODE
+    $refExe = Test-Path "$work\ref.exe"
+    $genExe = Test-Path "$work\gen.exe"
+
+    $result = [PSCustomObject]@{
+        Function      = $Name
+        Verdict       = $null
+        FirstMismatch = $null
+        RefExit       = $null
+        GenExit       = $null
+        CorpusSize    = $corpus.Count
+        Seed          = $Seed
+        EvidenceDir   = $Evidence
+        Compiler      = $banner
+    }
+
+    if ($buildExit -ne 0 -or -not $refExe -or -not $genExe) {
+        $result.Verdict = 'COMPILE_FAILED'
+        if (-not $Quiet) { Write-Host "[$Name] COMPILE_FAILED (build exit $buildExit)" }
+        Write-Evidence $result $null $null
+        return $result
+    }
+
+    # Run both on the identical corpus; capture exit codes (crash detection).
+    cmd /c "`"$work\ref.exe`" < `"$inputsPath`" > `"$work\ref_out.txt`" 2>&1"
+    $result.RefExit = $LASTEXITCODE
+    cmd /c "`"$work\gen.exe`" < `"$inputsPath`" > `"$work\gen_out.txt`" 2>&1"
+    $result.GenExit = $LASTEXITCODE
+
+    $refBytes = [IO.File]::ReadAllBytes("$work\ref_out.txt")
+    $genBytes = [IO.File]::ReadAllBytes("$work\gen_out.txt")
+    $refLines = [IO.File]::ReadAllLines("$work\ref_out.txt")
+    $genLines = [IO.File]::ReadAllLines("$work\gen_out.txt")
+
+    $bytesIdentical = ($refBytes.Length -eq $genBytes.Length)
+    if ($bytesIdentical) {
+        for ($i = 0; $i -lt $refBytes.Length; $i++) {
+            if ($refBytes[$i] -ne $genBytes[$i]) { $bytesIdentical = $false; break }
+        }
+    }
+
+    if ($result.RefExit -ne 0) {
+        $result.Verdict = 'REF_EXECUTION_FAILURE'
+    }
+    elseif ($result.GenExit -ne 0) {
+        $result.Verdict = 'GEN_EXECUTION_FAILURE'
+    }
+    elseif ($refLines.Count -ne $genLines.Count) {
+        $result.Verdict = 'OUTPUT_LENGTH_MISMATCH'
+    }
+    elseif ($bytesIdentical) {
+        $result.Verdict = 'MATCH'
+    }
+    else {
+        $result.Verdict = 'MISMATCH'
+        $n = [Math]::Min($refLines.Count, $genLines.Count)
+        for ($i = 0; $i -lt $n; $i++) {
+            if ($refLines[$i] -cne $genLines[$i]) {
+                $result.FirstMismatch = [PSCustomObject]@{
+                    Line  = $i
+                    Input = $corpus[$i]
+                    Ref   = $refLines[$i]
+                    Gen   = $genLines[$i]
+                }
+                break
+            }
+        }
+    }
+
+    Write-Evidence $result $refLines $genLines
+    if (-not $Quiet) {
+        if ($result.Verdict -eq 'MATCH') {
+            Write-Host "[$Name] MATCH: byte-exact over $($corpus.Count) inputs (seed $Seed)"
+        }
+        else {
+            Write-Host "[$Name] $($result.Verdict)"
+            if ($result.FirstMismatch) {
+                $m = $result.FirstMismatch
+                Write-Host "  first mismatch at line $($m.Line): input '$($m.Input)' ref='$($m.Ref)' gen='$($m.Gen)'"
+            }
+        }
+    }
+    return $result
+}
+
+function Write-Evidence {
+    param($Result, $RefLines, $GenLines)
+    $ev = $Result.EvidenceDir
+    # Copy outputs into the evidence dir for the record.
+    $work = Join-Path $PWD "build\cuport\difftest\$($Result.Function)"
+    if (Test-Path "$work\ref_out.txt") { Copy-Item "$work\ref_out.txt" "$ev\ref_out.txt" -Force }
+    if (Test-Path "$work\gen_out.txt") { Copy-Item "$work\gen_out.txt" "$ev\gen_out.txt" -Force }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("function: $($Result.Function)")
+    [void]$sb.AppendLine("verdict: $($Result.Verdict)")
+    [void]$sb.AppendLine("seed: $($Result.Seed)")
+    [void]$sb.AppendLine("corpus_size: $($Result.CorpusSize)")
+    [void]$sb.AppendLine("ref_exit: $($Result.RefExit)")
+    [void]$sb.AppendLine("gen_exit: $($Result.GenExit)")
+    [void]$sb.AppendLine("compiler: $($Result.Compiler)")
+    [void]$sb.AppendLine("compiler_flags: /nologo (ref.c+driver.c -> ref.exe; gen.cpp+driver.cpp -> gen.exe)")
+    if ($Result.FirstMismatch) {
+        $m = $Result.FirstMismatch
+        [void]$sb.AppendLine("first_mismatch_line: $($m.Line)")
+        [void]$sb.AppendLine("first_mismatch_input: $($m.Input)")
+        [void]$sb.AppendLine("first_mismatch_ref: $($m.Ref)")
+        [void]$sb.AppendLine("first_mismatch_gen: $($m.Gen)")
+    }
+    [IO.File]::WriteAllText("$ev\result.txt", $sb.ToString(), $script:Utf8)
+}
+
+# ---------------- modes ----------------
+
+if ($SelfTest) {
+    $tmp = Join-Path $PWD 'build\cuport\_selftest'
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    [IO.File]::WriteAllText("$tmp\ref.c", "#include <stdint.h>`r`nint32_t cuport_tf(int a, int b) { return a + b; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_ok.cpp", "#include <cstdint>`r`nint32_t cuport_tf(int a, int b) { return a + b; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_bad.cpp", "#include <cstdint>`r`nint32_t cuport_tf(int a, int b) { return a - b; }`r`n", $script:Utf8)
+
+    $ok = Invoke-DifferentialTest -Name 'cuport_tf' -RefCPath "$tmp\ref.c" -CandCppPath "$tmp\gen_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok" -Quiet
+    $bad = Invoke-DifferentialTest -Name 'cuport_tf' -RefCPath "$tmp\ref.c" -CandCppPath "$tmp\gen_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad" -Quiet
+
+    $pass = $true
+    if ($ok.Verdict -ne 'MATCH') {
+        Write-Host "SELFTEST FAIL: correct candidate verdict '$($ok.Verdict)', expected MATCH"
+        $pass = $false
+    }
+    if ($bad.Verdict -ne 'MISMATCH') {
+        Write-Host "SELFTEST FAIL: wrong candidate verdict '$($bad.Verdict)', expected MISMATCH"
+        $pass = $false
+    }
+    if (-not $pass) { exit 1 }
+    Write-Host 'SELFTEST PASS: correct candidate -> MATCH, wrong candidate -> MISMATCH'
+    exit 0
+}
+
+if ($FunctionName -and $ReferenceC -and $CandidateCpp) {
+    $r = Invoke-DifferentialTest -Name $FunctionName -RefCPath $ReferenceC -CandCppPath $CandidateCpp -Seed $Seed -RandomCount $RandomCount -Evidence $EvidenceDir
+    if ($r.Verdict -eq 'MATCH') { exit 0 } else { exit 1 }
+}
+
+Write-Host 'difftest.ps1: CuPort M3 differential checker.'
+Write-Host 'Use -SelfTest, or -FunctionName <n> -ReferenceC <c file> -CandidateCpp <cpp file> [-Seed n] [-RandomCount n] [-EvidenceDir dir].'
+exit 1
