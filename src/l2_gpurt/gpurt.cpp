@@ -3,6 +3,7 @@
 #include <nvrtc.h>
 
 #include <stdexcept>
+#include <vector>
 
 namespace gpurt {
 
@@ -18,7 +19,39 @@ namespace {
                              std::to_string(static_cast<int>(rc)) + ")");
 }
 
+// One adopted external-context scope. The stack is thread-local: one scope
+// per calling thread, restored LIFO.
+struct ExternalFrame {
+    CUcontext prevCurrent = nullptr;
+    CUcontext external = nullptr;
+    CUstream externalStream = nullptr;
+};
+
+thread_local std::vector<ExternalFrame> g_externalScopes;
+
+// Returns the top adopted external context (nullptr when none is installed).
+CUcontext currentExternal() {
+    if (g_externalScopes.empty()) {
+        return nullptr;
+    }
+    return g_externalScopes.back().external;
+}
+
+// Returns the stream of the top adopted external scope (nullptr when none is
+// installed or when the adopted context carries no stream).
+CUstream currentExternalStream() {
+    if (g_externalScopes.empty()) {
+        return nullptr;
+    }
+    return g_externalScopes.back().externalStream;
+}
+
+}  // namespace
+
 CUcontext context() {
+    if (CUcontext ext = currentExternal(); ext != nullptr) {
+        return ext;
+    }
     static const CUcontext ctx = []() {
         CUdevice dev = 0;
         CUcontext c = nullptr;
@@ -36,8 +69,6 @@ CUcontext context() {
     return ctx;
 }
 
-}  // namespace
-
 int deviceCount() {
     if (cuInit(0) != CUDA_SUCCESS) {
         return 0;
@@ -53,7 +84,35 @@ GpuContext::GpuContext() {
     (void)context();
 }
 
-GpuContext::~GpuContext() = default;
+GpuContext::GpuContext(CUcontext externalCtx, CUstream externalStream) {
+    if (externalCtx == nullptr) {
+        throw std::invalid_argument("GpuContext: external context must not be null");
+    }
+    CUcontext prev = nullptr;
+    if (cuCtxGetCurrent(&prev) != CUDA_SUCCESS) {
+        prev = nullptr;
+    }
+    g_externalScopes.push_back({prev, externalCtx, externalStream});
+    ownsAdoption_ = true;
+    // Make the adopted context the calling thread's current context so
+    // DeviceBuffer, Kernel and launch paths observe it.
+    if (cuCtxSetCurrent(externalCtx) != CUDA_SUCCESS) {
+        g_externalScopes.pop_back();
+        ownsAdoption_ = false;
+        throw std::runtime_error("cuCtxSetCurrent failed for the adopted external context");
+    }
+}
+
+GpuContext::~GpuContext() {
+    if (!ownsAdoption_) {
+        return;
+    }
+    ExternalFrame frame = g_externalScopes.back();
+    g_externalScopes.pop_back();
+    // Restore the thread's previous current context. The adopted context is
+    // NOT destroyed here: the caller owns it.
+    cuCtxSetCurrent(frame.prevCurrent);
+}
 
 DeviceBuffer::DeviceBuffer(std::size_t bytes) {
     (void)context();
@@ -111,6 +170,15 @@ void Kernel::launch(unsigned gridX, unsigned gridY, unsigned blockX, unsigned bl
     const CUresult sync = cuCtxSynchronize();
     if (sync != CUDA_SUCCESS) {
         throwCuda("cuCtxSynchronize failed", sync);
+    }
+}
+
+void Kernel::launchAsync(unsigned gridX, unsigned gridY, unsigned blockX, unsigned blockY,
+                         void** args) {
+    const CUresult rc = cuLaunchKernel(fn_, gridX, gridY, 1, blockX, blockY, 1, 0,
+                                       currentExternalStream(), args, nullptr);
+    if (rc != CUDA_SUCCESS) {
+        throwCuda("cuLaunchKernel failed", rc);
     }
 }
 
