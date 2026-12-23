@@ -136,7 +136,20 @@ $result = New-Ledger -OutputPath $Output
 $rows = @(Get-Content (Join-Path $PWD $Output) | ForEach-Object { $_ | ConvertFrom-Json })
 $verified = @($rows | Where-Object { $_.parity_status -eq 'verified' })
 $failed = @($rows | Where-Object { $_.parity_status -eq 'failed' })
-Write-Host "ledger: $($result.Total) rows, $($verified.Count) verified, $($failed.Count) failed"
+Write-Host "ledger: $($result.Total) rows, $($verified.Count) verified, $($failed.Count) failed, $($result.Total - $verified.Count - $failed.Count) untested"
+Write-Host ""
+Write-Host "per-classification breakdown (population):"
+$pops = @($rows | Group-Object -Property classification | Sort-Object Name)
+foreach ($p in $pops) {
+    $ps = @($p.Group | Where-Object { $_.parity_status -eq 'verified' })
+    $pf = @($p.Group | Where-Object { $_.parity_status -eq 'failed' })
+    Write-Host ("  {0,-18} {1,6} rows   {2,3} verified   {3,3} failed   {4,6} untested" -f $p.Name, $p.Count, $ps.Count, $pf.Count, ($p.Count - $ps.Count - $pf.Count))
+}
+Write-Host ""
+Write-Host "note: 'untested' rows span both classes the checker deliberately skips"
+Write-Host "      (data-parallel, memory-ops, simd-intrinsic, platform-specific) and"
+Write-Host "      scalar-control rows that are simply not yet generated or checked."
+Write-Host ""
 foreach ($v in $verified) {
     Write-Host ("  [verified] {0,-46} {1}:{2}" -f $v.reference_function.name, $v.reference_function.file, $v.reference_function.line)
 }
