@@ -1,0 +1,103 @@
+# FFmpeg integration Phase 0.5 acceptance line:
+#   y4m -> av1_gpu_cli -> .obu / .ivf -> ffmpeg decode -> exit 0
+#
+# This is the in-repo (pre-FFmpeg) proof of the C ABI contract, following the
+# tools/verify_decode4.ps1 / verify_stream.ps1 pattern: a small CLI invocation
+# whose output is decoded with ffmpeg from PATH (libdav1d via the default av1
+# decoder) and whose exit code is asserted.
+#
+# Usage:
+#   pwsh tools/ffmpeg_acceptance.ps1 -CliPath <av1_gpu_cli.exe> -OutDir <scratch> [-SelfTest]
+#
+# Exit codes:
+#   0 pass (or SKIP when ffmpeg is not on PATH - also reported as "SKIP:")
+#   1 usage / harness / CLI-encode failure
+#   3 ffmpeg decode failure
+#
+# Self-test mode (-SelfTest): proves the harness itself - fixture generation,
+# CLI encode, output sanity - without requiring ffmpeg. Safe to run anywhere.
+param(
+    [Parameter(Mandatory = $true)][string]$CliPath,
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [switch]$SelfTest
+)
+$ErrorActionPreference = 'Stop'
+
+function Write-Fail([string]$msg) { Write-Output ("FAIL: " + $msg); exit 1 }
+
+# ---- usage ----------------------------------------------------------------
+if (-not (Test-Path $CliPath)) { Write-Fail ("CLI not found: " + $CliPath) }
+
+# ---- scratch --------------------------------------------------------------
+if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+$scratch = Join-Path $OutDir ('ffmpeg050_' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+
+# ---- fixture: 64x64 4:2:0 CS4 (Y[y<32]=c+r+1, U[r<16]=2*(c+r+2) 255-clip, V=255-U)
+$w = 64; $h = 64
+$y = New-Object byte[] ($w * $h); $u = New-Object byte[] (32 * 32); $v = New-Object byte[] (32 * 32)
+for ($r = 0; $r -lt $h; $r++) { for ($c = 0; $c -lt $w; $c++) { if ($r -lt 32) { $y[$r * $w + $c] = ($c + $r + 1) % 256 } else { $y[$r * $w + $c] = 0 } } }
+for ($r = 0; $r -lt 32; $r++) { for ($c = 0; $c -lt 32; $c++) { if ($r -lt 16) { $u[$r * 32 + $c] = (2 * ($c + $r + 2)) % 256 } else { $u[$r * 32 + $c] = 0 } } }
+for ($i = 0; $i -lt $u.Length; $i++) { $v[$i] = 255 - $u[$i] }
+
+$y4mPath = Join-Path $scratch 'fixture.y4m'
+$header = 'YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420'
+$bytes = New-Object System.Collections.Generic.List[byte]
+foreach ($ch in $header.ToCharArray()) { $bytes.Add([byte][char]$ch) }
+$bytes.Add([byte]10)
+foreach ($ch in 'FRAME'.ToCharArray()) { $bytes.Add([byte][char]$ch) }
+$bytes.Add([byte]10)
+foreach ($b in $y) { $bytes.Add($b) }
+foreach ($b in $u) { $bytes.Add($b) }
+foreach ($b in $v) { $bytes.Add($b) }
+[IO.File]::WriteAllBytes($y4mPath, $bytes.ToArray())
+$fixtureSize = (Get-Item $y4mPath).Length
+$fixtureHash = (Get-FileHash $y4mPath -Algorithm SHA256).Hash
+Write-Output ("fixture: 64x64 4:2:0, " + $fixtureSize + " bytes, sha256=" + $fixtureHash)
+
+# ---- encode (.obu + .ivf) -------------------------------------------------
+$obuPath = Join-Path $scratch 'accept.obu'
+$ivfPath = Join-Path $scratch 'accept.ivf'
+$cliOut = & $CliPath -i $y4mPath -o $obuPath 2>&1
+if ($LASTEXITCODE -ne 0) { Write-Fail ("av1_gpu_cli encode exit " + $LASTEXITCODE + " (.obu): " + ($cliOut -join " ")) }
+$cliOut = & $CliPath -i $y4mPath -o $ivfPath 2>&1
+if ($LASTEXITCODE -ne 0) { Write-Fail ("av1_gpu_cli encode exit " + $LASTEXITCODE + " (.ivf): " + ($cliOut -join " ")) }
+if (-not (Test-Path $obuPath) -or (Get-Item $obuPath).Length -eq 0) { Write-Fail '.obu output missing or empty' }
+if (-not (Test-Path $ivfPath) -or (Get-Item $ivfPath).Length -eq 0) { Write-Fail '.ivf output missing or empty' }
+$obuSize = (Get-Item $obuPath).Length
+$ivfSize = (Get-Item $ivfPath).Length
+Write-Output ("enc: .obu " + $obuSize + " bytes, .ivf " + $ivfSize + " bytes")
+
+# ---- fixture identity (shared by both modes) -------------------------------
+$magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
+$magicText = [Text.Encoding]::ASCII.GetString($magic)
+if ($magicText -ne 'DKIF') { Write-Fail (".ivf header magic is [" + $magicText + "], want DKIF") }
+Write-Output ("ivf magic: DKIF (32-byte IVF stream header)")
+
+# ---- self-test stop --------------------------------------------------------
+if ($SelfTest) {
+    Write-Output 'selftest: harness OK (fixture, encode, .obu/.ivf present, DKIF magic)'
+    Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+    exit 0
+}
+
+# ---- ffmpeg decode (acceptance) --------------------------------------------
+$ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+if (-not $ffmpeg) {
+    Write-Output 'SKIP: ffmpeg not on PATH (acceptance line NOT executed)'
+    Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+    exit 0
+}
+Write-Output ("ffmpeg: " + $ffmpeg)
+foreach ($f in @($obuPath, $ivfPath)) {
+    $name = [IO.Path]::GetFileName($f)
+    $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output ("FAIL: ffmpeg decode of " + $name + " exit " + $LASTEXITCODE)
+        Write-Output ($ffOut | Out-String)
+        exit 3
+    }
+    Write-Output ("PASS: ffmpeg decoded " + $name + " (exit 0)")
+}
+Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+exit 0

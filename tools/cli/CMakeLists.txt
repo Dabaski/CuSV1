@@ -13,3 +13,19 @@ target_include_directories(av1_cli_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_par
 target_compile_definitions(av1_cli_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_cli_tests PRIVATE av1_cli)
 av1_cuda_test(cli av1_cli_tests)
+
+# FFmpeg integration Phase 0.5 acceptance line (v0): y4m -> .obu/.ivf -> ffmpeg decode,
+# exit 0. See tools/ffmpeg_acceptance.ps1. Self-test always runs; the acceptance
+# test is SKIP-style when ffmpeg is not on PATH.
+find_program(AV1_PWSH_EXECUTABLE NAMES pwsh powershell)
+if(AV1_PWSH_EXECUTABLE)
+  add_test(NAME ffmpeg_acceptance_selftest
+    COMMAND ${AV1_PWSH_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass -File
+      ${CMAKE_CURRENT_SOURCE_DIR}/../ffmpeg_acceptance.ps1
+      -CliPath $<TARGET_FILE:av1_gpu_cli> -OutDir ${CMAKE_BINARY_DIR}/ffmpeg050
+      -SelfTest)
+  add_test(NAME ffmpeg_acceptance
+    COMMAND ${AV1_PWSH_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass -File
+      ${CMAKE_CURRENT_SOURCE_DIR}/../ffmpeg_acceptance.ps1
+      -CliPath $<TARGET_FILE:av1_gpu_cli> -OutDir ${CMAKE_BINARY_DIR}/ffmpeg050)
+endif()
