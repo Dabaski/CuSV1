@@ -25,7 +25,13 @@ example `svt_aom_highbd_blend_a64_hmask_16bit_c` matches the ported
 `highbdBlendA64Hmask16bit`).
 
 A function with at least one matching variant is counted as **matched by
-name**. The rest are **unmatched** - but that is not the end of the story. The
+name**. But "matching" is strict: a variant only counts when it appears in
+`src/` as a *definition* - a function body actually follows it. Comments,
+declarations and call sites are stripped or excluded, because none of them
+prove the port implements the function. (A looser rule that counted any
+`name(` token inflated the matched count by about 485 functions: this
+codebase cites reference names heavily in comments, and a citation is not a
+port.) The rest are **unmatched** - but that is not the end of the story. The
 tool then runs two more evidence passes over the unmatched set, so an unmatched
 function is classified into one of four tiers rather than dumped into a single
 "verify by hand" pile.
@@ -72,6 +78,14 @@ reading the areas file knows; the tool, refusing to guess, does not.
   is undecidable by source search. "Unclassified" means "no evidence found",
   never "absent". A renamed, shortened, or composed-equivalent port can land in
   any unmatched tier.
+- **The reference extractor can lose sync.** It tracks braces to find function
+  definitions but does not model every brace (string literals, preprocessor
+  blocks). In a file where it loses sync, later reference functions go
+  unextracted entirely - `write_modes_b` (entropy_coding.c:4932) is not in the
+  surface at all, in any version of the tool. So the 2,496-function baseline is
+  a slight undercount, and a genuinely unported function can be invisible
+  rather than listed as a gap. Root-causing the tracker is a follow-up; until
+  then treat the baseline as approximate.
 - **Capability-level gaps may not show up.** If a whole feature is absent as
   a set of dispatch entries rather than as named functions, the function list
   will not surface it. The coverage judgement layer is where those are
@@ -119,43 +133,57 @@ does not run the encoder. A full run takes about half a minute.
 
 ## Built-in checks
 
-`-SelfTest` runs ten constructed checks on a miniature reference tree: a kept
-name matches, a camelCase rename matches, an absent function does not,
+`-SelfTest` runs fifteen constructed checks on a miniature reference tree: a
+kept name matches, a camelCase rename matches, an absent function does not,
 declaration-only lines are not counted as functions, an initializer is not
 mistaken for a function, a multi-line signature is read correctly, a
 non-name-matched function whose constants appear in `src/` is upgraded to
-content-evidenced, one whose constants are absent stays unevidenced, and - the
+content-evidenced, one whose constants are absent stays unevidenced, a
+**commented-out definition in `src/` is not counted**, a **call site is not
+counted**, a **bare declaration is not counted**, a **one-line reference
+definition is extracted**, a **`const`-qualified method is matched**, and - the
 important one - when the ported counterpart is deleted, the matcher flips to
 "unmatched". The last check is a mutation: a tool that could not fail is
-indistinguishable from a dead tool. All ten must pass, and the script exits
-non-zero if any fails. Two mutation demos confirm the checks discriminate:
-forcing the name matcher to always claim a match fails the absent-function and
-mutation checks; forcing the content tier never to fire fails the
-content-evidence check.
+indistinguishable from a dead tool. All fifteen must pass, and the script exits
+non-zero if any fails. Mutation demos confirm the checks discriminate: forcing
+the name matcher to always claim a match fails the absent-function and mutation
+checks; forcing the content tier never to fire fails the content-evidence
+check; disabling comment-stripping fails the comment check; disabling the
+definition filter fails the call-site and declaration checks.
 
-## Measured example (2026-12-22)
+## Measured example (2026-12-22, after the accuracy fixes)
 
 A full run with `-Docs` on this tree, measured 2026-12-22:
 
 - 2,496 reference functions across 123 files (250 surface files).
-- 1,938 name-matched (77.6%); 558 unmatched.
-- Of the 558 unmatched: 9 content-evidenced, 89 documented-parked, and 460
+- 1,453 name-matched (58.2%); 1,043 unmatched.
+- Of the 1,043 unmatched: 17 content-evidenced, 178 documented-parked, and 848
   unclassified (no evidence found - not "proven missing").
-- Elapsed: about 31 seconds.
-- Self-test: 10 of 10 pass (see the mutation demos above).
+- Elapsed: about 46 seconds.
+- Self-test: 15 of 15 pass (see the mutation demos above).
+
+**About the number.** An earlier run the same day reported 77.6% (1,938
+matched), before the accuracy fixes: the looser matcher counted comments,
+call sites and declarations as implementations. Tightening to definitions-only
+removed about 485 false matches. 58.2% is the honest figure. It is still a
+lower bound (renamed and composed ports do not name-match), and the baseline
+itself is a slight undercount (extractor limitation above).
 
 Spot-checks done the same day: `full_loop_core` is matched, because the port
 does carry `fullLoopCore` - the older record that called it unported is the
-judgement layer being stale, not the tool being wrong. The N2/N4 and
-`highbd_inv_txfm_add_*` transform families show as *unclassified* even though
-the areas rationale parks them by family - the exact example of the
-family-mention limitation above.
+judgement layer being stale, not the tool being wrong. `write_modes_b` is the
+extractor limitation made concrete: it has no definition in `src/` (the areas
+rationale calls it a "composed equivalent"), yet it does not appear in the
+unmatched list either, because the brace tracker never extracted it from
+entropy_coding.c - a genuinely unported function that is invisible rather than
+flagged. The N2/N4 and `highbd_inv_txfm_add_*` transform families show as
+*unclassified* even though the areas rationale parks them by family - the exact
+example of the family-mention limitation above.
 
 (An earlier version of this example cited `write_inter_segment_id` as an
-unmatched spot-check. It does not appear in the current tool output at all -
-neither the unmatched list nor the documented-parked tier - so the spot-check
-could not be confirmed; the claims that did survive verification are kept
-above.)
+unmatched spot-check. It does not appear in the tool output at all - most
+likely the same extractor limitation - so the spot-check could not be
+confirmed; the claims that did survive verification are kept above.)
 
 ## Related tools
 

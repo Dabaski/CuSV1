@@ -148,11 +148,13 @@ function Get-RefFunctions([object[]]$files) {
 
             $open = ([regex]::Matches($line, '\{')).Count
             $close = ([regex]::Matches($line, '\}')).Count
-            $prevDepth = $depth
             $depth = $depth + $open - $close
             if ($inBody) {
                 $bodyLines++
-                if ($depth -le 0 -and $prevDepth -gt 0) {
+                # record when the body closes. $depth -le 0 alone covers the
+                # one-line case (void f() {} opens and closes on one line, so
+                # depth goes 0 -> 0 and prevDepth would wrongly be 0).
+                if ($depth -le 0) {
                     [void]$result.Add([PSCustomObject]@{
                         File = $f.Rel; Name = $pendingName; Line = $bodyStart
                         EndLine = $lineNo; BodyLines = $bodyLines
@@ -166,18 +168,83 @@ function Get-RefFunctions([object[]]$files) {
 }
 
 # --------------------------------------------------------------------------
-# port side: every function-like identifier in src/ (name -> first file).
+# strip comments, string literals from C/C++ text so identifiers/constants
+# inside them are not mistaken for code. Whole text, newlines preserved.
+# Raw strings R"(...)" are handled by the same quote scan (their content holds
+# no unescaped quote in this tree). Char literals are left alone (a bare ' is
+# vanishingly rare here, and treating it as a literal would corrupt C++ digit
+# separators). Uses code points to avoid PowerShell char-vs-string -eq quirks.
+function Strip-CCodeLiterals([string]$text) {
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0; $n = $text.Length
+    while ($i -lt $n) {
+        $code = [int]$text[$i]
+        if ($code -eq 47 -and ($i + 1) -lt $n -and [int]$text[$i+1] -eq 47) {
+            while ($i -lt $n -and [int]$text[$i] -ne 10) { $i++ }       # // to EOL
+        } elseif ($code -eq 47 -and ($i + 1) -lt $n -and [int]$text[$i+1] -eq 42) {
+            $i += 2
+            while (($i + 1) -lt $n -and -not ([int]$text[$i] -eq 42 -and [int]$text[$i+1] -eq 47)) { $i++ }
+            $i = [Math]::Min($i + 2, $n)
+            [void]$sb.Append(' ')                                         # /* */ -> space
+        } elseif ($code -eq 34) {
+            $i++
+            while ($i -lt $n -and [int]$text[$i] -ne 34) { if ([int]$text[$i] -eq 92) { $i++ }; $i++ }  # "..."
+            $i++
+        } else {
+            [void]$sb.Append($text[$i]); $i++
+        }
+    }
+    return $sb.ToString()
+}
+
+# does the '(' at $openIdx open a function body? True iff the matching ')' is
+# followed (after whitespace) by '{'. Handles multi-line signatures. Returns
+# $false on unbalanced parens. This is the definition-vs-call/declaration test:
+# a call 'foo(x);' and a declaration 'void foo(x);' are followed by ';', not
+# '{', so they are excluded; only definitions count.
+function ParenOpensBody([string]$text, [int]$openIdx) {
+    $depth = 0; $i = $openIdx; $n = $text.Length
+    while ($i -lt $n) {
+        $code = [int]$text[$i]
+        if ($code -eq 40) { $depth++ }                                    # (
+        elseif ($code -eq 41) { $depth--; if ($depth -eq 0) { break } }   # )
+        $i++
+    }
+    if ($depth -ne 0) { return $false }
+    # After the matching ')', the first '{' or ';' decides. '{' = a body
+    # follows (definition), possibly after qualifiers (const, override,
+    # noexcept, trailing return type '-> T'); ';' = declaration or call
+    # statement (no body). Qualifiers contain no '{' or ';', so scanning for
+    # the first of the two is robust where "skip whitespace, peek one char"
+    # would wrongly miss 'foo() const {' / 'auto f() -> int {'.
+    $j = $i + 1
+    while ($j -lt $n) {
+        $code = [int]$text[$j]
+        if ($code -eq 123) { return $true }    # {
+        if ($code -eq 59)  { return $false }   # ;
+        $j++
+    }
+    return $false
+}
+
+# --------------------------------------------------------------------------
+# port side: name -> first src file that DEFINES it. Only definitions count (a
+# '{' follows the matching ')'): a bare declaration or a call site does not
+# prove the port implements the function. Comments and string literals are
+# stripped first, so the rampant "// port of svt_aom_foo" comment style is not
+# mistaken for an implementation (the write_modes_b false positive this fixes).
 function Get-SrcFunctionNames([string]$srcRoot) {
     $map = New-Object 'System.Collections.Generic.Dictionary[string,string]'
     $files = Get-ChildItem -LiteralPath $srcRoot -Recurse -File |
         Where-Object { $_.Extension -in '.h', '.cpp', '.c' }
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($srcRoot.Length + 1)
-        foreach ($line in [IO.File]::ReadAllLines($f.FullName)) {
-            if ($line.IndexOf('(') -lt 0) { continue }
-            foreach ($m in $script:rxNameOpen.Matches($line)) {
-                $name = $m.Groups[1].Value
-                if (-not (Is-GoodName $name)) { continue }
+        $text = Strip-CCodeLiterals ([IO.File]::ReadAllText($f.FullName))
+        foreach ($m in $script:rxNameOpen.Matches($text)) {
+            $name = $m.Groups[1].Value
+            if (-not (Is-GoodName $name)) { continue }
+            $parenIdx = $m.Index + $m.Length - 1
+            if (ParenOpensBody $text $parenIdx) {
                 if (-not $map.ContainsKey($name)) { $map[$name] = $rel }
             }
         }
@@ -242,7 +309,7 @@ function Get-SrcConstIndex([string]$srcRoot) {
         Where-Object { $_.Extension -in '.h', '.cpp', '.c' }
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($srcRoot.Length + 1)
-        $text = [IO.File]::ReadAllText($f.FullName)
+        $text = Strip-CCodeLiterals ([IO.File]::ReadAllText($f.FullName))
         foreach ($m in $rxHex.Matches($text)) {
             $lit = $m.Value.ToLowerInvariant()
             if (-not $idx.ContainsKey($lit)) { $idx[$lit] = $rel }
@@ -331,6 +398,24 @@ void svt_aom_no_evidence_fn(int x) {
     (void)u; (void)x;
 }
 
+void svt_aom_oneliner(int x) { }
+
+void svt_aom_ghost_fn(int x) {
+    int y = x;
+}
+
+void svt_aom_calltarget_fn(int x) {
+    int y = x;
+}
+
+void svt_aom_hdrdecl_fn(int x) {
+    int y = x;
+}
+
+void svt_aom_qualified_fn(int x) {
+    int y = x;
+}
+
 int svt_aom_decl_only_c(int x);
 
 static const int kTable[] = { 1, 2, 3 };
@@ -343,6 +428,10 @@ void svt_aom_present_verbatim_c(int x) { (void)x; }
 void highbdBlendA64Hmask16bit(int x) { (void)x; }
 void someRenamedKernel(int x) { const int t[4] = { 0x1f5, 4096, 8192, 0x2a }; (void)t; (void)x; }
 int missing_fn = 5;
+// void svt_aom_ghost_fn(int x) { int y = x; }   <- commented-out definition
+void someCaller() { svt_aom_calltarget_fn(); }
+void svt_aom_hdrdecl_fn(int x);
+struct QWidget { void svt_aom_qualified_fn() const { } };
 '@
         [IO.File]::WriteAllText((Join-Path $refDir 'entropy_mini.c'), $refC)
         [IO.File]::WriteAllText((Join-Path $refDir 'mini.h'), $refH)
@@ -403,6 +492,23 @@ int missing_fn = 5;
         }
         & $check 'T7' 'content evidence upgrades a non-name-matched fn (shared constants)' ($null -ne $ev1 -and $ev1.Constants.Count -ge 2)
         & $check 'T8' 'distinctive constants absent from src -> no content evidence' ($null -eq $ev2)
+
+        # T9/T10/T11: comments, call sites and declarations do NOT count as
+        # implementations. Each reference name appears in src only as a comment
+        # mention, a call, or a declaration - all must be unmatched.
+        $srcMapFull = Get-SrcFunctionNames $srcDir
+        & $check 'T9'  'src comment mention not counted as implementation' ($null -eq (Find-PortMatch 'svt_aom_ghost_fn' $srcMapFull))
+        & $check 'T10' 'src call site not counted as implementation'       ($null -eq (Find-PortMatch 'svt_aom_calltarget_fn' $srcMapFull))
+        & $check 'T11' 'src declaration not counted as implementation'     ($null -eq (Find-PortMatch 'svt_aom_hdrdecl_fn' $srcMapFull))
+
+        # T12: a one-line definition in the reference IS extracted (the brace
+        # tracker must close a body that opens and closes on one line).
+        & $check 'T12' 'one-line reference definition extracted' ($names -contains 'svt_aom_oneliner')
+
+        # T13: a C++ method with a qualifier (const) between ')' and '{' is a
+        # definition and must match. A one-char peek after ')' would see 'c'
+        # (const) and wrongly reject it; the first-{'/';' scan accepts it.
+        & $check 'T13' 'const-qualified method definition matched' ($null -ne (Find-PortMatch 'svt_aom_qualified_fn' $srcMapFull))
 
         # T6 (mutation / discrimination): delete the verbatim counterpart and
         # the matcher must flip T1 to unmatched.
@@ -640,14 +746,22 @@ if ($Missing) {
 }
 
 'LIMITS (read before quoting any number):'
-'- name-match is a LOWER BOUND on ported: renamed, shortened and composed'
-'  equivalent ports do not name-match and land in the unmatched set.'
+'- name-match counts a DEFINITION in src/ (a body follows the name): comments,'
+'  declarations and call sites are stripped/excluded, because none of them'
+'  prove the port implements the function. It is still a LOWER BOUND on'
+'  ported: renamed, shortened and composed equivalent ports do not name-match'
+'  and land in the unmatched set.'
 '- the content-evidence tier upgrades some of those to "likely ported under a'
 '  different name" (signature constants - hex literals or integers >= 1000 -'
 '  found in src/). It is positive evidence of presence, never proof of absence.'
 '- NOTHING here proves a function missing. Absence is undecidable by source'
 '  search: a port may inline, rename or restructure it with no shared name or'
 '  constant. The "unclassified" tier means "no evidence found", not "absent".'
+'- the reference extractor is brace-tracking and can lose sync in a file (a'
+'  string or preprocessor brace it does not model), so a few late-file'
+'  reference functions may go unextracted entirely - e.g. write_modes_b'
+'  (entropy_coding.c:4932) is not in the surface. The 2,496 baseline is'
+'  therefore a slight undercount; root-causing the tracker is a follow-up.'
 '- the covered_fraction judgement in coverage_areas.txt is the credit layer;'
 '  this tool is the locator layer. They answer different questions.'
 '- reference surface = Source/Lib/{Codec,C_DEFAULT} top-level *.c/*.h minus'
