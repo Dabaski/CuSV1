@@ -59,12 +59,27 @@ function Resolve-FunctionSource {
             if ($found) { $hit = $found; break }
         }
         if ($null -ne $hit) {
-            $val = ($hit.Line.Trim() -replace ('#\s*define\s+' + [regex]::Escape($m) + '\s*'), '').Trim()
             $leaf = Split-Path $hit.Path -Leaf
-            $macroDefs += [PSCustomObject]@{ Name = $m; Value = $val; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
+            # Gather continuation lines (a trailing backslash continues the line).
+            $raw = $hit.Line.Trim()
+            $allLines = Get-Content $hit.Path
+            while ($raw -match '\\$' -and $hit.LineNumber -lt $allLines.Count) {
+                $raw = $raw.TrimEnd('\') + ' ' + $allLines[$hit.LineNumber].Trim()
+                $hit.LineNumber++
+            }
+            if ($raw -match '^#\s*define\s+' + [regex]::Escape($m) + '\s*\(') {
+                # Function-like: keep the defining line verbatim (types are
+                # macro-dependent, never guessed). Emitted in both sides.
+                $line = ($raw -replace '^#\s*define\s+', '#define ')
+                $macroDefs += [PSCustomObject]@{ Name = $m; Kind = 'function-like'; Value = $line; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
+            }
+            else {
+                $val = ($raw -replace ('#\s*define\s+' + [regex]::Escape($m) + '\s*'), '').Trim()
+                $macroDefs += [PSCustomObject]@{ Name = $m; Kind = 'object-like'; Value = $val; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
+            }
         }
         else {
-            $macroDefs += [PSCustomObject]@{ Name = $m; Value = $null; File = $null; Line = $null; Resolved = $false }
+            $macroDefs += [PSCustomObject]@{ Name = $m; Kind = $null; Value = $null; File = $null; Line = $null; Resolved = $false }
         }
     }
 
@@ -98,7 +113,13 @@ function Generate-CppCandidate {
     [void]$sb.AppendLine('#include <cstdint>')
     foreach ($md in $src.Macros) {
         if ($md.Resolved) {
-            [void]$sb.AppendLine(('constexpr int {0} = {1};  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+            if ($md.Kind -eq 'function-like') {
+                [void]$sb.AppendLine('// defined in ' + $md.File + ':' + $md.Line)
+                [void]$sb.AppendLine($md.Value)
+            }
+            else {
+                [void]$sb.AppendLine(('constexpr int {0} = {1};  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+            }
         }
         else {
             [void]$sb.AppendLine(('// UNRESOLVED object-like macro: {0}' -f $md.Name))
@@ -121,7 +142,13 @@ function Generate-ReferenceC {
     [void]$sb.AppendLine('#include <stdint.h>')
     foreach ($md in $src.Macros) {
         if ($md.Resolved) {
-            [void]$sb.AppendLine(('#define {0} {1} /* {2}:{3} */' -f $md.Name, $md.Value, $md.File, $md.Line))
+            if ($md.Kind -eq 'function-like') {
+                [void]$sb.AppendLine('/* defined in ' + $md.File + ':' + $md.Line + ' */')
+                [void]$sb.AppendLine($md.Value)
+            }
+            else {
+                [void]$sb.AppendLine(('#define {0} {1} /* {2}:{3} */' -f $md.Name, $md.Value, $md.File, $md.Line))
+            }
         }
         else {
             [void]$sb.AppendLine(('/* UNRESOLVED object-like macro: {0} */' -f $md.Name))
@@ -159,6 +186,20 @@ if ($SelfTest) {
         }
         elseif ($ref -match '(?m)^\s*static\s+\w') {
             $fail = 'reference C still carries static linkage'
+        }
+    }
+    if ($null -eq $fail) {
+        # Function-like macro handling (count_units_in_tile uses AOMMAX(x, y)):
+        # it must be emitted verbatim as a #define, never as a broken constexpr.
+        $fn = Generate-CppCandidate -Name 'count_units_in_tile'
+        if ($null -eq $fn -or $fn.Length -lt 10) {
+            $fail = 'generator produced no candidate for count_units_in_tile'
+        }
+        elseif ($fn -match 'constexpr int AOMMAX\s*=\s*\(') {
+            $fail = 'function-like macro AOMMAX emitted as a broken constexpr'
+        }
+        elseif ($fn -notmatch '#\s*define\s+AOMMAX\s*\(') {
+            $fail = 'function-like macro AOMMAX not emitted verbatim as #define'
         }
     }
     if ($fail) {
