@@ -10,6 +10,7 @@
 #include <vector>
 #include <map>
 #include "rate_est.h"
+#include "inter_ctx.h"
 
 // The l3 cross-check target (transform.cpp:8514; the prototype is declared
 // by hand because including transform.h here would collide rate_est.h's
@@ -4868,4 +4869,255 @@ TEST_CASE("W25/S4 set_txfm_ctxs uses tx_size_wide/high when skip=0") {
     l16_rdo::setTxfmCtxs(0, 1, 1, 0, aboveCtx, leftCtx);  // TX_4X4, n8_w=1, n8_h=1, skip=0
     CHECK(aboveCtx[0] == 4);
     CHECK(leftCtx[0] == 4);
+}
+
+// ---------------------------------------------------------------------------
+// RE1: update_mv_component_stats + av1_update_mv_stats (md_rate_estimation.c
+// :641-679 + :681-698). Independent oracles: the reference loops transcribed
+// on the test's own oracle primitives, never shared with the port.
+// ---------------------------------------------------------------------------
+static int oracleGetMvJoint(std::int32_t mvPacked) {
+    const std::int16_t x = (std::int16_t)(mvPacked & 0xFFFF);
+    const std::int16_t y = (std::int16_t)((std::uint32_t)mvPacked >> 16);
+    if (y == 0) {
+        return x == 0 ? l16_rdo::MV_JOINT_ZERO : l16_rdo::MV_JOINT_HNZVZ;
+    }
+    return x == 0 ? l16_rdo::MV_JOINT_HZVNZ : l16_rdo::MV_JOINT_HNZVNZ;
+}
+
+static void oracleUpdateMvComponentStats(std::int32_t comp, l16_rdo::NmvComponent* mvcomp,
+                                          l16_rdo::MvSubpelPrecision precision) {
+    const int sign = comp < 0;
+    const int mag = sign ? -comp : comp;
+    std::int32_t offset = 0;
+    const l16_rdo::MvClassType mv_class = oracleGetMvClass(mag - 1, &offset);
+    const int d = offset >> 3;
+    const int fr = (offset >> 1) & 3;
+    const int hp = offset & 1;
+    oracleUpdateCdfR3(mvcomp->sign_cdf, sign, 2);
+    oracleUpdateCdfR3(mvcomp->classes_cdf, (int)mv_class, MV_CLASSES);
+    if (mv_class == l16_rdo::MvClass_0) {
+        oracleUpdateCdfR3(mvcomp->class0_cdf, d, CLASS0_SIZE);
+    } else {
+        const int n = (int)mv_class + 1 - 1;  // mv_class + CLASS0_BITS - 1
+        for (int i = 0; i < n; ++i) {
+            oracleUpdateCdfR3(mvcomp->bits_cdf[i], (d >> i) & 1, 2);
+        }
+    }
+    if (precision > l16_rdo::MvSubpelNone) {
+        if (mv_class == l16_rdo::MvClass_0) {
+            oracleUpdateCdfR3(mvcomp->class0_fp_cdf[d], fr, MV_FP_SIZE);
+        } else {
+            oracleUpdateCdfR3(mvcomp->fp_cdf, fr, MV_FP_SIZE);
+        }
+    }
+    if (precision > l16_rdo::MvSubpelLowPrecision) {
+        if (mv_class == l16_rdo::MvClass_0) {
+            oracleUpdateCdfR3(mvcomp->class0_hp_cdf, hp, 2);
+        } else {
+            oracleUpdateCdfR3(mvcomp->hp_cdf, hp, 2);
+        }
+    }
+}
+
+static void oracleUpdateMvStats(std::int32_t mvPacked, std::int32_t refPacked, l16_rdo::NmvContext* mvctx,
+                                 l16_rdo::MvSubpelPrecision precision) {
+    const std::int16_t diffX = (std::int16_t)((mvPacked & 0xFFFF) - (refPacked & 0xFFFF));
+    const std::int16_t diffY = (std::int16_t)(((std::uint32_t)mvPacked >> 16) - ((std::uint32_t)refPacked >> 16));
+    const std::int32_t diffPacked = (std::int32_t)((std::uint32_t)(std::uint16_t)diffX
+                                                 | ((std::uint32_t)(std::uint16_t)diffY << 16));
+    const l16_rdo::MvJointType j = (l16_rdo::MvJointType)oracleGetMvJoint(diffPacked);
+    oracleUpdateCdfR3(mvctx->joints_cdf, (int)j, MV_JOINTS);
+    if (j == l16_rdo::MV_JOINT_HNZVNZ || j == l16_rdo::MV_JOINT_HZVNZ) {
+        oracleUpdateMvComponentStats(diffY, &mvctx->comps[0], precision);
+    }
+    if (j == l16_rdo::MV_JOINT_HNZVZ || j == l16_rdo::MV_JOINT_HNZVNZ) {
+        oracleUpdateMvComponentStats(diffX, &mvctx->comps[1], precision);
+    }
+}
+
+// The joint helper re-added here (the port's own oracle form): mirrors
+// svt_av1_get_mv_joint over the packed diff (rd_cost.c:47-:53).
+TEST_CASE("l16_rdo updateMvComponentStats matches the reference oracle over the magnitude grid") {
+    const std::int32_t comps[] = {1, -1, 2, -2, 3, -3, 5, -5, 8, -8, 17, 33, 100, -100,
+                                  1024, -1024, 2048, 4096, 8192, -8192, 4097};
+    for (std::int32_t comp : comps) {
+        for (int precision = -1; precision <= 1; ++precision) {
+            l16_rdo::NmvComponent port{}, oracle{};
+            fillTestMvcomp(&port);
+            fillTestMvcomp(&oracle);
+            l16_rdo::updateMvComponentStats(comp, &port, (l16_rdo::MvSubpelPrecision)precision);
+            oracleUpdateMvComponentStats(comp, &oracle, (l16_rdo::MvSubpelPrecision)precision);
+            CHECK(std::memcmp(&port, &oracle, sizeof(l16_rdo::NmvComponent)) == 0);
+        }
+    }
+}
+
+TEST_CASE("l16_rdo av1UpdateMvStats matches the reference oracle over the joint grid") {
+    const std::int32_t mvs[] = {
+        (std::int32_t)(std::uint32_t)(0u),
+        (std::int32_t)(std::uint32_t)(3u << 16),
+        (std::int32_t)(std::uint32_t)(5u),
+        (std::int32_t)(std::uint32_t)(((std::uint32_t)5u << 16) | (std::uint32_t)(std::uint16_t)(-3)),
+        (std::int32_t)(std::uint32_t)(((std::uint32_t)2u << 16) | (std::uint32_t)(std::uint16_t)(-1)),
+        (std::int32_t)(std::uint32_t)(((std::uint32_t)1u << 16) | (std::uint32_t)(std::uint16_t)1),
+    };
+    for (std::int32_t mv : mvs) {
+        for (std::int32_t ref : {(std::int32_t)(std::uint32_t)0u,
+                                 (std::int32_t)(std::uint32_t)(1u << 16),
+                                 (std::int32_t)(std::uint32_t)1u}) {
+            for (int precision = 0; precision <= 1; ++precision) {
+                l16_rdo::NmvContext pc{}, oc{};
+                fillTestMvcomp(&pc.comps[0]);
+                fillTestMvcomp(&pc.comps[1]);
+                
+                static const std::int32_t kJointsProbs[4] = {8192, 8192, 8192, 8192}; buildCdfRow(pc.joints_cdf, kJointsProbs, MV_JOINTS);
+                oc = pc;
+                l16_rdo::av1UpdateMvStats(mv, ref, &pc, (l16_rdo::MvSubpelPrecision)precision);
+                oracleUpdateMvStats(mv, ref, &oc, (l16_rdo::MvSubpelPrecision)precision);
+                CHECK(std::memcmp(&pc, &oc, sizeof(l16_rdo::NmvContext)) == 0);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RE1: update_inter_mode_stats (md_rate_estimation.c:700-:722). Independent
+// oracle: the reference loop transcribed here, never shared with the port.
+// -----------------------------------------------------------------------------
+static void oracleUpdateInterModeStats(l16_rdo::FcSyntaxCdfs* fc, int mode, std::int16_t modeContext) {
+    std::int16_t mode_ctx = (std::int16_t)(modeContext & 7);
+    if (mode == 16) {  // NEWMV
+        oracleUpdateCdfR3(fc->newmv_cdf[mode_ctx], 0, 2);
+        return;
+    }
+    oracleUpdateCdfR3(fc->newmv_cdf[mode_ctx], 1, 2);
+    mode_ctx = (std::int16_t)((modeContext >> 3) & 1);
+    if (mode == 15) {  // GLOBALMV
+        oracleUpdateCdfR3(fc->zeromv_cdf[mode_ctx], 0, 2);
+        return;
+    }
+    oracleUpdateCdfR3(fc->zeromv_cdf[mode_ctx], 1, 2);
+    mode_ctx = (std::int16_t)((modeContext >> 4) & 15);
+    oracleUpdateCdfR3(fc->refmv_cdf[mode_ctx], mode != 13, 2);  // 13 = NEARESTMV
+}
+
+static void fillInterModeFixtures(l16_rdo::FcSyntaxCdfs* fc) {
+    static const std::int32_t kRow[2] = {16000, 16768};
+    for (int i = 0; i < NEWMV_MODE_CONTEXTS; ++i) buildCdfRow(fc->newmv_cdf[i], kRow, 2);
+    for (int i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) buildCdfRow(fc->zeromv_cdf[i], kRow, 2);
+    for (int i = 0; i < REFMV_MODE_CONTEXTS; ++i) buildCdfRow(fc->refmv_cdf[i], kRow, 2);
+}
+
+TEST_CASE("l16_rdo updateInterModeStats matches the reference oracle over the mode/context grid") {
+    const int modes[] = {16, 15, 13, 14, 17, 18, 19, 20, 22};  // NEWMV,GLOBALMV,NEARESTMV,NEARMV,NEAREST_NEARESTMV,NEAR_NEARMV,NEAREST_NEWMV,NEW_NEARESTMV,GLOBAL_GLOBALMV
+    for (int mode : modes) {
+        for (int ctx : {0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 24, 25}) {
+            if (mode == 16 && (ctx & 7) > 5) continue;  // reference asserts newmv_ctx < 6
+            l16_rdo::FcSyntaxCdfs fc{}, oc{};
+            fillInterModeFixtures(&fc);
+            oc = fc;
+            l16_rdo::updateInterModeStats(&fc, (l16_rdo::PredictionMode)mode, (std::int16_t)ctx);
+            oracleUpdateInterModeStats(&oc, mode, (std::int16_t)ctx);
+            CHECK(std::memcmp(&fc.newmv_cdf, &oc.newmv_cdf, sizeof(fc.newmv_cdf)) == 0);
+            CHECK(std::memcmp(&fc.zeromv_cdf, &oc.zeromv_cdf, sizeof(fc.zeromv_cdf)) == 0);
+            CHECK(std::memcmp(&fc.refmv_cdf, &oc.refmv_cdf, sizeof(fc.refmv_cdf)) == 0);
+        }
+    }
+}
+// ---------------------------------------------------------------------------
+// RE1: update_filter_type_cdf (md_rate_estimation.c:627-635). Independent
+// oracle over the full fc family; the no-neighbor fixture's contexts are
+// hand-verified in the test body.
+// ---------------------------------------------------------------------------------
+static void oracleUpdateFilterTypeCdf(const l16_rdo::InterCtxXd* xd, std::int32_t rf0, std::int32_t rf1,
+                                       std::uint32_t interpFilters, bool enableDualFilter, l16_rdo::FcSyntaxCdfs* fc) {
+    const int maxDir = enableDualFilter ? 2 : 1;
+    for (int dir = 0; dir < maxDir; ++dir) {
+        const int ctx = l16_rdo::getPredContextSwitchableInterp(rf0, rf1, xd, dir);
+        const int filter = l16_rdo::av1ExtractInterpFilter(interpFilters, dir);
+        oracleUpdateCdfR3(fc->switchable_interp_cdf[ctx], filter, SWITCHABLE_FILTERS);
+    }
+}
+
+// The no-edge fixture is inlined in each test body (the xd carries a pointer
+// into a caller-side ptrs array, which must outlive the call).
+
+static void fillSwitchableCdfs(l16_rdo::FcSyntaxCdfs* fc) {
+    static const std::int32_t kProbs[SWITCHABLE_FILTERS] = {16000, 9000, 4000};
+    for (int i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) {
+        buildCdfRow(fc->switchable_interp_cdf[i], kProbs, SWITCHABLE_FILTERS);
+    }
+}
+
+TEST_CASE("l16_rdo updateFilterTypeCdf matches the reference oracle over the dual-filter gate") {
+    const l16_rdo::InterBlockMi* ptrs[3];
+    l16_rdo::InterBlockMi dummy;
+    std::memset(&dummy, 0, sizeof(dummy));
+    ptrs[0] = ptrs[1] = ptrs[2] = &dummy;
+    l16_rdo::InterCtxXd xd;
+    std::memset(&xd, 0, sizeof(xd));
+    xd.mi = &ptrs[2];
+    xd.miStride = 2;
+    static const std::int32_t rf1Pairs[][2] = {{1, 0}, {1, 5}};  // rf0 = LAST_FRAME; rf1 intra vs comp
+    for (const auto& rf : rf1Pairs) {
+        for (int dual = 0; dual <= 1; ++dual) {
+            for (int filter0 = 0; filter0 < 4; ++filter0) {
+                for (int filter1 = 0; filter1 < 4; ++filter1) {
+                    const std::uint32_t interpFilters = (std::uint32_t)filter0 | ((std::uint32_t)filter1 << 16);
+                    l16_rdo::FcSyntaxCdfs port{}, oracle{};
+                    fillSwitchableCdfs(&port);
+                    oracle = port;
+                    l16_rdo::updateFilterTypeCdf(&xd, rf[0], rf[1], interpFilters, dual != 0, &port);
+                    oracleUpdateFilterTypeCdf(&xd, rf[0], rf[1], interpFilters, dual != 0, &oracle);
+                    CHECK(std::memcmp(&port.switchable_interp_cdf, &oracle.switchable_interp_cdf,
+                                      sizeof(port.switchable_interp_cdf)) == 0);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("l16_rdo updateFilterTypeCdf no-neighbor case updates exactly the dir-0/1 ctx rows") {
+    const l16_rdo::InterBlockMi* ptrs[3];
+    l16_rdo::InterBlockMi dummy;
+    std::memset(&dummy, 0, sizeof(dummy));
+    ptrs[0] = ptrs[1] = ptrs[2] = &dummy;
+    l16_rdo::InterCtxXd xd;
+    std::memset(&xd, 0, sizeof(xd));
+    xd.mi = &ptrs[2];
+    xd.miStride = 2;
+    static const std::int32_t rf1Pairs[][2] = {{1, 0}, {1, 5}};
+    for (int dual = 0; dual <= 1; ++dual) {
+        for (const auto& rf : rf1Pairs) {
+            const std::uint32_t interpFilters = 0x00020001u;  // y=1, x=2
+            l16_rdo::FcSyntaxCdfs port{};
+            fillSwitchableCdfs(&port);
+            l16_rdo::FcSyntaxCdfs snapshot;
+            std::memcpy(&snapshot, &port, sizeof(snapshot));
+            l16_rdo::updateFilterTypeCdf(&xd, rf[0], rf[1], interpFilters, dual != 0, &port);
+            if (dual == 0) {
+                // One update: dir 0 only. Single-ref: ctx 3; compound: ctx 7.
+                const int ctx = (rf[1] > 0) ? 7 : 3;
+                for (int i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) {
+                    if (i == ctx) {
+                        CHECK(std::memcmp(&port.switchable_interp_cdf[i], &snapshot.switchable_interp_cdf[i],
+                                          sizeof(port.switchable_interp_cdf[i])) != 0);
+                    } else {
+                        CHECK(std::memcmp(&port.switchable_interp_cdf[i], &snapshot.switchable_interp_cdf[i],
+                                          sizeof(port.switchable_interp_cdf[i])) == 0);
+                    }
+                }
+            } else {
+                const int ctx0 = (rf[1] > 0) ? 7 : 3;
+                const int ctx1 = (rf[1] > 0) ? 15 : 11;
+                for (int i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) {
+                    const bool changed = std::memcmp(&port.switchable_interp_cdf[i],
+                                                     &snapshot.switchable_interp_cdf[i],
+                                                     sizeof(port.switchable_interp_cdf[i])) != 0;
+                    CHECK(changed == (i == ctx0 || i == ctx1));
+                }
+            }
+        }
+    }
 }

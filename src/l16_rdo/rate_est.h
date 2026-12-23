@@ -122,6 +122,15 @@ struct NmvContext {
     NmvComponent comps[2];
 };
 
+// update_mv_component_stats (md_rate_estimation.c:641-679, verbatim):
+// updates the sign/class/int-bits/fp/hp CDFs of one mv component.
+// comp is the signed magnitude; the caller asserts comp != 0.
+void updateMvComponentStats(std::int32_t comp, NmvComponent* mvcomp, MvSubpelPrecision precision);
+// av1_update_mv_stats (md_rate_estimation.c:681-698, verbatim):
+// updates joints + the nonzero y/x component CDFs for the diff mv.
+// mv/ref travel as packed as_int forms (x | y << 16).
+void av1UpdateMvStats(std::int32_t mvPacked, std::int32_t refPacked, NmvContext* mvctx, MvSubpelPrecision precision);
+
 // build_nmv_component_cost_table (md_rate_estimation.c:378-435): fills
 // mvcost[-MV_MAX..MV_MAX] (the caller passes &array[MV_MAX]) with the
 // per-component cost of each magnitude at the given precision.
@@ -258,6 +267,14 @@ struct FcTokenCdfs {
 #define NEWMV_MODE_CONTEXTS 6       // definitions.h:1319
 #define GLOBALMV_MODE_CONTEXTS 2    // definitions.h:1320
 #define REFMV_MODE_CONTEXTS 6       // definitions.h:1321
+// Mode-context bit packing (definitions.h:1319-1326, verbatim values; the
+// _OFFSET/_MASK macros are carried here (not via inter_ctx.h) because the
+// stats updaters live in rate_est.cpp.
+#define GLOBALMV_OFFSET 3
+#define NEWMV_CTX_MASK 7
+#define GLOBALMV_CTX_MASK 1
+#define REFMV_OFFSET 4
+#define REFMV_CTX_MASK 15
 #define DRL_MODE_CONTEXTS 3         // definitions.h:1322
 // NOTE: MASKED_COMPOUND_TYPES (= 2, definitions.h:1244) is NOT defined as a
 // macro here: md_slices2.h declares it as an enumerator of CompoundType and
@@ -563,6 +580,18 @@ struct FcSyntaxCdfs {
     AomCdfProb refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb drl_cdf[DRL_MODE_CONTEXTS][CDF_SIZE(2)];
 };
+
+// InterCtxXd (inter_ctx.h:29-:44): the MacroBlockD neighbor surface the switchable-interp
+// context reads; fwd-declared here so the stats updaters can name it.
+struct InterCtxXd;
+// update_filter_type_cdf (md_rate_estimation.c:627-635, verbatim):
+// updates switchable_interp_cdf[ctx] for the dir-0/1 tap.
+void updateFilterTypeCdf(const InterCtxXd* xd, std::int32_t refFrame0, std::int32_t refFrame1,
+                         std::uint32_t interpFilters, bool enableDualFilter, FcSyntaxCdfs* fc);
+
+// update_inter_mode_stats (md_rate_estimation.c:700-:722, verbatim):
+// updates newmv/zeromv/refmv CDFs from the packed mode_context.
+void updateInterModeStats(FcSyntaxCdfs* fc, PredictionMode mode, std::int16_t modeContext);
 
 // svt_aom_estimate_coefficients_rate (md_rate_estimation.c:486-584): fills
 // me's token cost arrays from the fc token cdfs. nplanes = AOMMIN(3,

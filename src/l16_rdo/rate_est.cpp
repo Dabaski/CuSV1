@@ -8,6 +8,7 @@
 // (svt_aom_get_syntax_rate_from_cdf :50-69, both inv_map branches).
 // Constants cited verbatim; deviations named at each site.
 #include "rate_est.h"
+#include "inter_ctx.h"
 
 #include <cstdio>
 #include <cstddef>
@@ -826,6 +827,94 @@ MvClassType getMvClass(std::int32_t z, std::int32_t* offset) {
         *offset = z - mvClassBase(c);
     }
     return c;
+}
+
+// update_mv_component_stats (md_rate_estimation.c:641-679, verbatim).
+void updateMvComponentStats(std::int32_t comp, NmvComponent* mvcomp, MvSubpelPrecision precision) {
+    // The reference asserts comp != 0 (debug guard, dropped - named deviation).
+    const std::int32_t sign     = comp < 0;
+    const std::int32_t mag      = sign ? -comp : comp;
+    std::int32_t offset         = 0;
+    const std::int32_t mv_class = (std::int32_t)getMvClass(mag - 1, &offset);
+    const std::int32_t d        = offset >> 3; // int mv data
+    const std::int32_t fr       = (offset >> 1) & 3; // fractional mv data
+    const std::int32_t hp       = offset & 1; // high precision mv data
+
+    // Sign
+    updateCdf(mvcomp->sign_cdf, sign, 2);
+
+    // Class
+    updateCdf(mvcomp->classes_cdf, mv_class, MV_CLASSES);
+
+    // Integer bits
+    if (mv_class == MvClass_0) {
+        updateCdf(mvcomp->class0_cdf, d, CLASS0_SIZE);
+    } else {
+        const std::int32_t n = mv_class + CLASS0_BITS - 1; // number of bits
+        for (std::int32_t i = 0; i < n; ++i) {
+            updateCdf(mvcomp->bits_cdf[i], (d >> i) & 1, 2);
+        }
+    }
+    // Fractional bits
+    if (precision > MvSubpelNone) {
+        AomCdfProb* fp_cdf = mv_class == MvClass_0 ? mvcomp->class0_fp_cdf[d] : mvcomp->fp_cdf;
+        updateCdf(fp_cdf, fr, MV_FP_SIZE);
+    }
+    // High precision bit
+    if (precision > MvSubpelLowPrecision) {
+        AomCdfProb* hp_cdf = mv_class == MvClass_0 ? mvcomp->class0_hp_cdf : mvcomp->hp_cdf;
+        updateCdf(hp_cdf, hp, 2);
+    }
+}
+
+// update_filter_type_cdf (md_rate_estimation.c:627-635, verbatim).
+void updateFilterTypeCdf(const InterCtxXd* xd, std::int32_t refFrame0, std::int32_t refFrame1,
+                         std::uint32_t interpFilters, bool enableDualFilter, FcSyntaxCdfs* fc) {
+    const std::int32_t maxDir = enableDualFilter ? 2 : 1;
+    for (std::int32_t dir = 0; dir < maxDir; ++dir) {
+        const std::int32_t ctx = getPredContextSwitchableInterp(refFrame0, refFrame1, xd, dir);
+        const std::int32_t filter = av1ExtractInterpFilter(interpFilters, dir);
+        updateCdf(fc->switchable_interp_cdf[ctx], filter, SWITCHABLE_FILTERS);
+    }
+}
+// update_inter_mode_stats (md_rate_estimation.c:700-:722, verbatim; the
+// asserts fold into a named deviation).
+void updateInterModeStats(FcSyntaxCdfs* fc, PredictionMode mode, std::int16_t modeContext) {
+    // The reference asserts mode_ctx < NEWMV_MODE_CONTEXTS and < REFMV_MODE_CONTEXTS
+    // (debug guards, dropped - named deviation).
+    std::int16_t modeCtx = (std::int16_t)(modeContext & NEWMV_CTX_MASK);
+    if (mode == NEWMV) {
+        updateCdf(fc->newmv_cdf[modeCtx], 0, 2);
+        return;
+    }
+
+    updateCdf(fc->newmv_cdf[modeCtx], 1, 2);
+    modeCtx = (std::int16_t)((modeContext >> GLOBALMV_OFFSET) & GLOBALMV_CTX_MASK);
+    if (mode == GLOBALMV) {
+        updateCdf(fc->zeromv_cdf[modeCtx], 0, 2);
+        return;
+    }
+
+    updateCdf(fc->zeromv_cdf[modeCtx], 1, 2);
+    modeCtx = (std::int16_t)((modeContext >> REFMV_OFFSET) & REFMV_CTX_MASK);
+    updateCdf(fc->refmv_cdf[modeCtx], mode != NEARESTMV, 2);
+}
+// av1_update_mv_stats (md_rate_estimation.c:681-698, verbatim).
+void av1UpdateMvStats(std::int32_t mvPacked, std::int32_t refPacked, NmvContext* mvctx, MvSubpelPrecision precision) {
+    const std::int16_t diffX = (std::int16_t)((mvPacked & 0xFFFF) - (refPacked & 0xFFFF));
+    const std::int16_t diffY = (std::int16_t)(((std::uint32_t)mvPacked >> 16) - ((std::uint32_t)refPacked >> 16));
+    const std::int32_t diffPacked = (std::int32_t)((std::uint32_t)(std::uint16_t)diffX | ((std::uint32_t)(std::uint16_t)diffY << 16));
+    const std::int32_t j = getMvJoint(diffPacked);
+
+    updateCdf(mvctx->joints_cdf, j, MV_JOINTS);
+
+    // The y-component (row component) of the MV is coded first
+    if (j == MV_JOINT_HZVNZ || j == MV_JOINT_HNZVNZ) {
+        updateMvComponentStats(diffY, &mvctx->comps[0], precision);
+    }
+    if (j == MV_JOINT_HNZVZ || j == MV_JOINT_HNZVNZ) {
+        updateMvComponentStats(diffX, &mvctx->comps[1], precision);
+    }
 }
 
 // build_nmv_component_cost_table (md_rate_estimation.c:378-435).
