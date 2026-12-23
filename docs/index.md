@@ -41,6 +41,8 @@ pointer. Nothing here is required reading except the first two files.
 | [gap_itemization_2026-12-17.md](gap_itemization_2026-12-17.md) | Itemizes every uncovered reference line: why it is uncovered (wall, parked, or still to port). |
 | [p4_p5_p6_design_2026-12-17.md](p4_p5_p6_design_2026-12-17.md) | Design and ordered slice register for P4 (stream surface/CLI), P5 (in-loop filters) and P6 (the FFmpeg gate). |
 | [ffmpeg_integration.md](ffmpeg_integration.md) | Blueprint for importing CuSV1 as a native FFmpeg encoder; gated on production readiness. |
+| [cuport_design_2026-12-22.md](cuport_design_2026-12-22.md) | Design for CuPort, the future automated source-to-source porting generator for CuSV1. Not implemented. |
+| [cuport_m1_2026-12-22.md](cuport_m1_2026-12-22.md) | M1 record: the CuPort reference-function inventory + classification engine as implemented. |
 
 ### How the encoder works (deep technical)
 
