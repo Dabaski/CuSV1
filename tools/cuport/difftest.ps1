@@ -87,8 +87,8 @@ function Get-FunctionSignature {
         }
         $params += [PSCustomObject]@{ Type = $pt; Name = $pn }
     }
-    if (@($params).Count -ne 2) {
-        throw "unsupported function shape (expected exactly 2 parameters, got $(@($params).Count))"
+    if (@($params).Count -lt 1) {
+        throw "unsupported function shape (expected at least 1 parameter, got $(@($params).Count))"
     }
     if ($ret -notin $script:AllowedReturnTypes) {
         throw "unsupported return type '$ret' (allowed: $($script:AllowedReturnTypes -join ', '))"
@@ -122,16 +122,23 @@ function New-DriverSource {
     }
 
     $paramTypes = @($Sig.Params | ForEach-Object { $_.Type })
-    $decl = "$($paramTypes[0]), $($paramTypes[1])"
-    $callCast = "($($paramTypes[0]))a, ($($paramTypes[1]))b"
+    $nParams = $paramTypes.Count
+    $localNames = @('a','b','c','d','e')[0..($nParams - 1)]
+    $decl = $paramTypes -join ', '
+    $args = @()
+    for ($i = 0; $i -lt $nParams; $i++) { $args += "($($paramTypes[$i]))$($localNames[$i])" }
+    $args = $args -join ', '
+    $scanFmt = (1..$nParams | ForEach-Object { '%d' }) -join ' '
+    $scanArgs = ($localNames[0..($nParams - 1)] | ForEach-Object { "&$_" }) -join ', '
+    $declLocals = $localNames[0..($nParams - 1)] -join ', '
 
     $driver = @"
 $inc
 $($Sig.Return) $($Sig.Name)($decl);
 $mainSig
-    int a, b;
-    while (scanf("%d %d", &a, &b) == 2) {
-        $($Sig.Return) rv = $($Sig.Name)($callCast);
+    int $declLocals;
+    while (scanf("$scanFmt", $scanArgs) == $nParams) {
+        $($Sig.Return) rv = $($Sig.Name)($args);
         printf("$rvFmt\n", $rvCast);
     }
     return 0;
@@ -141,23 +148,39 @@ $mainSig
 }
 
 function New-DefaultCorpus {
-    param([int]$Seed, [int]$RandomCount)
+    param([int]$Seed, [int]$RandomCount, [int]$Arity = 2)
     $lines = New-Object System.Collections.ArrayList
     # Deterministic edge cases. Bounds are intentionally small so that any
-    # (int,int) -> integer function can be exercised without signed-overflow
-    # or shift-overflow UB in either side of the comparison.
-    $edges = @(
-        @(0, 1), @(1, 1), @(1, 2), @(2, 1), @(15, 16), @(16, 16), @(16, 1),
-        @(1, 16), @(0, 4096), @(4096, 4096), @(4096, 1), @(4095, 4096),
-        @(2048, 2048), @(4095, 1), @(1, 4095), @(1024, 2048)
-    )
-    foreach ($e in $edges) { [void]$lines.Add("$($e[0]) $($e[1])") }
+    # integer function can be exercised without signed-overflow or shift-overflow
+    # UB in either side of the comparison.
+    switch ($Arity) {
+        1 {
+            $edges = @(@(0),@(1),@(2),@(15),@(16),@(17),@(255),@(1024),@(4095))
+        }
+        2 {
+            $edges = @(
+                @(0, 1), @(1, 1), @(1, 2), @(2, 1), @(15, 16), @(16, 16), @(16, 1),
+                @(1, 16), @(0, 4096), @(4096, 4096), @(4096, 1), @(4095, 4096),
+                @(2048, 2048), @(4095, 1), @(1, 4095), @(1024, 2048)
+            )
+        }
+        default {
+            $edges = @(
+                @(0, 1, 1), @(1, 1, 1), @(2, 1, 1), @(0, 4095, 1), @(4095, 1, 1),
+                @(15, 16, 16), @(1, 4096, 4096), @(4095, 1, 4095)
+            )
+        }
+    }
+    foreach ($e in $edges) { [void]$lines.Add(($e -join ' ')) }
     # Randomized, reproducible via the seed.
     $rng = New-Object System.Random $Seed
     for ($i = 0; $i -lt $RandomCount; $i++) {
-        $a = $rng.Next(0, 4096)   # 0..4095
-        $b = $rng.Next(1, 4097)   # 1..4096
-        [void]$lines.Add("$a $b")
+        $row = @()
+        for ($j = 0; $j -lt $Arity; $j++) {
+            if ($j -eq 0) { $row += $rng.Next(0, 4096) }
+            else { $row += $rng.Next(1, 4097) }
+        }
+        [void]$lines.Add(($row -join ' '))
     }
     return $lines
 }
@@ -218,7 +241,7 @@ function Invoke-DifferentialTest {
     [IO.File]::WriteAllText("$work\driver.cpp", (New-DriverSource 'cpp' $sig), $script:Utf8)
 
     # Corpus (identical inputs for both sides).
-    $corpus = New-DefaultCorpus $Seed $RandomCount
+    $corpus = New-DefaultCorpus $Seed $RandomCount $sig.Params.Count
     $inputsPath = Join-Path $Evidence 'inputs.txt'
     [IO.File]::WriteAllText($inputsPath, (($corpus -join "`r`n") + "`r`n"), $script:Utf8)
 
@@ -366,6 +389,13 @@ if ($SelfTest) {
     $ok2 = Invoke-DifferentialTest -Name 'cuport_tfu16' -RefCPath "$tmp\ref_u16.c" -CandCppPath "$tmp\gen_u16_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok_u16" -Quiet
     $bad2 = Invoke-DifferentialTest -Name 'cuport_tfu16' -RefCPath "$tmp\ref_u16.c" -CandCppPath "$tmp\gen_u16_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad_u16" -Quiet
 
+    [IO.File]::WriteAllText("$tmp\ref_t3.c", "#include <stdint.h>`r`nint32_t cuport_tf3(int a, uint16_t b, uint16_t c) { return a + b + c; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_t3_ok.cpp", "#include <cstdint>`r`nint32_t cuport_tf3(int a, uint16_t b, uint16_t c) { return a + b + c; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_t3_bad.cpp", "#include <cstdint>`r`nint32_t cuport_tf3(int a, uint16_t b, uint16_t c) { return a + b + c + 1; }`r`n", $script:Utf8)
+
+    $ok3 = Invoke-DifferentialTest -Name 'cuport_tf3' -RefCPath "$tmp\ref_t3.c" -CandCppPath "$tmp\gen_t3_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok_t3" -Quiet
+    $bad3 = Invoke-DifferentialTest -Name 'cuport_tf3' -RefCPath "$tmp\ref_t3.c" -CandCppPath "$tmp\gen_t3_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad_t3" -Quiet
+
     $pass = $true
     if ($ok.Verdict -ne 'MATCH') {
         Write-Host "SELFTEST FAIL: correct candidate verdict '$($ok.Verdict)', expected MATCH"
@@ -381,6 +411,14 @@ if ($SelfTest) {
     }
     if ($bad2.Verdict -ne 'MISMATCH') {
         Write-Host "SELFTEST FAIL: uint16-typed wrong candidate verdict '$($bad2.Verdict)', expected MISMATCH"
+        $pass = $false
+    }
+    if ($ok3.Verdict -ne 'MATCH') {
+        Write-Host "SELFTEST FAIL: 3-param correct candidate verdict '$($ok3.Verdict)', expected MATCH"
+        $pass = $false
+    }
+    if ($bad3.Verdict -ne 'MISMATCH') {
+        Write-Host "SELFTEST FAIL: 3-param wrong candidate verdict '$($bad3.Verdict)', expected MISMATCH"
         $pass = $false
     }
     if (-not $pass) { exit 1 }
