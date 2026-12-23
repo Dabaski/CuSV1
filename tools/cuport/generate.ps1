@@ -10,12 +10,13 @@
 param(
     [switch]$SelfTest,
     [string]$Function,
-    [string]$Output
+    [string]$Output,
+    [string]$ReferenceC
 )
 
 $ErrorActionPreference = 'Stop'
 
-function Generate-CppCandidate {
+function Resolve-FunctionSource {
     param([Parameter(Mandatory = $true)][string]$Name)
 
     $invPath = 'build\cuport\inventory.jsonl'
@@ -48,7 +49,7 @@ function Generate-CppCandidate {
     foreach ($mm in [regex]::Matches($bodyText, '\b[A-Z][A-Z0-9_]{2,}\b')) {
         [void]$macroIds.Add($mm.Value)
     }
-    $constLines = @()
+    $macroDefs = @()
     $defFiles = Get-ChildItem -Path 'third_party\SVT-AV1\Source' -Recurse -Include '*.h', '*.c' -File
     foreach ($m in $macroIds) {
         $hit = $null
@@ -60,27 +61,73 @@ function Generate-CppCandidate {
         if ($null -ne $hit) {
             $val = ($hit.Line.Trim() -replace ('#\s*define\s+' + [regex]::Escape($m) + '\s*'), '').Trim()
             $leaf = Split-Path $hit.Path -Leaf
-            $constLines += ('constexpr int {0} = {1};  // defined in {2}:{3}' -f $m, $val, $leaf, $hit.LineNumber)
+            $macroDefs += [PSCustomObject]@{ Name = $m; Value = $val; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
         }
         else {
-            $constLines += ('// UNRESOLVED object-like macro: {0}' -f $m)
+            $macroDefs += [PSCustomObject]@{ Name = $m; Value = $null; File = $null; Line = $null; Resolved = $false }
         }
     }
 
-    # Strip a leading 'static' from the signature so the candidate has external
+    # Strip a leading 'static' from the signature so the output has external
     # linkage for the harness driver. Only the signature line is touched.
     $fnLines = @($bodyLines)
     $fnLines[0] = $fnLines[0] -replace '^(\s*)static\s+', '$1'
 
+    return [PSCustomObject]@{
+        Name      = $Name
+        SrcRel    = $srcRel
+        Start     = $start
+        End       = $end
+        BodyLines = @($bodyLines)
+        FnLines   = @($fnLines)
+        Macros    = @($macroDefs)
+    }
+}
+
+function Generate-CppCandidate {
+    param([Parameter(Mandatory = $true)][string]$Name)
+
+    $src = Resolve-FunctionSource -Name $Name
+
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('// CuPort M2 candidate - generated, NOT verified.')
-    [void]$sb.AppendLine('// Source: third_party/SVT-AV1/Source/Lib/' + $srcRel + ':' + $start + '-' + $end)
+    [void]$sb.AppendLine('// Source: third_party/SVT-AV1/Source/Lib/' + $src.SrcRel + ':' + $src.Start + '-' + $src.End)
     [void]$sb.AppendLine('// Reference: SVT-AV1, BSD 3-Clause Clear, pinned commit fd116158.')
     [void]$sb.AppendLine('// Counts as ported only when the M3 differential harness proves a')
     [void]$sb.AppendLine('// bit-exact match against the reference on a seeded + boundary corpus.')
     [void]$sb.AppendLine('#include <cstdint>')
-    foreach ($c in $constLines) { [void]$sb.AppendLine($c) }
-    foreach ($bl in $fnLines) { [void]$sb.AppendLine($bl) }
+    foreach ($md in $src.Macros) {
+        if ($md.Resolved) {
+            [void]$sb.AppendLine(('constexpr int {0} = {1};  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+        }
+        else {
+            [void]$sb.AppendLine(('// UNRESOLVED object-like macro: {0}' -f $md.Name))
+        }
+    }
+    foreach ($bl in $src.FnLines) { [void]$sb.AppendLine($bl) }
+    return $sb.ToString()
+}
+
+function Generate-ReferenceC {
+    param([Parameter(Mandatory = $true)][string]$Name)
+
+    $src = Resolve-FunctionSource -Name $Name
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('/* Reference: third_party/SVT-AV1/Source/Lib/' + $src.SrcRel + ':' + $src.Start + '-' + $src.End)
+    [void]$sb.AppendLine(' * (extracted verbatim, minus static for external linkage)')
+    [void]$sb.AppendLine(' * Reference: SVT-AV1, BSD 3-Clause Clear, pinned commit fd116158.')
+    [void]$sb.AppendLine(' */')
+    [void]$sb.AppendLine('#include <stdint.h>')
+    foreach ($md in $src.Macros) {
+        if ($md.Resolved) {
+            [void]$sb.AppendLine(('#define {0} {1} /* {2}:{3} */' -f $md.Name, $md.Value, $md.File, $md.Line))
+        }
+        else {
+            [void]$sb.AppendLine(('/* UNRESOLVED object-like macro: {0} */' -f $md.Name))
+        }
+    }
+    foreach ($bl in $src.FnLines) { [void]$sb.AppendLine($bl) }
     return $sb.ToString()
 }
 
@@ -98,6 +145,21 @@ if ($SelfTest) {
     }
     elseif ($out -match '(?m)^\s*static\s+\w') {
         $fail = 'candidate signature still carries static linkage'
+    }
+    if ($null -eq $fail) {
+        $ref = Generate-ReferenceC -Name 'av1_get_upscale_convolve_step'
+        if ($null -eq $ref -or $ref.Length -lt 10) {
+            $fail = 'generator produced no reference C'
+        }
+        elseif ($ref -notmatch [regex]::Escape('av1_get_upscale_convolve_step')) {
+            $fail = 'reference C does not mention the function name'
+        }
+        elseif ($ref -notmatch '#\s*define\s+RS_SCALE_SUBPEL_BITS\s+14\b') {
+            $fail = 'reference C did not resolve RS_SCALE_SUBPEL_BITS to 14'
+        }
+        elseif ($ref -match '(?m)^\s*static\s+\w') {
+            $fail = 'reference C still carries static linkage'
+        }
     }
     if ($fail) {
         Write-Host "SELFTEST FAIL: $fail"
@@ -118,8 +180,15 @@ if ($Function) {
     else {
         Write-Host $cpp
     }
+    if ($ReferenceC) {
+        $c = Generate-ReferenceC -Name $Function
+        $dir = Split-Path $ReferenceC -Parent
+        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [IO.File]::WriteAllText((Join-Path $PWD $ReferenceC), $c, (New-Object Text.UTF8Encoding $false))
+        Write-Host "wrote reference C: $ReferenceC"
+    }
     exit 0
 }
 
-Write-Host 'generate.ps1: CuPort M2 candidate generator. Use -SelfTest, or -Function <name> [-Output <path>].'
+Write-Host 'generate.ps1: CuPort M2 candidate generator. Use -SelfTest, or -Function <name> [-Output <path>] [-ReferenceC <path>].'
 exit 1
