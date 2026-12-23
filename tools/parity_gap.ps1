@@ -112,10 +112,39 @@ function Get-RefFunctions([object[]]$files) {
         $inBody = $false
         $bodyStart = 0
         $bodyLines = 0
+        $ppStack = New-Object System.Collections.ArrayList
         for ($i = 0; $i -lt $lines.Length; $i++) {
             $line = Strip-Comments $lines[$i] ([ref]$inBlock)
             if ($line.Trim().Length -eq 0) { continue }
             $lineNo = $i + 1
+
+            # Preprocessor conditionals: track which branch counts toward brace
+            # depth. A duplicated definition in #ifdef/#else (one '{' per
+            # branch, one shared '}') would otherwise leak +1 depth and blind
+            # the detector for the rest of the file. Exactly one branch per
+            # conditional is counted; each branch is individually brace-
+            # balanced, so depth stays correct. '#if 0' is definitively false;
+            # any other condition is assumed taken (first branch counted).
+            $ppTrim = $line.TrimStart()
+            if ($ppTrim.StartsWith('#')) {
+                if ($ppTrim -match '^#\s*(ifdef|ifndef|if|elif|else|endif)\b') {
+                    $dir = $Matches[1]
+                    if ($dir -eq 'if' -or $dir -eq 'ifdef' -or $dir -eq 'ifndef') {
+                        $taken = -not ($dir -eq 'if' -and $ppTrim -match '^#\s*if\s+0\b')
+                        [void]$ppStack.Add(@{ Counting = $taken; AnyCounted = $taken })
+                    } elseif ($dir -eq 'elif' -or $dir -eq 'else') {
+                        if ($ppStack.Count -gt 0) {
+                            $top = $ppStack[$ppStack.Count - 1]
+                            if (-not $top.AnyCounted) { $top.Counting = $true; $top.AnyCounted = $true }
+                            else { $top.Counting = $false }
+                        }
+                    } elseif ($dir -eq 'endif') {
+                        if ($ppStack.Count -gt 0) { $ppStack.RemoveAt($ppStack.Count - 1) }
+                    }
+                }
+                continue
+            }
+            if ($ppStack.Count -gt 0 -and -not $ppStack[$ppStack.Count - 1].Counting) { continue }
 
             if (-not $inBody -and $depth -eq 0) {
                 if ($pendingName) {
@@ -232,7 +261,8 @@ function ParenOpensBody([string]$text, [int]$openIdx) {
 # '{' follows the matching ')'): a bare declaration or a call site does not
 # prove the port implements the function. Comments and string literals are
 # stripped first, so the rampant "// port of svt_aom_foo" comment style is not
-# mistaken for an implementation (the write_modes_b false positive this fixes).
+# mistaken for an implementation. The src-side false positives this strips are
+# comment mentions, call sites and bare declarations (self-tests T9-T11).
 function Get-SrcFunctionNames([string]$srcRoot) {
     $map = New-Object 'System.Collections.Generic.Dictionary[string,string]'
     $files = Get-ChildItem -LiteralPath $srcRoot -Recurse -File |
@@ -419,6 +449,20 @@ void svt_aom_qualified_fn(int x) {
 int svt_aom_decl_only_c(int x);
 
 static const int kTable[] = { 1, 2, 3 };
+
+#ifdef _MSC_VER
+void svt_aom_dual_def_fn(int x) {
+#else
+void svt_aom_dual_def_fn(const int x) {
+#endif
+    int y = x;
+    (void)y;
+}
+
+void svt_aom_after_dual_def_fn(int x) {
+    int y = x;
+    (void)y;
+}
 '@
         $refH = @'
 void svt_aom_inline_helper(int x);
@@ -509,6 +553,14 @@ struct QWidget { void svt_aom_qualified_fn() const { } };
         # definition and must match. A one-char peek after ')' would see 'c'
         # (const) and wrongly reject it; the first-{'/';' scan accepts it.
         & $check 'T13' 'const-qualified method definition matched' ($null -ne (Find-PortMatch 'svt_aom_qualified_fn' $srcMapFull))
+
+        # T16: an #ifdef/#else duplicated definition (one '{' per branch, one
+        # shared '}') must not leak brace depth. The definition is extracted
+        # once, and the function AFTER the pattern is still extracted. Pre-fix
+        # the tracker leaks +1 depth here and goes blind for the rest of the
+        # file (the entropy_coding.c:1485 av1_get_mv_joint_diff bug).
+        & $check 'T16a' 'ifdef/else duplicate definition extracted once' (@($fns | Where-Object { $_.Name -eq 'svt_aom_dual_def_fn' }).Count -eq 1)
+        & $check 'T16b' 'function after ifdef/else pattern extracted' ($names -contains 'svt_aom_after_dual_def_fn')
 
         # T6 (mutation / discrimination): delete the verbatim counterpart and
         # the matcher must flip T1 to unmatched.
@@ -757,11 +809,13 @@ if ($Missing) {
 '- NOTHING here proves a function missing. Absence is undecidable by source'
 '  search: a port may inline, rename or restructure it with no shared name or'
 '  constant. The "unclassified" tier means "no evidence found", not "absent".'
-'- the reference extractor is brace-tracking and can lose sync in a file (a'
-'  string or preprocessor brace it does not model), so a few late-file'
-'  reference functions may go unextracted entirely - e.g. write_modes_b'
-'  (entropy_coding.c:4932) is not in the surface. The 2,496 baseline is'
-'  therefore a slight undercount; root-causing the tracker is a follow-up.'
+'- the reference extractor is brace-tracking, not a full C parser. Fixed'
+'  2026-12-22: #ifdef/#else duplicate definitions (one brace per branch,'
+'  one shared close) leaked +1 depth and blinded the detector for the rest'
+'  of the file - write_modes_b (entropy_coding.c:4932) was invisible; +146'
+'  functions recovered, baseline 2,496 -> 2,642. Residual: conditions other'
+'  than "#if 0" are assumed taken, and braces inside string/char literals'
+'  are not modeled, so the baseline is still a lower bound, not complete.'
 '- the covered_fraction judgement in coverage_areas.txt is the credit layer;'
 '  this tool is the locator layer. They answer different questions.'
 '- reference surface = Source/Lib/{Codec,C_DEFAULT} top-level *.c/*.h minus'

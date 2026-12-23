@@ -78,14 +78,15 @@ reading the areas file knows; the tool, refusing to guess, does not.
   is undecidable by source search. "Unclassified" means "no evidence found",
   never "absent". A renamed, shortened, or composed-equivalent port can land in
   any unmatched tier.
-- **The reference extractor can lose sync.** It tracks braces to find function
-  definitions but does not model every brace (string literals, preprocessor
-  blocks). In a file where it loses sync, later reference functions go
-  unextracted entirely - `write_modes_b` (entropy_coding.c:4932) is not in the
-  surface at all, in any version of the tool. So the 2,496-function baseline is
-  a slight undercount, and a genuinely unported function can be invisible
-  rather than listed as a gap. Root-causing the tracker is a follow-up; until
-  then treat the baseline as approximate.
+- **The reference extractor is brace-tracking, not a full C parser.** A major
+  leak was fixed on 2026-12-22: an `#ifdef`/`#else` duplicated definition (one
+  `{` per branch sharing one `}`) leaked +1 brace depth and blinded the
+  detector for the rest of the file - `write_modes_b` (entropy_coding.c:4932)
+  was invisible in every earlier version. The fix recovered 146 functions
+  (baseline 2,496 -> 2,642). Residual limits: conditions other than `#if 0`
+  are assumed taken (first branch counted), and braces inside string/char
+  literals are not modeled, so the baseline is still a lower bound, not a
+  proven-complete count.
 - **Capability-level gaps may not show up.** If a whole feature is absent as
   a set of dispatch entries rather than as named functions, the function list
   will not surface it. The coverage judgement layer is where those are
@@ -133,7 +134,7 @@ does not run the encoder. A full run takes about half a minute.
 
 ## Built-in checks
 
-`-SelfTest` runs fifteen constructed checks on a miniature reference tree: a
+`-SelfTest` runs seventeen constructed checks on a miniature reference tree: a
 kept name matches, a camelCase rename matches, an absent function does not,
 declaration-only lines are not counted as functions, an initializer is not
 mistaken for a function, a multi-line signature is read correctly, a
@@ -141,49 +142,53 @@ non-name-matched function whose constants appear in `src/` is upgraded to
 content-evidenced, one whose constants are absent stays unevidenced, a
 **commented-out definition in `src/` is not counted**, a **call site is not
 counted**, a **bare declaration is not counted**, a **one-line reference
-definition is extracted**, a **`const`-qualified method is matched**, and - the
-important one - when the ported counterpart is deleted, the matcher flips to
-"unmatched". The last check is a mutation: a tool that could not fail is
-indistinguishable from a dead tool. All fifteen must pass, and the script exits
-non-zero if any fails. Mutation demos confirm the checks discriminate: forcing
-the name matcher to always claim a match fails the absent-function and mutation
-checks; forcing the content tier never to fire fails the content-evidence
-check; disabling comment-stripping fails the comment check; disabling the
-definition filter fails the call-site and declaration checks.
+definition is extracted**, a **`const`-qualified method is matched**, an
+**`#ifdef`/`#else` duplicated definition is extracted once and does not blind
+the rest of the file**, and - the important one - when the ported counterpart
+is deleted, the matcher flips to "unmatched". The last check is a mutation: a
+tool that could not fail is indistinguishable from a dead tool. All seventeen
+must pass, and the script exits non-zero if any fails. Mutation demos confirm
+the checks discriminate: forcing the name matcher to always claim a match fails
+the absent-function and mutation checks; forcing the content tier never to fire
+fails the content-evidence check; disabling comment-stripping fails the comment
+check; disabling the definition filter fails the call-site and declaration
+checks; disabling the preprocessor-aware brace counting fails the
+duplicate-definition check.
 
-## Measured example (2026-12-22, after the accuracy fixes)
+## Measured example (2026-12-22, after the accuracy + extractor fixes)
 
 A full run with `-Docs` on this tree, measured 2026-12-22:
 
-- 2,496 reference functions across 123 files (250 surface files).
-- 1,453 name-matched (58.2%); 1,043 unmatched.
-- Of the 1,043 unmatched: 17 content-evidenced, 178 documented-parked, and 848
+- 2,642 reference functions across 124 files (250 surface files).
+- 1,551 name-matched (58.7%); 1,091 unmatched.
+- Of the 1,091 unmatched: 18 content-evidenced, 191 documented-parked, and 882
   unclassified (no evidence found - not "proven missing").
-- Elapsed: about 46 seconds.
-- Self-test: 15 of 15 pass (see the mutation demos above).
+- Elapsed: about 47 seconds.
+- Self-test: 17 of 17 pass (see the mutation demos above).
 
-**About the number.** An earlier run the same day reported 77.6% (1,938
-matched), before the accuracy fixes: the looser matcher counted comments,
-call sites and declarations as implementations. Tightening to definitions-only
-removed about 485 false matches. 58.2% is the honest figure. It is still a
-lower bound (renamed and composed ports do not name-match), and the baseline
-itself is a slight undercount (extractor limitation above).
+**About the number.** Two fixes moved it on 2026-12-22. First, matching was
+tightened to definitions-only: a looser rule that counted any `name(` token
+(comments, call sites, declarations included) had reported 77.6%; that removed
+about 485 false matches. Second, the reference extractor was made
+preprocessor-aware: an `#ifdef`/`#else` duplicated definition was leaking brace
+depth and blinding the detector for the rest of each affected file, hiding 146
+functions (baseline 2,496 -> 2,642). The result is 58.7% - still a lower bound,
+because renamed and composed ports do not name-match.
 
 Spot-checks done the same day: `full_loop_core` is matched, because the port
 does carry `fullLoopCore` - the older record that called it unported is the
-judgement layer being stale, not the tool being wrong. `write_modes_b` is the
-extractor limitation made concrete: it has no definition in `src/` (the areas
-rationale calls it a "composed equivalent"), yet it does not appear in the
-unmatched list either, because the brace tracker never extracted it from
-entropy_coding.c - a genuinely unported function that is invisible rather than
-flagged. The N2/N4 and `highbd_inv_txfm_add_*` transform families show as
-*unclassified* even though the areas rationale parks them by family - the exact
-example of the family-mention limitation above.
+judgement layer being stale, not the tool being wrong. `write_modes_b`
+(entropy_coding.c:4932) is the extractor fix made concrete: it was invisible in
+every earlier version (the brace tracker lost sync at an `#ifdef`/`#else` pair
+~3,400 lines above it); it is now extracted and lands in the unmatched set as
+*unclassified* - correctly, since the port carries a composed equivalent, not a
+same-name function. The N2/N4 and `highbd_inv_txfm_add_*` transform families
+show as *unclassified* even though the areas rationale parks them by family -
+the exact example of the family-mention limitation above.
 
 (An earlier version of this example cited `write_inter_segment_id` as an
-unmatched spot-check. It does not appear in the tool output at all - most
-likely the same extractor limitation - so the spot-check could not be
-confirmed; the claims that did survive verification are kept above.)
+unmatched spot-check. It did not appear in the tool output at the time; the
+extractor leak this fix addresses is the most likely cause.)
 
 ## Related tools
 
