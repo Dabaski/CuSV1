@@ -19,6 +19,7 @@ param(
     [int]$Seed = 20261222,
     [int]$RandomCount = 500,
     [string]$EvidenceDir,
+    [string]$DomainSpecs,
     [switch]$Quiet
 )
 
@@ -148,11 +149,31 @@ $mainSig
 }
 
 function New-DefaultCorpus {
-    param([int]$Seed, [int]$RandomCount, [int]$Arity = 2)
+    param([int]$Seed, [int]$RandomCount, [int]$Arity = 2, [string[]]$DomainSpecs = $null)
+    # Bounds are intentionally small so that any integer function can be
+    # exercised without signed-overflow or shift-overflow UB in either side.
+    # A DomainSpecs entry 'min..max' narrows the range for that parameter
+    # (param 0 first); an entry may also be a bare integer (fixed value).
+    # Params without a spec use col-0: 0..4095, cols >= 1: 1..4096.
+    $bounds = @()
+    for ($j = 0; $j -lt $Arity; $j++) {
+        $spec = if ($DomainSpecs -and $j -lt $DomainSpecs.Count) { $DomainSpecs[$j] } else { $null }
+        if ($spec) {
+            if ($spec -match '^(\d+)\.\.(\d+)$') {
+                $bounds += @{ Min = [int]$Matches[1]; Max = [int]$Matches[2] }
+            }
+            elseif ($spec -match '^\d+$') {
+                $bounds += @{ Min = [int]$spec; Max = [int]$spec }
+            }
+            else { throw "bad domain spec '$spec' (expected 'min..max' or a bare integer)" }
+        }
+        else {
+            if ($j -eq 0) { $bounds += @{ Min = 0; Max = 4095 } }
+            else { $bounds += @{ Min = 1; Max = 4096 } }
+        }
+    }
+
     $lines = New-Object System.Collections.ArrayList
-    # Deterministic edge cases. Bounds are intentionally small so that any
-    # integer function can be exercised without signed-overflow or shift-overflow
-    # UB in either side of the comparison.
     switch ($Arity) {
         1 {
             $edges = @(@(0),@(1),@(2),@(15),@(16),@(17),@(255),@(1024),@(4095))
@@ -171,14 +192,20 @@ function New-DefaultCorpus {
             )
         }
     }
-    foreach ($e in $edges) { [void]$lines.Add(($e -join ' ')) }
+    foreach ($e in $edges) {
+        $row = @()
+        for ($j = 0; $j -lt $e.Count; $j++) {
+            if ($e[$j] -ge $bounds[$j].Min -and $e[$j] -le $bounds[$j].Max) { $row += $e[$j] }
+            else { $row += $bounds[$j].Min }   # clamp edge input into the domain
+        }
+        [void]$lines.Add(($row -join ' '))
+    }
     # Randomized, reproducible via the seed.
     $rng = New-Object System.Random $Seed
     for ($i = 0; $i -lt $RandomCount; $i++) {
         $row = @()
         for ($j = 0; $j -lt $Arity; $j++) {
-            if ($j -eq 0) { $row += $rng.Next(0, 4096) }
-            else { $row += $rng.Next(1, 4097) }
+            $row += $rng.Next($bounds[$j].Min, $bounds[$j].Max + 1)
         }
         [void]$lines.Add(($row -join ' '))
     }
@@ -193,6 +220,7 @@ function Invoke-DifferentialTest {
         [int]$Seed,
         [int]$RandomCount,
         [string]$Evidence,
+        [string]$DomainSpecs,
         [switch]$Quiet
     )
 
@@ -240,8 +268,11 @@ function Invoke-DifferentialTest {
     [IO.File]::WriteAllText("$work\driver.c", (New-DriverSource 'c' $sig), $script:Utf8)
     [IO.File]::WriteAllText("$work\driver.cpp", (New-DriverSource 'cpp' $sig), $script:Utf8)
 
-    # Corpus (identical inputs for both sides).
-    $corpus = New-DefaultCorpus $Seed $RandomCount $sig.Params.Count
+    # Corpus (identical inputs for both sides). DomainSpecs is a ';'-separated
+    # list of per-parameter 'min..max' (or bare-integer) ranges; param 0 first.
+    $domainArray = $null
+    if ($DomainSpecs) { $domainArray = @($DomainSpecs -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    $corpus = New-DefaultCorpus $Seed $RandomCount $sig.Params.Count $domainArray
     $inputsPath = Join-Path $Evidence 'inputs.txt'
     [IO.File]::WriteAllText($inputsPath, (($corpus -join "`r`n") + "`r`n"), $script:Utf8)
 
@@ -396,6 +427,11 @@ if ($SelfTest) {
     $ok3 = Invoke-DifferentialTest -Name 'cuport_tf3' -RefCPath "$tmp\ref_t3.c" -CandCppPath "$tmp\gen_t3_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok_t3" -Quiet
     $bad3 = Invoke-DifferentialTest -Name 'cuport_tf3' -RefCPath "$tmp\ref_t3.c" -CandCppPath "$tmp\gen_t3_bad.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_bad_t3" -Quiet
 
+    [IO.File]::WriteAllText("$tmp\ref_dom.c", "#include <stdint.h>`r`nint32_t cuport_tfdom(int a, uint16_t b, uint16_t c) { return a * b + c; }`r`n", $script:Utf8)
+    [IO.File]::WriteAllText("$tmp\gen_dom_ok.cpp", "#include <cstdint>`r`nint32_t cuport_tfdom(int a, uint16_t b, uint16_t c) { return a * b + c; }`r`n", $script:Utf8)
+
+    $okD = Invoke-DifferentialTest -Name 'cuport_tfdom' -RefCPath "$tmp\ref_dom.c" -CandCppPath "$tmp\gen_dom_ok.cpp" -Seed 1 -RandomCount 50 -Evidence "$tmp\ev_ok_dom" -DomainSpecs '1..4095;1..4096;1..4096' -Quiet
+
     $pass = $true
     if ($ok.Verdict -ne 'MATCH') {
         Write-Host "SELFTEST FAIL: correct candidate verdict '$($ok.Verdict)', expected MATCH"
@@ -421,13 +457,24 @@ if ($SelfTest) {
         Write-Host "SELFTEST FAIL: 3-param wrong candidate verdict '$($bad3.Verdict)', expected MISMATCH"
         $pass = $false
     }
+    if ($okD.Verdict -ne 'MATCH') {
+        Write-Host "SELFTEST FAIL: domain-constrained correct candidate verdict '$($okD.Verdict)', expected MATCH"
+        $pass = $false
+    }
+    $domainInputs = Get-Content "$tmp\ev_ok_dom\inputs.txt" -Raw
+    $domainLines = @($domainInputs -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 })
+    $domainZeroCol0 = @($domainLines | Where-Object { $_.Trim().Split(' ')[0] -eq '0' })
+    if ($domainZeroCol0.Count -gt 0) {
+        Write-Host "SELFTEST FAIL: domain-constrained corpus still contains a zero in param 0"
+        $pass = $false
+    }
     if (-not $pass) { exit 1 }
     Write-Host 'SELFTEST PASS: correct candidate -> MATCH, wrong candidate -> MISMATCH'
     exit 0
 }
 
 if ($FunctionName -and $ReferenceC -and $CandidateCpp) {
-    $r = Invoke-DifferentialTest -Name $FunctionName -RefCPath $ReferenceC -CandCppPath $CandidateCpp -Seed $Seed -RandomCount $RandomCount -Evidence $EvidenceDir
+    $r = Invoke-DifferentialTest -Name $FunctionName -RefCPath $ReferenceC -CandCppPath $CandidateCpp -Seed $Seed -RandomCount $RandomCount -Evidence $EvidenceDir -DomainSpecs $DomainSpecs
     if ($r.Verdict -eq 'MATCH') { exit 0 } else { exit 1 }
 }
 
