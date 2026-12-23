@@ -3480,7 +3480,7 @@ Conformance: each filter surface gets the real-decoder content gate
 7. ROBUSTNESS, PACKAGING, OPS
 ------------------------------------------------------------
 - [ ] Error-handling sweep: CUDA error propagation, fail-loud surfaces
-- [ ] CI pipeline: build matrix + 20-target suite + GATE + ladder + bench
+- [ ] CI pipeline: build matrix + 21-target suite + GATE + ladder + bench
       regression thresholds on every commit
 - [ ] Versioning + CHANGELOG + release tagging
 - [ ] Install story (CMake install/package; CUDA runtime deps documented)
@@ -3515,6 +3515,14 @@ shipped feature set (mono/color intra streams).
 - AomReader struct-shape deviation (l7 vs vendored layout - harmless in
   self-consistent use; the TD2 harness crash taught the exchange rule)
 - 4096-facade vs 1024 token domain at 64x64 (FS5d, OPEN)
+- P5-3f (OPEN, named follow-up, not started): l10 chroma deblock edge/strength
+  trace at coding-block junction corners. 128x128 gradient qp91 `--deblock`
+  decodes 1/24576 differing (plane U row 32 col 32; encoder leaves U=97,
+  decoder filters to 96 - encoder UNDER-filters the block-junction corner
+  pixel). Default no-deblock path is decoder-verified bit-exact (matrix
+  B-33 checkerboard 176x144 qp100 clean 0/38016). Fix = trace the l10 chroma
+  edge/strength logic vs the reference chroma path, fix the 1-level
+  divergence, re-add deblock to the fuzz sweep. Open.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

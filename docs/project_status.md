@@ -69,8 +69,8 @@ stale-claims sweep of the readable docs (`effa763`, `9c6e05e`; matrix headline
 fresh at HEAD `9c6e05e`: ctest 21/21 (404.41 s), GATE 920,805 B / 442 lines
 diff 0, live conformance matrix PASS 72 / FAIL 0 / SKIP 0 (doc regenerated
 byte-identical), l19 33/33, l6 453/453, cite_check 4,066 / 4,046 resolved /
-0 out-of-range, parity_gap `-Docs` 2,496 fns / 1,938 matched (77.6%) / 558
-unmatched (9 content / 89 parked / 460 unclassified). The Definition-of-Done
+0 out-of-range, parity_gap `-Docs` 2,642 fns / 1,551 matched (58.7%) / 1,091
+unmatched (18 content / 191 parked / 882 unclassified). The Definition-of-Done
 still reads 0 of 6 checkpoints (5 partial, 1 not met - checkpoint 4's
 "zero named deviations unresolved" clause is false at HEAD: FS5d and P5-3f
 are open), so the FFmpeg integration gate remains blocked.
@@ -78,7 +78,7 @@ are open), so the FFmpeg integration gate remains blocked.
 ## Verified milestones
 
 - The project has 21 CTest targets. The full Release suite last measured
-  **21/21 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
