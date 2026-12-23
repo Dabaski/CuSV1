@@ -9084,6 +9084,21 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   255/256 boundary + last-tile exclusion pinned); 4096x4096/4096x2560 only
   validateTileConfig unit-tested. HANDOFF: P4-9 lossless (task-78 in flight)
   -> P4-10 HBD -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
+    P4-4 CLOSED (2026-12-23, Lead): administrative closure, no source/code
+    change. Landed in 5649b5a (task-76, 2026-12-18); verified today:
+    (a) Golden gate PASS: regenerated golden_primitives, 920,805 B / 442 lines,
+    sha-equal to expected_primitives.txt (diff 0).
+    (b) Decode gates green: -Tiles2 64 / -Tiles4 64 exit 0, 3 CONTENT 1:1 each
+    (128x128 2-tile-col 4,278 B; Y/U/V 16,384/4,096/4,096 B; 256x128 2x2,
+    8,643 B; 32,768/8,192/8,192 B; both byte-exact vs committed recons).
+    (c) Suite 20/21: the one red case is l19_encoder (test_restore_low_delay.cpp
+    :110, CHECK(onP1.size() == 42) -> 47, TEST_CASE :93) - the other agent's
+    uncommitted WIP (src/l19_encoder/forced_inter_driver.cpp, different
+    partition), not this campaign. NOT fixed by this closure.
+    (d) Partial-edge limitation CARRIED FORWARD, not claimed covered: 176x144 /
+    1280x720 remain single-tile-only; the tile walk does not mix partial edge
+    SBs with tile boundaries. No further P4-4 slice.
+  -> P4-9 lossless continues with the committed gate.
     P4-9 7f88cd6 (2026-12-18): keyframe lossless - coded_lossless q0 header +
   ONLY_4X4 4x4 WHT walk + per-TU 4x4 intra prediction (task-78). Plus
   Lead-found generator UB fixup e0c4edc (composition.c +3/-4; design +24).
