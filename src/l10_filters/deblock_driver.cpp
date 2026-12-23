@@ -532,7 +532,15 @@ void loopFilterSb(std::uint8_t* const buffers[kMaxPlanes], const int strides[kMa
         pd[2].subsamplingY = 1;
         pd[2].is16bit = is16bit;
         if (ctx.hdr.combineVertHorzLf) {
-            // M5: the LEFT SB's horz runs BEFORE this SB's vert (order swapped)
+            // P5-3f: the reference order is VERT(this SB) -> horz(LEFT SB)
+            // -> horz(this SB, when last_col) (deblocking_filter.c:639-664). The order
+            // matters at the coding-block junction corner: the corner pixel is
+            // filtered by both walks, and the swap changed the final value
+            // (the 1-level chroma U divergence at the junction). vert(this) runs FIRST.
+            setupDstPlanes(pd, ctx.sbSizePx == 128 ? 15 : 12, buffers, strides, ctx.frameWidth,
+                           ctx.frameHeight, miRow, miCol, plane, plane + 1);
+            filterBlockPlaneVert(ctx, plane, pd[plane], static_cast<std::uint32_t>(miRow),
+                                 static_cast<std::uint32_t>(miCol));
             const int maxMibSize = ctx.sbSizePx == 128 ? 32 : 16;
             if (miCol - maxMibSize >= 0) {
                 setupDstPlanes(pd, ctx.sbSizePx == 128 ? 15 : 12, buffers, strides, ctx.frameWidth,
@@ -546,10 +554,6 @@ void loopFilterSb(std::uint8_t* const buffers[kMaxPlanes], const int strides[kMa
                 filterBlockPlaneHorz(ctx, plane, pd[plane], static_cast<std::uint32_t>(miRow),
                                      static_cast<std::uint32_t>(miCol));
             }
-            setupDstPlanes(pd, ctx.sbSizePx == 128 ? 15 : 12, buffers, strides, ctx.frameWidth, ctx.frameHeight,
-                           miRow, miCol, plane, plane + 1);
-            filterBlockPlaneVert(ctx, plane, pd[plane], static_cast<std::uint32_t>(miRow),
-                                 static_cast<std::uint32_t>(miCol));
         } else {
             // filter all vertical edges in every 64x64 super block
             setupDstPlanes(pd, ctx.sbSizePx == 128 ? 15 : 12, buffers, strides, ctx.frameWidth, ctx.frameHeight,
