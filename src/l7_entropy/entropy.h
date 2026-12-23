@@ -202,6 +202,9 @@ enum BlockSize {
     BLOCK_16X64,
     BLOCK_64X16,
     BLOCK_SIZES_ALL,
+    // definitions.h:905-907: BLOCK_SIZES = BLOCK_4X16, BLOCK_INVALID = 255.
+    BLOCK_SIZES   = BLOCK_4X16,
+    BLOCK_INVALID = 255,
 };
 
 // PredictionMode, intra subset (definitions.h:1169-1206: the intra modes and
