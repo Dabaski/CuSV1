@@ -589,13 +589,40 @@ int getTxSizeContext(const TxfmCtx& xd, BlockSize bsize, int upAvailable, int le
 void writeSelectedTxSize(AomWriter* w, InterFc* fc, BlockSize bsize, TxSize tx_size,
                          int tx_size_ctx);
 
-// entropy_coding.c:4663-4722: av1_code_tx_size. txModeSelect mirrors the
-// frame-header tx_mode == TX_MODE_SELECT gate; bsize > BLOCK_4X4 is folded
-// in; skip is the block's skip flag (inter+skip emits no tx-size symbols,
-// only setTxfmCtxs with the skip extent). n8w/n8h are the block's mi
+// entropy_coding.c:4663-4722: av1_code_tx_size (inter arm). txModeSelect
+// mirrors the frame-header tx_mode == TX_MODE_SELECT gate; bsize > BLOCK_4X4
+// is folded in; skip is the block's skip flag (inter+skip emits no tx-size
+// symbols, only setTxfmCtxs with the skip extent). n8w/n8h are the block's mi
 // extents (xd->n8_w/n8_h).
 void codeTxSizeInter(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
                      int txDepth, int skip, int n8w, int n8h, int txModeSelect);
+
+// entropy_coding.c:4645-4722: av1_code_tx_size (the atomic gate + dispatch).
+// txModeSelect mirrors the frame-header tx_mode == TX_MODE_SELECT gate;
+// block_signals_txsize(bsize) (bsize > BLOCK_4X4) is folded in; the
+// lossless-segment check is explicitly NOT wired (P4-9 precedent); the
+// intra arm covers writeSelectedTxSize + setTxfmCtxs (with skip=0), the
+// inter arm covers the max_tx_size vartx walk (writeTxSizeVartx). n8w/n8h
+// are the block's mi extents; skip is the block's skip flag; is_inter is the
+// block's inter/intra discrimination (mbmi->block_mi inter bits). The
+// intra arm is the NEW atomic dispatch here - codeTxSizeInter covers the
+// inter arm separately. tx_size_ctx is the getTxSizeContext result the
+// caller threads in for the intra arm.
+void av1CodeTxSize(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
+                   int txDepth, int skip, int n8w, int n8h, int is_inter,
+                   int txModeSelect, int tx_size_ctx);
+
+// entropy_coding.c:4742-4762: code_tx_size (the call-site wrapper). The
+// NA-pointer resolution (svt_aom_na_top_ptr_pu / svt_aom_na_left_ptr_pu at
+// blk_org_x / blk_org_y) is the wall the caller (l6/l19) resolves - the
+// atomic span is the tx_size derivation (tx_depth_to_tx_size[mbmi->block_mi.
+// tx_depth][bsize]) + the av1_code_tx_size call. Lossless segments are not
+// wired (P4-9). The resolved TxfmCtx carries the above/left context arrays;
+// the tx_depth threads the block's mbmi->block_mi.tx_depth, which also
+// drives the vartx write_txfm_partition comparison inside the inter arm.
+void codeTxSize(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
+                int txDepth, int skip, int n8w, int n8h, int is_inter,
+                int txModeSelect, int tx_size_ctx);
 
 // initDefaultInterFrameContext - the inter surface's COPY_CDF extract of
 // svt_aom_init_mode_probs (cabac_context_model.c:734-:788): fills the
