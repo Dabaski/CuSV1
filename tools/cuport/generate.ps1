@@ -43,45 +43,100 @@ function Resolve-FunctionSource {
     $bodyLines = @($srcLines[($start - 1)..($end - 1)])
     $bodyText = $bodyLines -join "`n"
 
-    # Resolve object-like macros (all-caps identifiers) used in the body by
-    # searching the pinned reference Source for '#define <ID>'.
-    $macroIds = New-Object System.Collections.Generic.SortedSet[string]
-    foreach ($mm in [regex]::Matches($bodyText, '\b[A-Z][A-Z0-9_]{2,}\b')) {
-        [void]$macroIds.Add($mm.Value)
-    }
-    $macroDefs = @()
+    # Resolve macros used in the body, expanding nested macro references to a
+    # fixed point, then emit them in dependency order (topological).
     $defFiles = Get-ChildItem -Path 'third_party\SVT-AV1\Source' -Recurse -Include '*.h', '*.c' -File
-    foreach ($m in $macroIds) {
+
+    function Resolve-MacroDef([string]$id) {
+        $pat = '#\s*define\s+' + [regex]::Escape($id) + '\b'
         $hit = $null
-        $pat = '#\s*define\s+' + [regex]::Escape($m) + '\b'
         foreach ($df in $defFiles) {
             $found = Select-String -Path $df.FullName -Pattern $pat | Select-Object -First 1
             if ($found) { $hit = $found; break }
         }
-        if ($null -ne $hit) {
-            $leaf = Split-Path $hit.Path -Leaf
-            # Gather continuation lines (a trailing backslash continues the line).
-            $raw = $hit.Line.Trim()
-            $allLines = Get-Content $hit.Path
-            while ($raw -match '\\$' -and $hit.LineNumber -lt $allLines.Count) {
-                $raw = $raw.TrimEnd('\') + ' ' + $allLines[$hit.LineNumber].Trim()
-                $hit.LineNumber++
-            }
-            if ($raw -match '^#\s*define\s+' + [regex]::Escape($m) + '\s*\(') {
-                # Function-like: keep the defining line verbatim (types are
-                # macro-dependent, never guessed). Emitted in both sides.
-                $line = ($raw -replace '^#\s*define\s+', '#define ')
-                $macroDefs += [PSCustomObject]@{ Name = $m; Kind = 'function-like'; Value = $line; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
-            }
-            else {
-                $val = ($raw -replace ('#\s*define\s+' + [regex]::Escape($m) + '\s*'), '').Trim()
-                $macroDefs += [PSCustomObject]@{ Name = $m; Kind = 'object-like'; Value = $val; File = $leaf; Line = $hit.LineNumber; Resolved = $true }
-            }
+        if ($null -eq $hit) {
+            return [PSCustomObject]@{ Name = $id; Kind = $null; Value = $null; File = $null; Line = $null; Resolved = $false }
+        }
+        $leaf = Split-Path $hit.Path -Leaf
+        $allLines = Get-Content $hit.Path
+        $raw = $hit.Line.Trim()
+        $hitLineNo = $hit.LineNumber
+        while ($raw -match '\\$' -and $hitLineNo -lt $allLines.Count) {
+            $raw = $raw.TrimEnd('\') + ' ' + $allLines[$hitLineNo].Trim()
+            $hitLineNo++
+        }
+        if ($raw -match '^#\s*define\s+' + [regex]::Escape($id) + '\s*\(') {
+            # Function-like: keep the defining line verbatim (types are
+            # macro-dependent, never guessed). Emitted in both sides.
+            $line = ($raw -replace '^#\s*define\s+', '#define ')
+            return [PSCustomObject]@{ Name = $id; Kind = 'function-like'; Value = $line; File = $leaf; Line = $hitLineNo; Resolved = $true }
         }
         else {
-            $macroDefs += [PSCustomObject]@{ Name = $m; Kind = $null; Value = $null; File = $null; Line = $null; Resolved = $false }
+            $val = ($raw -replace ('#\s*define\s+' + [regex]::Escape($id) + '\s*'), '').Trim()
+            return [PSCustomObject]@{ Name = $id; Kind = 'object-like'; Value = $val; File = $leaf; Line = $hitLineNo; Resolved = $true }
         }
     }
+
+    $bodyIds = New-Object System.Collections.Generic.SortedSet[string]
+    foreach ($mm in [regex]::Matches($bodyText, '\b[A-Z][A-Z0-9_]{2,}\b')) { [void]$bodyIds.Add($mm.Value) }
+
+    $allDefs = @{}
+    $frontier = New-Object System.Collections.Generic.SortedSet[string]
+    foreach ($m in $bodyIds) { [void]$frontier.Add($m) }
+    $seen = New-Object System.Collections.Generic.SortedSet[string]
+    $guard = 0
+    while ($frontier.Count -gt 0 -and $guard -lt 40) {
+        $guard++
+        $next = New-Object System.Collections.Generic.SortedSet[string]
+        foreach ($m in $frontier) {
+            if ($seen.Contains($m)) { continue }
+            [void]$seen.Add($m)
+            $def = Resolve-MacroDef $m
+            $allDefs[$m] = $def
+            if (-not $def.Resolved) { continue }
+            foreach ($mm in [regex]::Matches($def.Value, '\b[A-Z][A-Z0-9_]{2,}\b')) {
+                $id = $mm.Value
+                if ($id -ne $m -and -not $seen.Contains($id)) { [void]$next.Add($id) }
+            }
+        }
+        $frontier = $next
+    }
+
+    # Emit in dependency order (deps before dependents), alphabetical within
+    # levels, to tolerate cycles without looping forever.
+    $deps = @{}
+    foreach ($k in $allDefs.Keys) {
+        $d = [System.Collections.Generic.HashSet[string]]::new()
+        if ($allDefs[$k].Resolved) {
+            foreach ($mm in [regex]::Matches($allDefs[$k].Value, '\b[A-Z][A-Z0-9_]{2,}\b')) {
+                $id = $mm.Value
+                if ($id -ne $k -and $allDefs.ContainsKey($id)) { [void]$d.Add($id) }
+            }
+        }
+        $deps[$k] = $d
+    }
+    $ordered = @()
+    $emitted = New-Object System.Collections.Generic.HashSet[string]
+    $done = @{}
+    foreach ($k in @($allDefs.Keys | Sort-Object)) {
+        $stack = @($k); $seenTmp = New-Object System.Collections.Generic.HashSet[string]
+        while ($stack.Count -gt 0) {
+            $cur = $stack[$stack.Count - 1]
+            if ($seenTmp.Contains($cur)) { $stack = @($stack | Where-Object { $_ -ne $cur }); break }
+            if ($emitted.Contains($cur)) { $stack = @($stack | Where-Object { $_ -ne $cur }); continue }
+            [void]$seenTmp.Add($cur)
+            $found = $false
+            foreach ($d in $deps[$cur]) {
+                if (-not $emitted.Contains($d)) { $stack += $d; $found = $true; break }
+            }
+            if (-not $found) { $ordered += $allDefs[$cur]; [void]$emitted.Add($cur); $stack = @($stack | Where-Object { $_ -ne $cur }) }
+        }
+    }
+    # Defensive: any unemitted (cycle) items still land, alphabetical.
+    foreach ($k in @($allDefs.Keys | Sort-Object)) {
+        if (-not $emitted.Contains($k)) { $ordered += $allDefs[$k]; [void]$emitted.Add($k) }
+    }
+    $macroDefs = @($ordered)
 
     # Strip a leading 'static' from the signature so the output has external
     # linkage for the harness driver. Only the signature line is touched.
