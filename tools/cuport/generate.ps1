@@ -55,6 +55,15 @@ function Resolve-FunctionSource {
             if ($found) { $hit = $found; break }
         }
         if ($null -eq $hit) {
+            $enumPat = '^\s*' + [regex]::Escape($id) + '\s*=\s*(-?\d+)\s*,?\s*(?://|$)'
+            foreach ($df in $defFiles) {
+                $enumHit = Select-String -Path $df.FullName -Pattern $enumPat | Select-Object -First 1
+                if ($enumHit) {
+                    $leaf = Split-Path $enumHit.Path -Leaf
+                    $val = [regex]::Match($enumHit.Line, '=\s*(-?\d+)').Groups[1].Value
+                    return [PSCustomObject]@{ Name = $id; Kind = 'enum-constant'; Value = $val; File = $leaf; Line = $enumHit.LineNumber; Resolved = $true }
+                }
+            }
             return [PSCustomObject]@{ Name = $id; Kind = $null; Value = $null; File = $null; Line = $null; Resolved = $false }
         }
         $leaf = Split-Path $hit.Path -Leaf
@@ -66,8 +75,6 @@ function Resolve-FunctionSource {
             $hitLineNo++
         }
         if ($raw -match '^#\s*define\s+' + [regex]::Escape($id) + '\s*\(') {
-            # Function-like: keep the defining line verbatim (types are
-            # macro-dependent, never guessed). Emitted in both sides.
             $line = ($raw -replace '^#\s*define\s+', '#define ')
             return [PSCustomObject]@{ Name = $id; Kind = 'function-like'; Value = $line; File = $leaf; Line = $hitLineNo; Resolved = $true }
         }
@@ -77,12 +84,12 @@ function Resolve-FunctionSource {
         }
     }
 
-    $bodyIds = New-Object System.Collections.Generic.SortedSet[string]
-    foreach ($mm in [regex]::Matches($bodyText, '\b[A-Z][A-Z0-9_]{2,}\b')) { [void]$bodyIds.Add($mm.Value) }
+    $macroIds = New-Object System.Collections.Generic.SortedSet[string]
+    foreach ($mm in [regex]::Matches($bodyText, '\b[A-Z][A-Z0-9_]{2,}\b')) { [void]$macroIds.Add($mm.Value) }
 
     $allDefs = @{}
     $frontier = New-Object System.Collections.Generic.SortedSet[string]
-    foreach ($m in $bodyIds) { [void]$frontier.Add($m) }
+    foreach ($m in $macroIds) { [void]$frontier.Add($m) }
     $seen = New-Object System.Collections.Generic.SortedSet[string]
     $guard = 0
     while ($frontier.Count -gt 0 -and $guard -lt 40) {
@@ -255,6 +262,17 @@ if ($SelfTest) {
         }
         elseif ($fn -notmatch '#\s*define\s+AOMMAX\s*\(') {
             $fail = 'function-like macro AOMMAX not emitted verbatim as #define'
+        }
+    }
+    if ($null -eq $fail) {
+        # Enum constant resolution (svt_aom_get_tpl_group_level uses ENC_M5/M8):
+        # must emit the constant as a constexpr int, not an unresolved comment.
+        $enumOut = Generate-CppCandidate -Name 'svt_aom_get_tpl_group_level'
+        if ($null -eq $enumOut -or $enumOut.Length -lt 10) {
+            $fail = 'generator produced no candidate for svt_aom_get_tpl_group_level'
+        }
+        elseif ($enumOut -notmatch 'constexpr int ENC_M5 = 5\b') {
+            $fail = 'enum constant ENC_M5 not emitted as constexpr int = 5'
         }
     }
     if ($fail) {
