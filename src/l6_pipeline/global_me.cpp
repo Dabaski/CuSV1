@@ -76,10 +76,12 @@ std::int64_t refSad(const std::uint8_t* frmY, int frmStride, const std::uint8_t*
     return sad;
 }
 
-// global_motion.c:239-337 correspondence_from_mvs, the MV_8x8 arm for the
-// 64x64 single-b64 cell (all 8x8 PUs of the landed P2-5 ME results). The
-// frame is a single b64; the loops keep the reference shape so the other
-// MV_* levels remain a direct extension.
+// global_motion.c:239-337 correspondence_from_mvs, the MV_64x64/32x32/16x16/8x8
+// paths for the 64x64 single-b64 cell (all PUs of the landed P2-5 ME results).
+// The frame is a single b64; the loops keep the reference shape. The
+// !enable_me_8x8 / !enable_me_16x16 n_idx conversion (me_idx_85_8x8_to_16x16
+// / me_idx_16x16_to_parent_32x32) applies when the window came from a
+// non-8x8-MEd ME results set.
 int correspondenceFromMvs(const GmMeView& me, int mvSearchLvl,
                           l17_inter::Correspondence* correspondences) {
     int count = 0;
@@ -101,7 +103,17 @@ int correspondenceFromMvs(const GmMeView& me, int mvSearchLvl,
                     (b64Y * me.b64Size) + (i / blocksPerLine) * blockSize >= me.alignedHeight) {
                     continue;
                 }
-                const int nIdx = startingNIdx + i;
+                int nIdx = startingNIdx + i;
+                if (!me.enableMe8x8) {
+                    if (nIdx >= motion::kMaxSb64PuCountNo8x8) {
+                        nIdx = motion::meIdx85To16x16Conversion[nIdx - motion::kMaxSb64PuCountNo8x8];
+                    }
+                    if (!me.enableMe16x16) {
+                        if (nIdx >= motion::kMaxSb64PuCountWo16x16) {
+                            nIdx = motion::meIdx16x16ToParent32x32Conversion[nIdx - motion::kMaxSb64PuCountWo16x16];
+                        }
+                    }
+                }
                 const std::uint8_t totalMeCnt = me.totalMeCandidateIndex[nIdx];
                 const motion::MeCandidate* meCandArray = &me.meCandidateArray[nIdx * me.maxCand];
                 motion::Mv mv{};
@@ -155,6 +167,34 @@ void upscaleWmParams(motion::amvp::WarpedMotionParams* wm, int scaleFactor) {
 }
 
 }  // namespace
+
+// gm_compute_correspondence (global_motion.c:341-361): the correspondence-method
+// gate. CORNERS (4) needs the unported fast9 detector; the MV_* methods
+// (0..3) call correspondence_from_mvs. The reference asserts the range and
+// falls through to correspondence_from_mvs on the MV path; the port keeps the
+// same shape and returns 0 for CORNERS, matching the current named
+// limitation of the caller.
+int gmComputeCorrespondence(int correspondenceMethod, const GmMeView& me,
+                            l17_inter::Correspondence* correspondences) {
+    if (correspondenceMethod == 4) {  // CORNERS - unported fast9 detector
+        return 0;
+    }
+    return correspondenceFromMvs(me, correspondenceMethod, correspondences);
+}
+
+// determine_gm_params (global_motion.c:364-368): the reference's ransac
+// wrapper - determines the params for the GM type via ransac. The port's
+// ransacInternal never sets *memAllocFailed (named deviation in l17_inter);
+// the parameter is forwarded as-is and may be null.
+bool determineGmParams(l17_inter::TransformationType type,
+                       l17_inter::MotionModel* paramsByMotion,
+                       int numMotions,
+                       l17_inter::Correspondence* correspondences,
+                       int numCorrespondences,
+                       bool* memAllocFailed) {
+    return l17_inter::svtAomRansac(correspondences, numCorrespondences, type, paramsByMotion, numMotions,
+                                   memAllocFailed);
+}
 
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv) {
     *c = GmControls{};
@@ -234,15 +274,9 @@ void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::ui
     }
     if (level == 0) return;
 
-    if (ctrls.correspondenceMethod != kMv8x8) {
-        // CORNERS correspondence needs the unported fast9 detector; other
-        // MV_* levels are a direct extension of the MV_8x8 loop. Named
-        // limitation of P2-14a.
-        return;
-    }
     std::vector<l17_inter::Correspondence> correspondences((size_t)64 * b64TotalCount);
     out->numCorrespondences =
-        correspondenceFromMvs(me, ctrls.correspondenceMethod, correspondences.data());
+        gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
     if (out->numCorrespondences <= 0) return;
 
     // compute_global_motion (global_me.c:320-450).
@@ -274,10 +308,8 @@ void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::ui
     // loop.
     for (int model = ctrls.searchStartModel; model <= ctrls.searchEndModel; ++model) {
         std::int64_t bestWarpError = INT64_MAX;
-        bool memFailed = false;
-        l17_inter::svtAomRansac(correspondences.data(), out->numCorrespondences,
-                                (l17_inter::TransformationType)model, paramsByMotion, kRansacNumMotions,
-                                &memFailed);
+        determineGmParams((l17_inter::TransformationType)model, paramsByMotion, kRansacNumMotions,
+                          correspondences.data(), out->numCorrespondences, nullptr);
         for (int i = 0; i < kRansacNumMotions; ++i) {
             if (paramsByMotion[i].num_inliers == 0) continue;
             motion::amvp::WarpedMotionParams tmpWm{};

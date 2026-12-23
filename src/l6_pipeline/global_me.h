@@ -23,14 +23,17 @@
 // rfn_early_exit 1, skip_identity 1, bypass_based_on_me 1.
 // Named limitation: the CORNERS correspondence path (correspondence_from_
 // corners) needs svt_av1_fast_corner_detect's fast9 detector
-// (third_party/fastfeat/fast_9.c, unported); it is not exercised here. The
-// MV-based path is a reference path in its own right (gm_level 3/4).
+// (third_party/fastfeat/fast_9.c, unported); it returns 0 via
+// gmComputeCorrespondence. The MV-based paths (MV_64x64/32x32/16x16/8x8)
+// are all ported; the !enable_me_8x8 / !enable_me_16x16 n_idx conversion
+// is applied (meIdx85To16x16Conversion / meIdx16x16ToParent32x32Conversion).
 #pragma once
 
 #include <cstdint>
 
 #include "amvp.h"
 #include "motion_search.h"
+#include <ransac.h>
 
 namespace pipeline {
 
@@ -77,6 +80,13 @@ struct GmMeView {
     std::int32_t alignedWidth;
     std::int32_t alignedHeight;
     std::uint32_t b64TotalCount;
+    // pcs->enable_me_8x8 / enable_me_16x16 (me_context.h / me_sb_results.h):
+    // the !enable_me_8x8 arm applies meIdx85To16x16Conversion to n_idx >= 21
+    // before the 16x16-window lookup; the !enable_me_16x16 arm applies
+    // meIdx16x16ToParent32x32Conversion to n_idx >= 5. Default true (the
+    // P2-5 single-b64 MV_8x8 path).
+    std::uint8_t enableMe8x8 = 1;
+    std::uint8_t enableMe16x16 = 1;
 };
 
 // The estimation outcome: the estimated model, the post-set_global_motion_field
@@ -90,6 +100,29 @@ struct GmResult {
     int numCorrespondences;
     std::int64_t refSad;
 };
+
+// gm_compute_correspondence (global_motion.c:341-361): the reference's
+// correspondence-method gate. The MV_* methods (MV_64x64=0 .. MV_8x8=3)
+// write correspondences via correspondence_from_mvs. CORNERS needs the
+// unported svt_av1_fast_corner_detect fast9 detector (named limitation of
+// P2-14a; fastfeat is not landed), so the CORNERS path returns 0.
+// Returns the number of correspondences written into out.
+int gmComputeCorrespondence(int correspondenceMethod, const GmMeView& me,
+                            l17_inter::Correspondence* correspondences);
+
+// determine_gm_params (global_motion.c:364-368): the reference's ransac
+// wrapper - takes the input correspondences and determines the params for the
+// GM type. The caller (estimateGlobalMotion's model loop) supplies the
+// model array; the wrapper does NOT allocate inliers.
+// Returns true on success (at least one motion found). memAllocFailed is
+// not used by the port (std::vector throws on failure instead of writing
+// the flag, per the l17_inter ransac.cpp named deviation).
+bool determineGmParams(l17_inter::TransformationType type,
+                       l17_inter::MotionModel* paramsByMotion,
+                       int numMotions,
+                       l17_inter::Correspondence* correspondences,
+                       int numCorrespondences,
+                       bool* memAllocFailed);
 
 // svt_aom_global_motion_estimation for one reference frame (same-size P2
 // cell): current source frame vs reference source frame. totalMeSad is the
