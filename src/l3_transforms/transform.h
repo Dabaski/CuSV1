@@ -776,6 +776,14 @@ void quantizeFp64x64Token(const std::int32_t* coeff, const QuantTables& tables,
                           const std::int16_t* scan, std::int32_t* qcoeff, std::int32_t* dqcoeff,
                           std::uint16_t* eob);
 
+// FS5d: the host wrapper around the GPU quant_dequant_64x64_token kernel.
+// Launches the 1024-position token kernel (1 block, 1024 threads, pos = t) and
+// writes the 1024-position qc/dq/eob - the GPU twin of quantizeFp64x64Token,
+// bit-exact against it (the l3 GPU test pins the pair).
+void quantDequant64x64Token(const std::int32_t* coeff, const QuantTables& tables,
+                            const std::int16_t* scan, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                            std::uint16_t* eob);
+
 // default (up-right diagonal) scan for 64x64, same svt_aom_init_iscan formula
 // (coefficients.c:345-363) at W=H=64
 void defaultScan64x64(std::int16_t scan[4096]);

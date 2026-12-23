@@ -1796,8 +1796,13 @@ void encodeFrameRecon64x64Q(const pixels::Plane& src, pixels::Plane& recon, std:
     const int gridH = src.height() / 64;
     transforms::QuantTables qt;
     transforms::buildQuantTables(qindex, qt);
-    std::int16_t scan[4096];
-    transforms::defaultScan64x64(scan);
+    // FS5d: the TX_64X64 token domain (the FS2 scan contract) - the fwd64
+    // output's top-left 32x32 is compacted into a 32-wide buffer, quantized
+    // at n_coeffs=1024 with the 1024-position token scan, and the inverse
+    // consumes the compacted dqcoeff expanded back into the 64-wide zeroed
+    // array (inv_transforms.c:2615-2628).
+    std::int16_t scan[1024];
+    transforms::defaultScan32x32(scan);
     for (int by = 0; by < gridH; ++by) {
         for (int bx = 0; bx < gridW; ++bx) {
             const int px = bx * 64;
@@ -1836,15 +1841,22 @@ void encodeFrameRecon64x64Q(const pixels::Plane& src, pixels::Plane& recon, std:
             const transforms::TxType dTx = reconQTxType(mode, qindex, (int)entropy::TX_64X64);
             std::int32_t cb[4096] = {0};
             transforms::fwdTxfm2d64x64(residual, cb, 64, dTx);
-            std::int32_t qc[4096] = {0};
-            std::int32_t dq[4096] = {0};
-            std::uint16_t eob = 0;
-            transforms::quantizeFp64x64(cb, qt, scan, qc, dq, &eob);
-            for (int i = 0; i < 4096; ++i) coeffs[(by * gridW + bx) * 4096 + i] = qc[i];
+            std::int32_t cbTok[1024] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
+            std::int32_t qcTok[1024] = {0};
+            std::int32_t dqTok[1024] = {0};
+            std::uint16_t eobTok = 0;
+            transforms::quantizeFp64x64Token(cbTok, qt, scan, qcTok, dqTok, &eobTok);
+            for (int i = 0; i < 1024; ++i) coeffs[(by * gridW + bx) * 4096 + i] = qcTok[i];
+            for (int i = 1024; i < 4096; ++i) coeffs[(by * gridW + bx) * 4096 + i] = 0;
 
             std::uint8_t blk[4096] = {0};
             for (int i = 0; i < 4096; ++i) blk[i] = pred[i];
-            transforms::invTxfm2dAdd64x64(dq, blk, 64, dTx);
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+            transforms::invTxfm2dAdd64x64(dq64, blk, 64, dTx);
             for (int y = 0; y < 64; ++y)
                 for (int x = 0; x < 64; ++x) recon.at(px + x, py + y) = blk[y * 64 + x];
         }
@@ -1852,8 +1864,9 @@ void encodeFrameRecon64x64Q(const pixels::Plane& src, pixels::Plane& recon, std:
 }
 
 // L9: D2 policy loop at 64x64 with the FP quantizer wired at a fixed qindex
-// (log_scale 2). SCAN POLICY IS OURS: fixed defaultScan64x64 for every block
-// (see encodeFrameAuto4x4Q); SVT selects per mode/tx type via get_scan_order.
+// (log_scale 2). SCAN POLICY IS OURS: the TX_64X64 token scan (defaultScan32x32 over the
+// compacted 32-wide quadrant) for every block (see encodeFrameAuto4x4Q); SVT
+// selects per mode/tx type via get_scan_order.
 void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::int32_t* coeffs,
                            std::uint8_t* modes, std::int32_t qindex,
                            entropy::AomWriter* w, entropy::EcFrameContext* fc,
@@ -1879,8 +1892,13 @@ void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::
     memset(pLeftRun, INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
     transforms::QuantTables qt;
     transforms::buildQuantTables(qindex, qt);
-    std::int16_t scan[4096];
-    transforms::defaultScan64x64(scan);
+    // FS5d: the TX_64X64 token domain (the FS2 scan contract) - the fwd64
+    // output's top-left 32x32 is compacted into a 32-wide buffer, quantized
+    // at n_coeffs=1024 with the 1024-position token scan, and the inverse
+    // consumes the compacted dqcoeff expanded back into the 64-wide zeroed
+    // array (inv_transforms.c:2615-2628).
+    std::int16_t scan[1024];
+    transforms::defaultScan32x32(scan);
     for (int by = 0; by < gridH; ++by) {
         for (int bx = 0; bx < gridW; ++bx) {
             const int px = bx * 64;
@@ -1934,48 +1952,22 @@ void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::
             const transforms::TxType dTx = d.txType;
             std::int32_t cb[4096] = {0};
             transforms::fwdTxfm2d64x64(residual, cb, 64, dTx);
-            std::int32_t qc[4096] = {0};
-            std::int32_t dq[4096] = {0};
-            std::uint16_t eob = 0;
-
-            // FS4: the emission case runs the TX_64X64 SCAN CONTRACT (the FS2
-            // settle): the fwd64 output's top-left 32x32 is COMPACTED into a
-            // 32-wide buffer (the vendored fwd wrapper,
-            // transforms.c:2700-2707), quantized at n_coeffs=1024 with the
-            // normative 1024-position token scan, and the inverse consumes
-            // the COMPACTED dqcoeff expanded back into the 64-wide zeroed
-            // array (inv_transforms.c:2615-2628). The legacy (non-emission)
-            // callers keep the 4096-wide facade path (the GPU twin pins it).
+            std::int32_t cbTok[1024] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
             std::int32_t qcTok[1024] = {0};
             std::int32_t dqTok[1024] = {0};
             std::uint16_t eobTok = 0;
-            if (w && fc && na) {
-                std::int32_t cbTok[1024] = {0};
-                for (int r = 0; r < 32; ++r)
-                    for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
-                std::int16_t scanTok[1024];
-                transforms::defaultScan32x32(scanTok);
-                transforms::quantizeFp64x64Token(cbTok, qt, scanTok, qcTok, dqTok, &eobTok);
-            } else {
-                transforms::quantizeFp64x64(cb, qt, scan, qc, dq, &eob);
-            }
-            if (w && fc && na) {
-                for (int i = 0; i < 1024; ++i) coeffs[(by * gridW + bx) * 4096 + i] = qcTok[i];
-                for (int i = 1024; i < 4096; ++i) coeffs[(by * gridW + bx) * 4096 + i] = 0;
-            } else {
-                for (int i = 0; i < 4096; ++i) coeffs[(by * gridW + bx) * 4096 + i] = qc[i];
-            }
+            transforms::quantizeFp64x64Token(cbTok, qt, scan, qcTok, dqTok, &eobTok);
+            for (int i = 0; i < 1024; ++i) coeffs[(by * gridW + bx) * 4096 + i] = qcTok[i];
+            for (int i = 1024; i < 4096; ++i) coeffs[(by * gridW + bx) * 4096 + i] = 0;
 
             std::uint8_t blk[4096] = {0};
             for (int i = 0; i < 4096; ++i) blk[i] = pred[i];
-            if (w && fc && na) {
-                std::int32_t dq64[4096] = {0};
-                for (int r = 0; r < 32; ++r)
-                    for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
-                transforms::invTxfm2dAdd64x64(dq64, blk, 64, dTx);
-            } else {
-                transforms::invTxfm2dAdd64x64(dq, blk, 64, dTx);
-            }
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+            transforms::invTxfm2dAdd64x64(dq64, blk, 64, dTx);
             for (int y = 0; y < 64; ++y)
                 for (int x = 0; x < 64; ++x) recon.at(px + x, py + y) = blk[y * 64 + x];
 
@@ -1996,9 +1988,7 @@ void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::
                 entropy::writeKfLumaMode(w, fc, entropy::BLOCK_64X64,
                                          static_cast<entropy::PredictionMode>(d.mode), topCtx,
                                          leftCtx, d.angleDelta);
-                std::int16_t scanTok[1024];
-                transforms::defaultScan32x32(scanTok);
-                entropy::writeBlockCoeffs(w, fc, na, qcTok, scanTok, entropy::TX_64X64,
+                entropy::writeBlockCoeffs(w, fc, na, qcTok, scan, entropy::TX_64X64,
                                           entropy::BLOCK_64X64, eobTok, by * 16, bx * 16, 1,
                                           static_cast<entropy::PredictionMode>(d.mode),
                                           entropy::COMPONENT_LUMA, static_cast<entropy::TxType>((int)dTx), qindex);
@@ -2256,14 +2246,14 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                 transforms::fwdTxfm2d64x64(residual, cb, lumaB, lTx);
             }
             if (lumaB == 64) {
-                if (w && fc) {
-                    std::int32_t cbTok[1024] = {0};
-                    for (int r = 0; r < 32; ++r)
-                        for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
-                    transforms::quantizeFp64x64Token(cbTok, qt, lscan, qc, dq, &eob);
-                } else {
-                    transforms::quantizeFp64x64(cb, qt, lscan, qc, dq, &eob);
-                }
+                // FS5d: the TX_64X64 token domain (the FS2 scan contract) -
+                // the fwd64 output's top-left 32x32 is compacted into a
+                // 32-wide buffer, quantized at n_coeffs=1024 with the
+                // 1024-position token scan (lscan = defaultScan32x32).
+                std::int32_t cbTok[1024] = {0};
+                for (int r = 0; r < 32; ++r)
+                    for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
+                transforms::quantizeFp64x64Token(cbTok, qt, lscan, qc, dq, &eob);
             }
             for (int i = 0; i < lumaB * lumaB; ++i) coeffsY[bidx * lumaB * lumaB + i] = qc[i];
             eobsY[bidx] = eob;
@@ -2506,9 +2496,9 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                             crecon.at(uvX + x, uvY + y) = cPred[y * uvB + x];
                 }
             }
-            if (lumaB == 64 && w && fc) {
-                // the emission-domain dq expansion before inv64 (the FS2/FS5d
-                // contract)
+            if (lumaB == 64) {
+                // FS5d: the emission-domain dq expansion before inv64 (the
+                // FS2/FS5d contract)
                 std::int32_t dq64[4096] = {0};
                 for (int r = 0; r < 32; ++r)
                     for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
@@ -2523,7 +2513,6 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                 if (lumaB == 8) transforms::invTxfm2dAdd8x8(dq, blk, lumaB, lTx);
                 else if (lumaB == 16) transforms::invTxfm2dAdd16x16(dq, blk, lumaB, lTx);
                 else if (lumaB == 32) transforms::invTxfm2dAdd32x32(dq, blk, lumaB, lTx);
-                else transforms::invTxfm2dAdd64x64(dq, blk, lumaB, lTx);
                 for (int y = 0; y < lumaB; ++y)
                     for (int x = 0; x < lumaB; ++x) reconY.at(px + x, py + y) = blk[y * lumaB + x];
             }

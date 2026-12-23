@@ -4727,8 +4727,11 @@ TEST_CASE("gpu frame auto 64x64 with quantization matches host encodeFrameAuto64
 
     transforms::QuantTables qt;
     transforms::buildQuantTables(100, qt);
-    std::int16_t scan[4096];
-    transforms::defaultScan64x64(scan);
+    // FS5d: the TX_64X64 token domain (the FS2 scan contract) - the fwd64
+    // output's top-left 32x32 is compacted, quantized at n_coeffs=1024, and
+    // expanded back for the inv64.
+    std::int16_t scan[1024];
+    transforms::defaultScan32x32(scan);
 
     const std::string ptxPred = *gpurt::compileToPtx(intra::predictBlock64x64CuSource(), "compute_61");
     const std::vector<std::string> pn = gpurt::ptxEntryNames(ptxPred);
@@ -4741,7 +4744,7 @@ TEST_CASE("gpu frame auto 64x64 with quantization matches host encodeFrameAuto64
     gpurt::Kernel kTx(ptxTx, *std::find(tn.begin(), tn.end(), "fwd_txfm_2d_64x64"));
     const std::string ptxQ = *gpurt::compileToPtx(transforms::quantCuSource(), "compute_61");
     const std::vector<std::string> qn = gpurt::ptxEntryNames(ptxQ);
-    gpurt::Kernel kQuant(ptxQ, *std::find(qn.begin(), qn.end(), "quant_dequant_64x64"));
+    gpurt::Kernel kQuant(ptxQ, *std::find(qn.begin(), qn.end(), "quant_dequant_64x64_token"));
     const std::string ptxInv = *gpurt::compileToPtx(transforms::invTxfmCuSource(), "compute_61");
     const std::vector<std::string> inames = gpurt::ptxEntryNames(ptxInv);
     gpurt::Kernel kInv(ptxInv, *std::find(inames.begin(), inames.end(), "inv_txfm_2d_add_64x64"));
@@ -4752,8 +4755,10 @@ TEST_CASE("gpu frame auto 64x64 with quantization matches host encodeFrameAuto64
     gpurt::DeviceBuffer dResidual(4096 * sizeof(std::int16_t));
     gpurt::DeviceBuffer dBlkCoeffs(4096 * sizeof(std::int32_t));
     gpurt::DeviceBuffer dPred(4096);
-    gpurt::DeviceBuffer dQcoeffs(4096 * sizeof(std::int32_t));
-    gpurt::DeviceBuffer dDqcoeffs(4096 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dCoeff(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dQcoeffs(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dDqcoeffs(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dDq64(4096 * sizeof(std::int32_t));
     gpurt::DeviceBuffer dEob(sizeof(std::uint16_t));
     gpurt::DeviceBuffer dQuantFp(sizeof(qt.quantFp));
     gpurt::DeviceBuffer dDequant(sizeof(qt.dequant));
@@ -4904,6 +4909,17 @@ TEST_CASE("gpu frame auto 64x64 with quantization matches host encodeFrameAuto64
             void* argsTx[] = {&pResidual, &pFwdStride, &pType, &pBlkCoeffs};
             kTx.launch(1, 1, 64, 1, argsTx);
 
+            // FS5d: compact the fwd64 output's top-left 32x32 into the 1024
+            // token domain, then run the token kernel (1 block, 1024 threads,
+            // pos = t).
+            std::int32_t blkFull[4096] = {0};
+            dBlkCoeffs.downloadTo(blkFull, sizeof(blkFull));
+            std::int32_t cbTok[1024] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = blkFull[r * 64 + c];
+            dCoeff.uploadFrom(cbTok, sizeof(cbTok));
+
+            CUdeviceptr pCoeff = dCoeff.get();
             CUdeviceptr pQuantFp = dQuantFp.get();
             CUdeviceptr pDequant = dDequant.get();
             CUdeviceptr pRoundFp = dRoundFp.get();
@@ -4911,15 +4927,26 @@ TEST_CASE("gpu frame auto 64x64 with quantization matches host encodeFrameAuto64
             CUdeviceptr pQcoeffs = dQcoeffs.get();
             CUdeviceptr pDqcoeffs = dDqcoeffs.get();
             CUdeviceptr pEob = dEob.get();
-            void* argsQuant[] = {&pBlkCoeffs, &pQuantFp, &pDequant, &pRoundFp, &pScan,
+            void* argsQuant[] = {&pCoeff, &pQuantFp, &pDequant, &pRoundFp, &pScan,
                                  &pQcoeffs, &pDqcoeffs, &pEob};
             kQuant.launch(1, 1, 1024, 1, argsQuant);
-            std::int32_t blkQ[4096] = {0};
+            std::int32_t blkQ[1024] = {0};
+            std::int32_t blkDq[1024] = {0};
             dQcoeffs.downloadTo(blkQ, sizeof(blkQ));
-            for (int i = 0; i < 4096; ++i) coeffsGot[(by * 2 + bx) * 4096 + i] = blkQ[i];
+            dDqcoeffs.downloadTo(blkDq, sizeof(blkDq));
+            for (int i = 0; i < 1024; ++i) coeffsGot[(by * 2 + bx) * 4096 + i] = blkQ[i];
+            for (int i = 1024; i < 4096; ++i) coeffsGot[(by * 2 + bx) * 4096 + i] = 0;
+
+            // FS5d: expand the compacted dqcoeff back into the 64-wide zeroed
+            // array before inv64 (the FS2 contract).
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = blkDq[r * 32 + c];
+            dDq64.uploadFrom(dq64, sizeof(dq64));
 
             CUdeviceptr pInvStride = dInvStride.get();
-            void* argsInv[] = {&pDqcoeffs, &pType, &pPred, &pInvStride};
+            CUdeviceptr pDq64 = dDq64.get();
+            void* argsInv[] = {&pDq64, &pType, &pPred, &pInvStride};
             kInv.launch(1, 1, 64, 1, argsInv);
 
             std::uint8_t blkRecon[4096] = {0};

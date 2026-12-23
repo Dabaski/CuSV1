@@ -1,5 +1,9 @@
 #include "transform.h"
+#include <algorithm>
 #include <cassert>
+#include <stdexcept>
+
+#include <gpurt.h>
 
 namespace transforms {
 
@@ -9853,6 +9857,52 @@ void quantizeFp64x64Token(const std::int32_t* coeff, const QuantTables& tables,
     quantizeFpN(coeff, tables, scan, 1024, 2, qcoeff, dqcoeff, eob);
 }
 
+// FS5d: host wrapper around the GPU quant_dequant_64x64_token kernel. The
+// 1024-position token kernel is the GPU twin of quantizeFp64x64Token; the l3
+// GPU test pins bit-parity of the pair. Per-call DeviceBuffer set (the
+// static gpurt context is shared).
+void quantDequant64x64Token(const std::int32_t* coeff, const QuantTables& tables,
+                            const std::int16_t* scan, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                            std::uint16_t* eob) {
+    gpurt::GpuContext ctx;
+    const std::string ptx = *gpurt::compileToPtx(quantCuSource(), "compute_61");
+    const std::vector<std::string> names = gpurt::ptxEntryNames(ptx);
+    const auto it = std::find(names.begin(), names.end(), "quant_dequant_64x64_token");
+    if (it == names.end()) {
+        throw std::runtime_error("quant_dequant_64x64_token entry missing from PTX");
+    }
+    gpurt::Kernel k(ptx, *it);
+
+    gpurt::DeviceBuffer dCoeff(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dQuantFp(sizeof(tables.quantFp));
+    gpurt::DeviceBuffer dDequant(sizeof(tables.dequant));
+    gpurt::DeviceBuffer dRoundFp(sizeof(tables.roundFp));
+    gpurt::DeviceBuffer dScan(1024 * sizeof(std::int16_t));
+    gpurt::DeviceBuffer dQcoeff(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dDqcoeff(1024 * sizeof(std::int32_t));
+    gpurt::DeviceBuffer dEob(sizeof(std::uint16_t));
+    dCoeff.uploadFrom(coeff, 1024 * sizeof(std::int32_t));
+    dQuantFp.uploadFrom(tables.quantFp, sizeof(tables.quantFp));
+    dDequant.uploadFrom(tables.dequant, sizeof(tables.dequant));
+    dRoundFp.uploadFrom(tables.roundFp, sizeof(tables.roundFp));
+    dScan.uploadFrom(scan, 1024 * sizeof(std::int16_t));
+
+    CUdeviceptr pCoeff = dCoeff.get();
+    CUdeviceptr pQuantFp = dQuantFp.get();
+    CUdeviceptr pDequant = dDequant.get();
+    CUdeviceptr pRoundFp = dRoundFp.get();
+    CUdeviceptr pScan = dScan.get();
+    CUdeviceptr pQcoeff = dQcoeff.get();
+    CUdeviceptr pDqcoeff = dDqcoeff.get();
+    CUdeviceptr pEob = dEob.get();
+    void* args[] = {&pCoeff, &pQuantFp, &pDequant, &pRoundFp, &pScan, &pQcoeff, &pDqcoeff, &pEob};
+    k.launch(1, 1, 1024, 1, args);
+
+    dQcoeff.downloadTo(qcoeff, 1024 * sizeof(std::int32_t));
+    dDqcoeff.downloadTo(dqcoeff, 1024 * sizeof(std::int32_t));
+    dEob.downloadTo(eob, sizeof(std::uint16_t));
+}
+
 // default (up-right diagonal) scan for 64x64, svt_aom_init_iscan formula
 // (coefficients.c:345-363) at W=H=64
 void defaultScan64x64(std::int16_t scan[4096]) {
@@ -10141,6 +10191,50 @@ extern "C" __global__ void quant_dequant_64x64(const int* coeff, const short* qu
         if (tmp32 && pos > bestPos) bestPos = pos;
     }
     eobPos[t] = bestPos;
+    __syncthreads();
+    if (t == 0) {
+        int m = -1;
+        for (int i = 0; i < 1024; ++i) {
+            if (eobPos[i] > m) m = eobPos[i];
+        }
+        *eob = (unsigned short)(m + 1);
+    }
+}
+
+// TX_64X64 entry (FS5d): the 1024-position TOKEN-domain kernel - same fp
+// helper at log_scale 2 (av1_get_tx_scale_tab[TX_64X64] = 2, full_loop.c:22),
+// but n_coeffs=1024 over the compacted top-left 32x32 quadrant (the FS4
+// emission domain; full_loop.c:1262 / inv_transforms.h:129-137). 1024 threads,
+// thread t = scan position t (pos = t, no k-loop); eobPos[1024] shared (4096 B).
+extern "C" __global__ void quant_dequant_64x64_token(const int* coeff, const short* quantFp,
+                                                     const short* dequant, const short* roundFp,
+                                                     const short* scan, int* qcoeff, int* dqcoeff,
+                                                     unsigned short* eob) {
+    __shared__ int eobPos[1024];
+    const int t = threadIdx.x;
+    const int pos = t;
+    const int rc = scan[pos];
+    qcoeff[rc] = 0;
+    dqcoeff[rc] = 0;
+    const int rounding = (roundFp[rc != 0] + 3) >> 2;  // ROUND_POWER_OF_TWO(round, 2)
+    const int thresh = dequant[rc != 0];
+    const int coeffVal = coeff[rc];
+    const int coeffSign = coeffVal < 0 ? -1 : 0;
+    int absCoeff = (coeffVal ^ coeffSign) - coeffSign;
+    int tmp32 = 0;
+    if ((absCoeff << 3) >= thresh) {
+        long long clamped = absCoeff + rounding;
+        if (clamped < -32768) clamped = -32768;
+        if (clamped > 32767) clamped = 32767;
+        absCoeff = (int)clamped;
+        tmp32 = (int)((absCoeff * quantFp[rc != 0]) >> 14);
+        if (tmp32) {
+            qcoeff[rc] = (tmp32 ^ coeffSign) - coeffSign;
+            const int absDq = (int)(((long long)tmp32 * dequant[rc != 0]) >> 2);
+            dqcoeff[rc] = (absDq ^ coeffSign) - coeffSign;
+        }
+    }
+    eobPos[t] = tmp32 ? pos : -1;
     __syncthreads();
     if (t == 0) {
         int m = -1;
