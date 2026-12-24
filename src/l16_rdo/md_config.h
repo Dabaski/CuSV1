@@ -354,4 +354,182 @@ bool meBasedCdefSkip(int sliceType, std::uint8_t inRes, bool hierarchicalLevels,
                      int totRefFrameTypes, const std::int8_t* refFrameTypeArr,
                      RefObjResolver resolveRefObj);
 
+// ---------------------------------------------------------------------------
+// l16_rdo partition family (product_coding_loop.c pd0/lpd1 slices).
+// The recursive partition-tree search over lean carriers; the walls they
+// call (svt_aom_partition_rate_cost, init_block_data, md_encode_block_pd0,
+// md_encode_block_light_pd1, mode_decision_update_neighbor_arrays_pd0,
+// svt_aom_neighbor_array_unit_mode_write_pu, svt_aom_update_mi_map) travel as
+// the PartWalls function table (the RE8A/A4E wall pattern: record-only
+// callbacks in the tests). Bodies verbatim over the carriers.
+// ---------------------------------------------------------------------------
+
+// PartShape enum (definitions.h:929-937, verbatim order; PART_S = 9). Named
+// PartShape to avoid colliding with the l16_rdo::Part in md_slices2.h
+// (which carries the _MD-suffixed names for the MD ctx->shape).
+enum PartShape {
+    PART_N, PART_H, PART_V, PART_H4, PART_V4, PART_HA, PART_HB, PART_VA, PART_VB,
+    PART_S,
+};
+constexpr int kSubPartitionsSplit = 4;    // SUB_PARTITIONS_SPLIT (common_utils.c:302)
+
+// from_shape_to_part (common_utils.c:272-278, verbatim): shape -> partition.
+constexpr PartitionType kFromShapeToPart[10] = {
+    PARTITION_NONE,    // PART_N
+    PARTITION_HORZ,    // PART_H
+    PARTITION_VERT,    // PART_V
+    PARTITION_HORZ_4,  // PART_H4
+    PARTITION_VERT_4,  // PART_V4
+    PARTITION_HORZ_A,  // PART_HA
+    PARTITION_HORZ_B,  // PART_HB
+    PARTITION_VERT_A,  // PART_VA
+    PARTITION_VERT_B,  // PART_VB
+    PARTITION_SPLIT,   // PART_S
+};
+// from_part_to_shape (common_utils.c:282-284, verbatim): partition -> shape.
+constexpr PartShape kFromPartToShape[10] = {
+    PART_N, PART_H, PART_V, PART_S, PART_HA, PART_HB, PART_VA, PART_VB, PART_H4, PART_V4,
+};
+// ns_blk_offset_md (common_utils.c:269, verbatim): md_blk_arr_nsq index offset.
+constexpr std::uint32_t kNsBlkOffsetMd[9] = {0, 1, 3, 5, 9, 13, 16, 19, 22};
+// num_ns_per_shape (common_utils.c:265, verbatim).
+constexpr std::uint8_t kNumNsPerShape[9] = {1, 2, 2, 4, 4, 3, 3, 3, 3};
+// partition_context_lookup (definitions.h:1551-:1572, verbatim above/left
+// context bytes per block size).
+struct PartitionContextBytes { std::int8_t above; std::int8_t left; };
+constexpr PartitionContextBytes kPartitionContextLookup[22] = {
+    {31, 31}, {31, 30}, {30, 31}, {30, 30}, {30, 28}, {28, 30}, {28, 28},
+    {28, 24}, {24, 28}, {24, 24}, {24, 16}, {16, 24}, {16, 16}, {16, 0},
+    {0, 16},  {0, 0},   {31, 28}, {28, 31}, {30, 24}, {24, 30}, {28, 16},
+    {16, 28}
+};
+
+// neighbor_arrays.h:32-34: NEIGHBOR_ARRAY_LEFT = 0, NEIGHBOR_ARRAY_TOP = 1.
+constexpr std::uint32_t kNeighborArrayLeftMask = 1u << 0;
+constexpr std::uint32_t kNeighborArrayTopMask = 1u << 1;
+
+// MD_BIT_DEPTH_MODE (definitions.h:1857-1860): EB_8_BIT_MD = 0. The port
+// references it as the literal 0 (the landed mode_config.h also defines
+// l16_rdo::kEb8BitMd = 0; the two are byte-identical - named to keep the
+// header self-contained without an extra include).
+// lpd1 leaf index (product_coding_loop.c:10494/10496): mds->index < 3 gate
+// (inline literal - the reference uses 3 directly).
+
+// partition_mi_offset (common_utils.h:239-266): the sub-block origin +
+// sub-bsize for the nsi block of the shape. The subsize maps through the
+// landed square-only sub_size_lookup table (the port folds it to the
+// square bsizes, the sq_size window - see the named deviation).
+BlockSize partitionMiOffset(BlockSize bsize, PartShape shape, unsigned int nsi, int* miRow, int* miCol);
+
+// The BlkStruct window (coding_unit.h:159-212 consumed subset): the partition
+// search reads ->cost (pd0/lpd1) and ->block_mi.tx_depth (lpd1 txfm arm).
+struct PartBlk {
+    std::uint64_t cost = 0;
+    std::uint8_t txDepth = 0;
+};
+
+// PartPoint = PC_TREE (md_process.h:891-907): the recursion node.
+struct PartPoint {
+    BlockSize bsize = BLOCK_64X64;
+    PartitionType partition = PARTITION_NONE;
+    std::uint8_t rdcValid = 0;
+    std::int64_t rdcRdCost = 0;
+    int miRow = 0;
+    int miCol = 0;
+    std::uint8_t leftPartCtx = 0;
+    std::uint8_t abovePartCtx = 0;
+    std::uint8_t testedBlk[9][4] = {};   // [PART_S][4]
+    PartBlk* blockData[9][4] = {};       // [PART_S][4]
+    PartPoint* split[4] = {};            // child nodes (caller-owned flat tree)
+    int index = 0;
+    PartPoint* parent = nullptr;
+};
+
+// PartScan = MdScan (md_process.h:857-873): the shapes tested at this depth.
+struct PartScan {
+    std::uint32_t mdsIdx = 0;
+    BlockSize bsize = BLOCK_64X64;
+    std::uint8_t totShapes = 0;
+    PartShape shapes[9] = {};
+    std::uint8_t splitFlag = 0;
+    PartScan* split[4] = {};
+    int index = 0;
+};
+
+// PartCtx = the ModeDecisionContext window the four bodies read. The
+// blk_geom window travels as a folded square partition geometry (the
+// 64-entry BlockGeom table fold, the syncGeomForNode precedent); the caller
+// may substitute a full table through PartWalls::blkGeomIsSquare.
+struct PartCtx {
+    // pd0 full-lambda arm (test_split_partition_pd0).
+    std::uint32_t fullSbLambdaMd[2] = {0, 0};
+    // pd0/lpd1 all-intra + level ladder (test_split_partition_pd0).
+    std::uint8_t allintra = 0;
+    std::uint8_t pd0Level = 0;
+    std::uint16_t splitCostTh = 0;       // depth_early_exit_ctrls.split_cost_th
+    std::uint16_t earlyExitTh = 0;       // depth_early_exit_ctrls.early_exit_th
+    std::uint32_t parentCostBias = 1000;
+    const MdRateEstimationContext* mdRateEstCtx = nullptr;
+    std::uint8_t useAccuratePartCtx = 1; // ppcs->use_accurate_part_ctx
+    // lpd1 fixed partition / txfm arm.
+    std::uint8_t txMode = 0;             // ppcs->frm_hdr.tx_mode (TX_MODE_SELECT=2)
+    // blk_geom window (fold); get_blk_geom_mds callbacks pick it up.
+    BlockSize blkGeomBsize = BLOCK_64X64;
+    std::uint8_t blkGeomBwidth = 64;
+    std::uint8_t blkGeomBheight = 64;
+    BlockSize blkGeomSubBsize = BLOCK_64X64;
+    // blk_ptr window (the block being tested).
+    PartBlk* blkPtr = nullptr;
+    // md_blk_arr_nsq window (caller-owned array) + the mds_idx offset.
+    PartBlk* mdBlkArrNsq = nullptr;
+    // init_block_data partition-observable writes.
+    std::uint16_t blkOrgX = 0;
+    std::uint16_t blkOrgY = 0;
+    PartShape shape = PART_N;
+    // mi rows/cols (ppcs->av1_cm).
+    int miRows = 0;
+    int miCols = 0;
+    // scs/pcs-owned skip flags (pd0 array-update gate).
+    std::uint8_t skipIntra = 0;
+    std::uint8_t pd0UseSrcSamples = 0;
+};
+
+// The walls the four bodies call. All are record-only callbacks in the
+// tests; the return-bearing walls (partitionRateCost) return the caller's
+// fixture value.
+struct PartWalls {
+    void* user = nullptr;
+    // svt_aom_partition_rate_cost (rd_cost.c:1822-1867): threaded verbatim.
+    std::int64_t (*partitionRateCost)(void* user, BlockSize bsize, int miRow, int miCol,
+                                       int cmMiRows, int cmMiCols,
+                                       const MdRateEstimationContext* me, PartitionType p,
+                                       std::uint8_t leftCtx, std::uint8_t aboveCtx) = nullptr;
+    // init_block_data (:10158-10187): the partition-observable writes (blk_org_x/y, shape, mds_idx).
+    void (*initBlock)(void* user, PartCtx* ctx, int miRow, int miCol, PartShape shape, std::uint32_t blkIdxMds) = nullptr;
+    // md_encode_block_pd0 (:8261): the heavy encode path (named park - record only).
+    void (*encodeBlockPd0)(void* user, PartCtx* ctx) = nullptr;
+    // md_encode_block_light_pd1 (:8945): the heavy encode path (named park - record only).
+    void (*encodeBlockLightPd1)(void* user, PartCtx* ctx) = nullptr;
+    // mode_decision_update_neighbor_arrays_pd0 (:121-144): the recon-NA wall.
+    void (*updateNeighborArraysPd0)(void* user, PartCtx* ctx, const PartPoint* point, PartShape shape) = nullptr;
+    // svt_aom_neighbor_array_unit_mode_write_pu (neighbor_arrays.h:431): the NA write wall.
+    void (*neighborArrayWritePu)(void* user, PartCtx* ctx, const std::uint8_t* value,
+                                 int orgX, int orgY, int bwidth, int bheight, std::uint32_t mask) = nullptr;
+    // svt_aom_update_mi_map (adaptive_mv_pred.c:1541-1592): the mi-map wall (named park).
+    void (*updateMiMap)(void* user, PartCtx* ctx, PartitionType part, BlockSize bsize, int miRow, int miCol) = nullptr;
+};
+
+// test_split_partition_pd0 (:10351): the pd0 split-partition test.
+bool testSplitPartitionPd0(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                            const PartWalls* walls);
+// svt_aom_pick_partition_pd0 (:10447): the pd0 pick-partition.
+bool pickPartitionPd0(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                       const PartWalls* walls);
+// test_split_partition_lpd1 (:10502): the lpd1 split-partition test.
+void testSplitPartitionLdp1(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                             const PartWalls* walls);
+// svt_aom_pick_partition_lpd1 (:10529): the lpd1 pick-partition.
+void pickPartitionLdp1(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                        const PartWalls* walls);
+
 }  // namespace l16_rdo

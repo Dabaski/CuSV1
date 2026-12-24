@@ -584,4 +584,378 @@ void setCdefReconCtrls(CdefReconCtrlsMd& ctrls, std::uint8_t cdefReconLevel) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// l16_rdo partition family (product_coding_loop.c pd0/lpd1 slices).
+// The recursive partition-tree search over the lean carriers; the walls
+// (partition_rate_cost / init_block_data / encode_block / the neighbor-NA
+// write / update_mi_map) travel through the PartWalls function table. All
+// bodies are verbatim transcriptions; the subsize_lookup, from_shape_to_part,
+// from_part_to_shape, ns_blk_offset_md, num_ns_per_shape and the square-index
+// helper come from the ported tables in md_config.h.
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// get_sqr_bsize_idx (common_utils.h:194-204): square-bsize index 0..5.
+inline int getSqrBsizeIdx(BlockSize bsize) {
+    switch (bsize) {
+    case BLOCK_4X4: return 0;
+    case BLOCK_8X8: return 1;
+    case BLOCK_16X16: return 2;
+    case BLOCK_32X32: return 3;
+    case BLOCK_64X64: return 4;
+    case BLOCK_128X128: return 5;
+    default: return 6;  // SQR_BLOCK_SIZES
+    }
+}
+
+// svt_aom_subsize_lookup (common_utils.c:313-336, verbatim, square-only
+// window - BLOCK_INVALID = 255 for non-representable entries).
+constexpr int kInvalidBlockSize = 255;  // definitions.h:907
+constexpr BlockSize kSubsizeLookup[10][6] = {
+    {BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128},  // NONE
+    {static_cast<BlockSize>(kInvalidBlockSize), BLOCK_8X4, BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64},  // HORZ
+    {static_cast<BlockSize>(kInvalidBlockSize), BLOCK_4X8, BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128},  // VERT
+    {static_cast<BlockSize>(kInvalidBlockSize), BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64},  // SPLIT
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64},  // HORZ_A
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64},  // HORZ_B
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128},  // VERT_A
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128},  // VERT_B
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_16X4, BLOCK_32X8, BLOCK_64X16, static_cast<BlockSize>(kInvalidBlockSize)},  // HORZ_4
+    {static_cast<BlockSize>(kInvalidBlockSize), static_cast<BlockSize>(kInvalidBlockSize), BLOCK_4X16, BLOCK_8X32, BLOCK_16X64, static_cast<BlockSize>(kInvalidBlockSize)},  // VERT_4
+};
+constexpr int kSquareBlockSizes = 6;
+
+inline BlockSize getPartitionSubsize(BlockSize bsize, PartitionType partition) {
+     if (static_cast<int>(partition) == 255 /* PARTITION_INVALID */) return static_cast<BlockSize>(kInvalidBlockSize);
+    const int sqrIdx = getSqrBsizeIdx(bsize);
+    return sqrIdx >= kSquareBlockSizes ? static_cast<BlockSize>(kInvalidBlockSize)
+                                       : kSubsizeLookup[static_cast<int>(partition)][sqrIdx];
+}
+
+// tx_depth_to_tx_size (common_utils.c:95-114, verbatim). The lpd1 txfm arm
+// needs it; the landed l16 twin is a file-local static in rd_cost.cpp/
+// md_shells.cpp, so the port carries a file-local copy (the landed-l16
+// duplication precedent).
+constexpr std::int32_t kTxDepthToTxSize[3][BLOCK_SIZES_ALL] = {
+    // tx_depth 0
+    {TXS_4X4, TXS_4X8, TXS_8X4, TXS_8X8, TXS_8X16, TXS_16X8, TXS_16X16,
+     TXS_16X32, TXS_32X16, TXS_32X32, TXS_32X64, TXS_64X32, TXS_64X64,
+     TXS_64X64, TXS_64X64, TXS_64X64,
+     TXS_4X16, TXS_16X4, TXS_8X32, TXS_32X8, TXS_16X64, TXS_64X16},
+    // tx_depth 1
+    {TXS_4X4, TXS_4X8, TXS_8X4, TXS_4X4, TXS_8X8, TXS_8X8, TXS_8X8,
+     TXS_16X16, TXS_16X16, TXS_16X16, TXS_32X32, TXS_32X32, TXS_32X32,
+     TXS_64X64, TXS_64X64, TXS_64X64,
+     TXS_4X8, TXS_8X4, TXS_8X16, TXS_16X8, TXS_16X32, TXS_32X16},
+    // tx_depth 2
+    {TXS_4X4, TXS_4X8, TXS_8X4, TXS_8X8, TXS_4X4, TXS_4X4, TXS_4X4,
+     TXS_8X8, TXS_8X8, TXS_8X8, TXS_16X16, TXS_16X16, TXS_16X16,
+     TXS_64X64, TXS_64X64, TXS_64X64,
+     TXS_4X4, TXS_4X4, TXS_8X8, TXS_8X8, TXS_16X16, TXS_16X16}};
+
+inline std::int32_t txDepthToTxSizeL16(std::uint8_t txDepth, BlockSize bsize) {
+    if (txDepth > 2) txDepth = 2;
+    return kTxDepthToTxSize[txDepth][bsize];
+}
+
+}  // namespace
+
+// partition_mi_offset (common_utils.h:239-266, verbatim).
+BlockSize partitionMiOffset(BlockSize bsize, PartShape shape, unsigned int nsi, int* miRow, int* miCol) {
+    const int hbs = miSizeWide[bsize] >> 1;
+    const int quarterStep = miSizeWide[bsize] >> 2;
+    PartitionType subBsizePart = static_cast<PartitionType>(255);  // PARTITION_INVALID
+    switch (shape) {
+    case PART_N:
+        return bsize;
+    case PART_H:
+        if (nsi) *miRow += hbs;
+        subBsizePart = PARTITION_HORZ;
+        break;
+    case PART_V:
+        if (nsi) *miCol += hbs;
+        subBsizePart = PARTITION_VERT;
+        break;
+    case PART_HA:
+        if (nsi) {
+            *miCol += (nsi == 1) ? hbs : 0;
+            *miRow += (nsi == 1) ? 0 : hbs;
+        }
+        subBsizePart = (nsi < 2) ? PARTITION_SPLIT : PARTITION_HORZ_A;
+        break;
+    case PART_HB:
+        if (nsi) {
+            *miCol += (nsi == 1) ? 0 : hbs;
+            *miRow += hbs;
+        }
+        subBsizePart = (nsi == 0) ? PARTITION_HORZ_B : PARTITION_SPLIT;
+        break;
+    case PART_VA:
+        if (nsi) {
+            *miCol += (nsi == 1) ? 0 : hbs;
+            *miRow += (nsi == 1) ? hbs : 0;
+        }
+        subBsizePart = (nsi < 2) ? PARTITION_SPLIT : PARTITION_VERT_A;
+        break;
+    case PART_VB:
+        if (nsi) {
+            *miCol += hbs;
+            *miRow += (nsi == 1) ? 0 : hbs;
+        }
+        subBsizePart = (nsi == 0) ? PARTITION_VERT_B : PARTITION_SPLIT;
+        break;
+    case PART_H4:
+        *miRow += nsi * quarterStep;
+        subBsizePart = PARTITION_HORZ_4;
+        break;
+    case PART_V4:
+        *miCol += nsi * quarterStep;
+        subBsizePart = PARTITION_VERT_4;
+        break;
+    case PART_S:
+        *miCol += (nsi & 1) * hbs;
+        *miRow += (nsi >> 1) * hbs;
+        subBsizePart = PARTITION_SPLIT;
+        break;
+    default:
+        return static_cast<BlockSize>(kInvalidBlockSize);
+    }
+    return getPartitionSubsize(bsize, subBsizePart);
+}
+
+// test_split_partition_pd0 (product_coding_loop.c:10351-:10445, verbatim).
+bool testSplitPartitionPd0(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                            const PartWalls* walls) {
+    const int miRows = ctx->miRows;
+    const int miCols = ctx->miCols;
+    // if block fully outside pic, don't process
+    if (miRow >= miRows || miCol >= miCols) {
+        return false;
+    }
+
+    const std::uint32_t fullLambda = ctx->fullSbLambdaMd[0];  // EB_8_BIT_MD = 0
+    std::int64_t aboveSplitRate = (ctx->allintra && ctx->pd0Level == 6)
+        ? 0
+        : walls->partitionRateCost(walls->user, pcTree->bsize, miRow, miCol,
+                                    miRows, miCols, ctx->mdRateEstCtx,
+                                    PARTITION_SPLIT, 0, 0);
+    // If not using accurate partition rate, bias against splitting
+    if (!ctx->useAccuratePartCtx) {
+        aboveSplitRate *= 2;
+    }
+    std::int64_t splitCost = RDCOST(fullLambda, aboveSplitRate, 0);
+
+    bool lastQuadValid = true;
+    const int miStep = miSizeWide[pcTree->bsize] / 2;
+    for (int i = 0; i < kSubPartitionsSplit; ++i) {
+        const int xIdx = (i & 1) * miStep;
+        const int yIdx = (i >> 1) * miStep;
+        // if block fully outside pic, don't process
+        if (miRow + yIdx >= miRows || miCol + xIdx >= miCols) {
+            lastQuadValid = false;
+            continue;
+        }
+
+        // Check current depth cost; if larger than parent, exit early
+        if (!ctx->allintra || ctx->pd0Level < 6) {
+            if (pcTree->rdcValid) {
+                const std::uint32_t th = (i == 0)
+                    ? (ctx->splitCostTh == 0 ? 1000 : ctx->splitCostTh)
+                    : (ctx->earlyExitTh == 0 ? 1000 : ctx->earlyExitTh);
+                if ((pcTree->rdcRdCost * th * ctx->parentCostBias) <= (splitCost * 1000 * 1000)) {
+                    return false;
+                }
+            }
+        }
+        const bool validSplitPartition = pickPartitionPd0(ctx, mds->split[i], pcTree->split[i],
+                                                          miRow + yIdx, miCol + xIdx, walls);
+        if (!validSplitPartition) {
+            // If split is invalid, then exit (all split quadrants must be valid)
+            return false;
+        }
+        splitCost += pcTree->split[i]->rdcRdCost;
+    }
+
+    // Only get here if all partitions are valid (and/or out of bounds).
+    PartPoint* arrayUpdatePart = pcTree;
+    if (pcTree->rdcValid && (ctx->parentCostBias * pcTree->rdcRdCost <= splitCost * 1000)) {
+        pcTree->rdcValid = 1;
+    } else {
+        pcTree->rdcRdCost = splitCost;
+        pcTree->rdcValid = 1;
+        pcTree->partition = PARTITION_SPLIT;
+        arrayUpdatePart = lastQuadValid ? pcTree->split[3] : nullptr;
+    }
+
+    // When current depth is selected, this array update is for the 3rd quadrant
+    // (which is not updated in svt_aom_pick_partition to avoid redundant copies).
+    if (arrayUpdatePart && arrayUpdatePart->partition != PARTITION_SPLIT) {
+        const PartShape shape = kFromPartToShape[arrayUpdatePart->partition];
+        walls->updateNeighborArraysPd0(walls->user, ctx, arrayUpdatePart, shape);
+    }
+
+    return true;
+}
+
+// svt_aom_pick_partition_pd0 (product_coding_loop.c:10447-:10500, verbatim).
+bool pickPartitionPd0(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                       const PartWalls* walls) {
+    pcTree->miRow = miRow;
+    pcTree->miCol = miCol;
+    pcTree->rdcValid = 0;
+    // Neighbour partition array is not updated in PD0, so set neighbour info to invalid.
+    pcTree->leftPartCtx = 0;
+    pcTree->abovePartCtx = 0;
+
+    // Check that shape is valid, and adjust tested blocks so only valid blocks are tested
+    // LPD0 assumes one block per shape
+    if (mds->totShapes) {
+        const PartShape shape = mds->shapes[0];
+        const int miRows = ctx->miRows;
+        const int miCols = ctx->miCols;
+        const int hbs = miSizeWide[mds->bsize] >> 1;
+        const bool hasRows = miRow + hbs < miRows;
+        const bool hasCols = miCol + hbs < miCols;
+        if ((!hasRows && !hasCols) || (!hasCols && shape != PART_V) || (!hasRows && shape != PART_H)) {
+            mds->totShapes = 0;
+        }
+    }
+
+    if (mds->totShapes) {
+        const PartShape shape = mds->shapes[0];
+        const std::uint32_t blkIdxMds = mds->mdsIdx + kNsBlkOffsetMd[shape];
+
+        pcTree->blockData[shape][0] = ctx->blkPtr = &ctx->mdBlkArrNsq[blkIdxMds];
+
+        walls->initBlock(walls->user, ctx, miRow, miCol, shape, blkIdxMds);
+        walls->encodeBlockPd0(walls->user, ctx);
+        pcTree->testedBlk[shape][0] = 1;
+
+        pcTree->rdcRdCost = pcTree->blockData[shape][0]->cost;
+        pcTree->rdcValid = 1;
+        pcTree->partition = kFromShapeToPart[shape];
+    }
+
+    if (mds->splitFlag) {
+        const bool validPart = testSplitPartitionPd0(ctx, mds, pcTree, miRow, miCol, walls);
+        if (!validPart && pcTree->rdcValid) {
+            const PartShape shape = kFromPartToShape[pcTree->partition];
+            walls->updateNeighborArraysPd0(walls->user, ctx, pcTree, shape);
+        }
+    } else if (pcTree->rdcValid && mds->index < 3) {
+        const PartShape shape = kFromPartToShape[pcTree->partition];
+        walls->updateNeighborArraysPd0(walls->user, ctx, pcTree, shape);
+    }
+
+    return pcTree->rdcValid;
+}
+
+// test_split_partition_lpd1 (product_coding_loop.c:10502-:10525, verbatim).
+void testSplitPartitionLdp1(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                             const PartWalls* walls) {
+    const int miRows = ctx->miRows;
+    const int miCols = ctx->miCols;
+    const int miStep = miSizeWide[pcTree->bsize] / 2;
+    for (int i = 0; i < kSubPartitionsSplit; ++i) {
+        const int xIdx = (i & 1) * miStep;
+        const int yIdx = (i >> 1) * miStep;
+
+        // if block fully outside pic, don't process
+        if (miRow + yIdx >= miRows || miCol + xIdx >= miCols) {
+            continue;
+        }
+        pickPartitionLdp1(ctx, mds->split[i], pcTree->split[i], miRow + yIdx, miCol + xIdx, walls);
+    }
+    pcTree->partition = PARTITION_SPLIT;
+}
+
+// svt_aom_pick_partition_lpd1 (product_coding_loop.c:10529-:10631, verbatim).
+void pickPartitionLdp1(PartCtx* ctx, PartScan* mds, PartPoint* pcTree, int miRow, int miCol,
+                        const PartWalls* walls) {
+    pcTree->miRow = miRow;
+    pcTree->miCol = miCol;
+    pcTree->rdcValid = 0;
+
+    // Check that shape is valid, and adjust tested blocks so only valid blocks are tested.
+    // LPD1 assumes one block per shape
+    if (mds->totShapes) {
+        const PartShape shape = mds->shapes[0];
+        const int miRows = ctx->miRows;
+        const int miCols = ctx->miCols;
+        const int hbs = miSizeWide[mds->bsize] >> 1;
+        const bool hasRows = miRow + hbs < miRows;
+        const bool hasCols = miCol + hbs < miCols;
+        if ((!hasRows && !hasCols) || (!hasCols && shape != PART_V) || (!hasRows && shape != PART_H)) {
+            mds->totShapes = 0;
+        }
+    }
+
+    // Test current depth if flagged to be tested
+    if (mds->totShapes) {
+        // LPD1 does not support NSQ shapes, except for H/V at the picture boundaries. In all cases,
+        // only a single block would be tested (either SQ, or the first block in the H/V shape
+        // which is allowed in the picture).
+        const PartShape shape = mds->shapes[0];
+        const std::uint32_t blkIdxMds = mds->mdsIdx + kNsBlkOffsetMd[shape];
+
+        // Get the blk_geom and blk_ptr for the current block within the shape being tested
+        pcTree->blockData[shape][0] = ctx->blkPtr = &ctx->mdBlkArrNsq[blkIdxMds];
+
+        // LPD1 assumes a fixed partition structure, so partition neighbour arrays are
+        // not updated, and the neighbour arrays will not be accessed.
+        walls->initBlock(walls->user, ctx, miRow, miCol, shape, blkIdxMds);
+
+        // Encode the block
+        walls->encodeBlockLightPd1(walls->user, ctx);
+        pcTree->testedBlk[shape][0] = 1;
+
+        // LPD1 uses a fixed partition structure, so no need to update cost
+        pcTree->partition = kFromShapeToPart[shape];
+
+        // The current block is the last at a given d1 level (b/c fixed partition); update d2 info
+        // Always update the partition context array because may be needed for other SBs
+        // which have NSQ or multiple depths enabled
+        walls->neighborArrayWritePu(walls->user, ctx,
+                                    reinterpret_cast<const std::uint8_t*>(
+                                        &kPartitionContextLookup[ctx->blkGeomBsize].above),
+                                    ctx->blkOrgX, ctx->blkOrgY,
+                                    ctx->blkGeomBwidth, ctx->blkGeomBheight,
+                                    kNeighborArrayTopMask);
+        walls->neighborArrayWritePu(walls->user, ctx,
+                                    reinterpret_cast<const std::uint8_t*>(
+                                        &kPartitionContextLookup[ctx->blkGeomBsize].left),
+                                    ctx->blkOrgX, ctx->blkOrgY,
+                                    ctx->blkGeomBwidth, ctx->blkGeomBheight,
+                                    kNeighborArrayLeftMask);
+
+        // If TXS enabled at picture level, there are necessary context updates
+        if (ctx->txMode == 2) {  // TX_MODE_SELECT
+            std::uint8_t txSize = static_cast<std::uint8_t>(
+                txDepthToTxSizeL16(ctx->blkPtr->txDepth, ctx->blkGeomBsize));
+            std::uint8_t bw = static_cast<std::uint8_t>(txSizeWideL16[txSize]);
+            std::uint8_t bh = static_cast<std::uint8_t>(txSizeHighL16[txSize]);
+
+            walls->neighborArrayWritePu(walls->user, ctx, &bw, ctx->blkOrgX, ctx->blkOrgY,
+                                        ctx->blkGeomBwidth, ctx->blkGeomBheight,
+                                        kNeighborArrayTopMask);
+            walls->neighborArrayWritePu(walls->user, ctx, &bh, ctx->blkOrgX, ctx->blkOrgY,
+                                        ctx->blkGeomBwidth, ctx->blkGeomBheight,
+                                        kNeighborArrayLeftMask);
+        }
+
+        // Define temp mi_row/col to prevent overwriting the variables, which are forwarded
+        // when splitting the partition
+        int tempMiRow = miRow;
+        int tempMiCol = miCol;
+        BlockSize subBsize = partitionMiOffset(pcTree->bsize, shape, 0 /*nsi*/, &tempMiRow, &tempMiCol);
+        walls->updateMiMap(walls->user, ctx, pcTree->partition, subBsize, tempMiRow, tempMiCol);
+    }
+
+    // ready for next depth
+    if (mds->splitFlag) {
+        testSplitPartitionLdp1(ctx, mds, pcTree, miRow, miCol, walls);
+    }
+}
+
 }  // namespace l16_rdo
