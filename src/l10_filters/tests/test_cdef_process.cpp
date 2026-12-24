@@ -13,15 +13,14 @@
 // the tot_seg_searched_cdef counter + the completion block are the
 // kernel's real structure. The parked EB_GET_FULL_OBJECT shutdown
 // detection threads as the inputFifoShutdown flag (named deviation).
-// svt_sb_compute_cdef_list stays PARKED (named, cdef.h:268, mi_grid
-// coupled) per the lead ruling - it is already a seam (ComputeCdefListFn,
-// cdef_driver.h:228) inside the landed cdef_seg_search.
+// svt_sb_compute_cdef_list is LANDED (cdef_driver.h/cpp) and called
+// directly inside the landed cdef_seg_search / cdef_frame.
 //
 // The three core cdef operations (cdef_seg_search / finish_cdef_search /
 // svt_av1_cdef_frame) are threaded as callbacks with their landed carrier
-// signatures (the ComputeCdefListFn seam pattern) so the kernel-iter tests
-// count the dispatch without re-executing the heavy search; the landed
-// functions themselves are exercised directly in test_cdef_driver.cpp.
+// signatures so the kernel-iter tests count the dispatch without
+// re-executing the heavy search; the landed functions themselves are
+// exercised directly in test_cdef_driver.cpp.
 
 namespace {
 

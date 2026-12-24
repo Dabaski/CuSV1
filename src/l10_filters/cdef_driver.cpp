@@ -28,6 +28,51 @@ std::uint64_t computeCdefDist(const std::uint8_t* dst, std::int32_t doffset, std
     return currMse;
 }
 
+// svt_sb_compute_cdef_list (enc_cdef.c:153-:184): 1:1 port. The reference's
+// jagged mi_grid_base becomes the threaded flat CdefMb array + miStride;
+// cm->mi_rows / cm->mi_cols thread as miRows / miCols. maxc =
+// min(miCols - miCol, 32 for BLOCK_128X128 / BLOCK_128X64 else 16); maxr =
+// the same with BLOCK_128X128 / BLOCK_64X128. The walk steps 2 mi per
+// unit; the 2x2 unit is recorded (by = r>>1, bx = c>>1) whenever its four
+// cells are not ALL skipped - the reference writes dlist[count] and then
+// leaves count unchanged for the all-skip case, so the final dlist
+// [0, count) holds only the non-skip units. Note the odd-maxr walk reads
+// row (miRow + maxr) for the last step, as the reference does (fixtures
+// are always even-sized).
+std::int32_t computeCdefList(const CdefMb* miGrid, std::int32_t miStride, std::int32_t miRows,
+    std::int32_t miCols, std::int32_t miRow, std::int32_t miCol, CdefList* dlist, int bs) {
+    constexpr std::int32_t kMiSize64x64 = 16;   // MI_SIZE_64X64 (definitions.h:376)
+    constexpr std::int32_t kMiSize128x128 = 32;  // MI_SIZE_128X128 (definitions.h:377)
+    // BLOCK_128X128 (15) / BLOCK_128X64 (14) / BLOCK_64X64 (12) / BLOCK_64X128 (13)
+    // (definitions.h:895-:898)
+    int32_t maxc = miCols - miCol;
+    int32_t maxr = miRows - miRow;
+    if (bs == 15 || bs == 14) {
+        maxc = (maxc < kMiSize128x128) ? maxc : kMiSize128x128;
+    } else {
+        maxc = (maxc < kMiSize64x64) ? maxc : kMiSize64x64;
+    }
+    if (bs == 15 || bs == 13) {
+        maxr = (maxr < kMiSize128x128) ? maxr : kMiSize128x128;
+    } else {
+        maxr = (maxr < kMiSize64x64) ? maxr : kMiSize64x64;
+    }
+    // CDEF lists 8x8 luma units; one unit = 2x2 mi blocks (MI_SIZE = 4px),
+    // so the mi step is 2 and the unit index is the mi index >> 1.
+    int32_t count = 0;
+    for (int32_t r = 0; r < maxr; r += 2) {
+        const CdefMb* row0 = miGrid + (miRow + r) * miStride + miCol;
+        const CdefMb* row1 = row0 + miStride;
+        for (int32_t c = 0; c < maxc; c += 2) {
+            const std::uint8_t all_skip = row0[c].skip & row0[c + 1].skip & row1[c].skip & row1[c + 1].skip;
+            dlist[count].by = static_cast<std::uint8_t>(r >> 1);
+            dlist[count].bx = static_cast<std::uint8_t>(c >> 1);
+            count += 1 - all_skip;
+        }
+    }
+    return count;
+}
+
 // svt_pick_cdef_from_qp (enc_cdef.c:823-:873). 1:1: the screen branch
 // truncates (plain (int32_t) casts), the inter/intra branches roundf; the
 // qtx call site is threaded (AcQuantQtxFn).
@@ -291,7 +336,8 @@ void cdefSegSearch(CdefSegCtx& ctx, std::uint32_t segmentIndex) {
             // For SB=64, compute the dlist straight into the per-fb cache
             dlist = sb64 ? ctx.cdefFbList[fbIdx].dlist : dlistLocal;
             const std::int32_t cdefCount =
-                ctx.computeCdefList(ctx.miGrid, ctx.miStride, (std::int32_t)lr, (std::int32_t)lc, dlist, bs);
+                computeCdefList(ctx.miGrid, ctx.miStride, miRows, miCols, (std::int32_t)lr, (std::int32_t)lc,
+                    dlist, bs);
             if (sb64) {
                 ctx.cdefFbList[fbIdx].cdefCount = cdefCount;
             }
@@ -506,8 +552,8 @@ void cdefFrame(CdefFrameCtx& ctx) {
                 cdefCount = ctx.cdefFbList[fbr * nhfb + fbc].cdefCount;
                 dlist = ctx.cdefFbList[fbr * nhfb + fbc].dlist;
             } else {
-                cdefCount = ctx.computeCdefList(
-                    ctx.miGrid, ctx.miStride, fbr * kMiSize64x64, fbc * kMiSize64x64, dlistLocal, 12);
+                cdefCount = computeCdefList(ctx.miGrid, ctx.miStride, ctx.miRows, ctx.miCols,
+                    fbr * kMiSize64x64, fbc * kMiSize64x64, dlistLocal, 12);
                 dlist = dlistLocal;
             }
             if (cdefCount == 0) {

@@ -265,10 +265,11 @@ void cdefApplyFb(std::uint8_t* recBuff, std::uint32_t recStride, std::uint8_t* s
 //   exported here), svt_search_one_dual_c :714-772 and
 //   joint_strength_search_dual :787-818 (the greedy /3 search over
 //   (lev0,lev1) pairs), and cdef_copy.h svt_aom_fill_rect :88-94 (the uint16
-//   rect fill). PARKED (named): svt_sb_compute_cdef_list :153-184 (mi_grid
-//   coupled), svt_av1_cdef_frame :300-... (pcs/frm_hdr coupled),
-//   svt_pick_cdef_from_qp :823-... (float), propagate_cdef_strength :875-...,
-//   finish_cdef_search :897-.... Coverage-only slice: no bitstream surface.
+//   rect fill). PARKED (named): svt_av1_cdef_frame :300-... (pcs/frm_hdr
+//   coupled), svt_pick_cdef_from_qp :823-... (float),
+//   propagate_cdef_strength :875-..., finish_cdef_search :897-.... Coverage-only
+//   slice: no bitstream surface. (svt_sb_compute_cdef_list :153-184 moved to
+//   cdef_driver.h/cpp - the mi-grid walk over the CdefMb flat grid.)
 
 // mse_8xn_16bit_c (enc_cdef.c:24-35): src packed (row stride 8), dst strided
 // by dstride; rows step by the subsampling factor.

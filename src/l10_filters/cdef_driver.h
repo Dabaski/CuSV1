@@ -16,14 +16,16 @@
 // LANDED (this header, per commit):
 //   S4: compute_cdef_dist (cdef_process.c:266-:290) and
 //       svt_pick_cdef_from_qp (enc_cdef.c:823-:873).
+//   svt_sb_compute_cdef_list (enc_cdef.c:153-:184): the non-skip 8x8-unit
+//       walk, fully ported and used by cdef_seg_search and cdef_frame
+//       (the mi_grid wall threads as the flat array + stride).
 //
 // The walls are threaded as named carriers one field per consumed
 // reference field (the RE8A DeblockContext pattern). PARKED (named):
 // the RestContext ctor/dctor (the CdefContext ctor/dctor landed in S12
 // with the alloc walls threaded) and the FIFO/mutex machinery,
 // the allocation walls (the pcs->cdef_* / context buffers are threaded as
-// caller-provided storage), svt_sb_compute_cdef_list (the mi-grid walk,
-// threaded as a callback), svt_av1_upscale_normative_rows (the resize
+// caller-provided storage), svt_av1_upscale_normative_rows (the resize
 // driver, l11-walled), svt_aom_lambda_assign (the rc_process.c wall,
 // threaded as precomputed lambdas), and anything untestable. No fakes.
 
@@ -67,15 +69,29 @@ struct PickQpParams {
 void pickCdefFromQp(const PickQpParams& p, std::int32_t* predYStrength, std::int32_t* predUvStrength);
 
 // CdefMb: the threaded MbModeInfo surface the CDEF driver reads and
-// writes - bsize (the definitions.h:883-:905 BlockSize ordinals) and
-// cdef_strength (block_structures.h:103, int8). The mi grid is threaded
+// writes - bsize (the definitions.h:883-:905 BlockSize ordinals),
+// cdef_strength (block_structures.h:103, int8) and block_mi.skip
+// (block_structures.h:87, the AV1 6.10.11 coefficient-only skip bit;
+// read by computeCdefList). The mi grid is threaded
 // as a FLAT array + stride (named deviation: the reference's jagged
 // MbModeInfo** cells become one owned CdefMb array, the DeblockContext
 // precedent).
 struct CdefMb {
     int bsize;
     std::int8_t cdefStrength;
+    bool skip = false;
 };
+
+// svt_sb_compute_cdef_list (enc_cdef.c:153-:184): the non-skip 8x8-unit
+// walk over a block. maxc = min(miCols - miCol, MI_SIZE_128X128 [32] for
+// BLOCK_128X128 / BLOCK_128X64, else MI_SIZE_64X64 [16]); maxr = the same
+// with BLOCK_128X128 / BLOCK_64X128; the walk steps 2 mi per unit and
+// records (by = r>>1, bx = c>>1) for the 2x2 units whose four cells are
+// NOT all skipped (the all-skip case writes dlist[count] but does not
+// advance count, exactly as the reference). Pinned by the test suite
+// (test_cdef_driver.cpp "computeCdefList" TEST_CASEs).
+std::int32_t computeCdefList(const CdefMb* miGrid, std::int32_t miStride, std::int32_t miRows,
+    std::int32_t miCols, std::int32_t miRow, std::int32_t miCol, CdefList* dlist, int bs);
 
 // propagate_cdef_strength (enc_cdef.c:875-:895): write the strength at
 // the sb_index cell, then the 128-wide extensions: BLOCK_128X128 fans to
@@ -227,12 +243,6 @@ constexpr int kCdefTmpDstSize = 1 << (7 * 2);
 // TOTAL_STRENGTHS-wide rows, indexed [plane][fb][strength].
 using CdefMseSeg = std::uint64_t (*[2])[kCdefTotalStrengths];
 
-// The svt_sb_compute_cdef_list call-site wall (enc_cdef.c:153-:184, the
-// mi-grid walk): threaded as a callback. (pcsMiGrid, miStride, miRow,
-// miCol, dlist, bs) -> count. bs threads as the BlockSize ordinal.
-using ComputeCdefListFn = std::int32_t (*)(CdefMb* miGrid, std::int32_t miStride, std::int32_t miRow,
-    std::int32_t miCol, CdefList* dlist, int bs);
-
 // CdefSegCtx: the threaded PictureControlSet / SequenceControlSet /
 // PictureParentControlSet surface of cdef_seg_search, one named field per
 // consumed reference field (the DeblockContext pattern).
@@ -270,8 +280,6 @@ struct CdefSegCtx {
     CdefFbEntry* cdefFbList;
     // the CdefContext hoisted scratch
     CdefSegScratch scratch;
-    // the svt_sb_compute_cdef_list call-site wall
-    ComputeCdefListFn computeCdefList;
 };
 
 // cdef_seg_search (cdef_process.c:292-:666): for each 64x64 filter block
@@ -336,13 +344,11 @@ struct CdefFrameCtx {
     // non-native path, the 8-bit mirror only on the native path)
     std::uint16_t* src16;
     std::uint8_t* src8;
-    // the svt_sb_compute_cdef_list call-site wall (the non-cache path)
-    ComputeCdefListFn computeCdefList;
 };
 
 // svt_av1_cdef_frame (enc_cdef.c:300-:697): the frame apply driver -
 // per 64x64 fb: the strength-pair read (the nb_cdef_strengths > 1
-// per-SB index), the dlist cache vs the compute_cdef_list callback, the
+// per-SB index), the dlist cache vs the computeCdefList call, the
 // zero-strength skip, the per-plane 8-bit cdefApplyFb path or the 16-bit
 // sentinel copy dance (copy_sb8_16 body + linebuf/colbuf halos + the
 // frame-edge VERY_LARGE fills + cdefFilterFb), the curr/prev row-flag
@@ -661,8 +667,7 @@ void restKernelIter(RestKernelWalls& w);
 // S12: cdef_process.c kernel surface - svt_aom_cdef_kernel_iter (:671-:800),
 // svt_aom_cdef_kernel (:802-:811) and the CdefContext ctor/dctor (:224-:262).
 // Coverage-only (W23/A8). The FIFO/mutex machinery stays parked per the
-// restKernelIter precedent; svt_sb_compute_cdef_list stays PARKED (named,
-// cdef.h:268) - it is already the ComputeCdefListFn seam inside cdef_seg_search.
+// restKernelIter precedent.
 // ---------------------------------------------------------------------------
 
 // EbErrorType mirror (API/EbSvtAv1.h:122-:141; the l14_utility
@@ -676,9 +681,10 @@ enum EbErrorType {
 };
 
 // cdef_seg_search (cdef_process.c:292-:666) threaded with its landed
-// signature (the ComputeCdefListFn seam pattern, cdef_driver.h:228): the
-// kernel-iter tests count the dispatch without re-executing the heavy
-// search; in production it wires to the landed cdefSegSearch.
+// signature (the ComputeCdefListFn-seam pattern, now the direct
+// computeCdefList call): the kernel-iter tests count the dispatch without
+// re-executing the heavy search; in production it wires to the landed
+// cdefSegSearch.
 using CdefSegSearchFn = void (*)(CdefSegCtx& ctx, std::uint32_t segmentIndex);
 
 // finish_cdef_search (cdef_process.c:600-:668) threaded with its landed

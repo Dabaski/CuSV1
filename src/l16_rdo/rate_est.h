@@ -387,6 +387,7 @@ std::int32_t getPaletteBsizeCtx(BlockSize bsize);
 #define UV_INTRA_MODES 14          // definitions.h:1225 (13 UV modes + UV_CFL_PRED)
 #define FILTER_INTRA_MODES 5       // definitions.h:1295-:1302 (the count; the enum is FILTER_DC/V/H/D157/PAETH)
 #define PALETTE_SIZES 7            // definitions.h:1137-1147 (TWO..EIGHT)
+#define PALETTE_MIN_SIZE 2         // definitions.h:382
 #define PALETTE_Y_MODE_CONTEXTS 3  // cabac_context_model.h:246
 #define PALETTE_UV_MODE_CONTEXTS 2 // cabac_context_model.h
 #define PALETTE_COLORS 8           // definitions.h:1146
@@ -592,6 +593,21 @@ void updateFilterTypeCdf(const InterCtxXd* xd, std::int32_t refFrame0, std::int3
 // update_inter_mode_stats (md_rate_estimation.c:700-:722, verbatim):
 // updates newmv/zeromv/refmv CDFs from the packed mode_context.
 void updateInterModeStats(FcSyntaxCdfs* fc, PredictionMode mode, std::int16_t modeContext);
+
+// RE6: get_palette_mode_ctx (entropy_coding.c:4236-:4245, verbatim) - the
+// above/left palette-mode context window (the MbModeInfo palette info
+// scalars threaded as a flat struct).
+struct PaletteModeCtx {
+    bool above_palette_present;
+    bool left_palette_present;
+};
+std::int32_t getPaletteModeCtx(const PaletteModeCtx& ctx);
+
+// RE6: update_palette_cdf (md_rate_estimation.c:724-:753, verbatim). The
+// palette-mode context arrives as the PaletteModeCtx above; the bsize-ctx
+// is getPaletteBsizeCtx; the chroma-reference predicate is isChromaReference.
+void updatePaletteCdf(FcSyntaxCdfs* fc, BlockSize bsize, int yMode, int uvMode, int paletteSize0,
+                      int paletteSize1, const PaletteModeCtx& pctx, int miRow, int miCol);
 
 // svt_aom_estimate_coefficients_rate (md_rate_estimation.c:486-584): fills
 // me's token cost arrays from the fc token cdfs. nplanes = AOMMIN(3,
@@ -1303,5 +1319,22 @@ extern const std::int32_t txSizeHigh[19];
 
 // txsize_to_bsize (inv_transforms.h:319-337, verbatim).
 extern const std::int32_t txsizeToBsize[19];
+
+// RE5: svt_aom_get_me_qindex (md_rate_estimation.c:1075-:1102, 25 nb).
+// The sb128 neighbor-avg window over b64_me_qindex; the non-sb128 arm is a
+// direct index. The pcs/sb windows are lean carriers (the same flat-threading
+// convention as the W25/S helpers): b64_me_qindex is the pcs-owned
+// [num_b64_sbs] array; aligned_width/height are the ppcs-owned frame dims.
+struct MeQindexCtx {
+    const std::uint16_t* b64_me_qindex;  // pcs->b64_me_qindex
+    std::uint32_t aligned_width;         // ppcs->aligned_width
+    std::uint32_t aligned_height;        // ppcs->aligned_height
+};
+struct MeSb {                           // the SuperBlock window
+    std::uint32_t index;                 // sb_ptr->index
+    std::uint32_t org_x;                 // sb_ptr->org_x
+    std::uint32_t org_y;                 // sb_ptr->org_y
+};
+std::uint8_t getMeQindex(const MeQindexCtx& ctx, const MeSb& sb, bool isSb128);
 
 }

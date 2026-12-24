@@ -450,24 +450,6 @@ using l10_filters::cdef_driver::CdefFbEntry;
 using l10_filters::cdef_driver::CdefDirData;
 using l10_filters::cdef_driver::kCdefInbufSize;
 
-// the test-side svt_sb_compute_cdef_list for an all-non-skip grid: 8x8
-// units stepping 2 mi, count = (maxr/2)*(maxc/2)
-std::int32_t testComputeCdefList(l10_filters::cdef_driver::CdefMb*, std::int32_t, std::int32_t miRow,
-    std::int32_t miCol, l10_filters::CdefList* dlist, int bs) {
-    (void)miRow;
-    (void)miCol;
-    const int kMiSize = bs == 15 || bs == 13 ? 32 : 16;
-    const std::int32_t maxc = kMiSize, maxr = kMiSize;
-    std::int32_t count = 0;
-    for (std::int32_t r = 0; r < maxr; r += 2)
-        for (std::int32_t c = 0; c < maxc; c += 2) {
-            dlist[count].by = static_cast<std::uint8_t>(r >> 1);
-            dlist[count].bx = static_cast<std::uint8_t>(c >> 1);
-            ++count;
-        }
-    return count;
-}
-
 struct SegFixture {
     static constexpr std::int32_t kMiStride = 40;
     CdefMb miGrid[kMiStride * kMiStride];
@@ -538,7 +520,6 @@ struct SegFixture {
         ctx.scratch.tmpDst = tmpDst.data();
         ctx.scratch.inbuf = inbuf.data();
         ctx.scratch.inbuf8 = inbuf8.data();
-        ctx.computeCdefList = testComputeCdefList;
         for (int i = 0; i < 16; ++i) fbList[i].cdefCount = -1;
         for (int i = 0; i < 16; ++i)
             for (int j = 0; j < l10_filters::kCdefTotalStrengths; ++j) {
@@ -574,6 +555,76 @@ struct SegFixture {
     }
 };
 } // namespace
+
+// ----------------------------------------------------------------------------
+// svt_sb_compute_cdef_list (enc_cdef.c:153-:184): the real port of the
+// non-skip 8x8-unit walk over a block. Geometry pinned from a hand-built
+// grid; the reference stride is `mi_stride`, the cells are CdefMb.
+// ----------------------------------------------------------------------------
+namespace {
+constexpr std::int32_t kCgridStride = 40;
+// a flat grid (jagged-safe stride 40); the cells are all non-skip
+std::vector<l10_filters::cdef_driver::CdefMb> makeSkipRefGrid(std::int32_t rows, std::int32_t /*cols*/) {
+    return std::vector<l10_filters::cdef_driver::CdefMb>(
+        kCgridStride * rows,
+        {12, 0, false});
+}
+} // namespace
+
+TEST_CASE("computeCdefList: full 64x64 block, all non-skip") {
+    std::vector<l10_filters::cdef_driver::CdefMb> grid = makeSkipRefGrid(32, 32);
+    std::vector<l10_filters::CdefList> dlist(64);
+    const std::int32_t count = l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 32, 32,
+        0, 0, dlist.data(), 12);
+    CHECK(count == 64);
+    for (std::int32_t i = 0; i < count; ++i) {
+        CHECK(dlist[i].by == static_cast<std::uint8_t>(i / 8));
+        CHECK(dlist[i].bx == static_cast<std::uint8_t>(i % 8));
+    }
+}
+
+TEST_CASE("computeCdefList: all-skip units are dropped") {
+    std::vector<l10_filters::cdef_driver::CdefMb> grid = makeSkipRefGrid(4, 4);
+    // unit (1,0) = mi rows 2-3, cols 0-1: all skip
+    grid[2 * kCgridStride + 0].skip = true; grid[2 * kCgridStride + 1].skip = true;
+    grid[3 * kCgridStride + 0].skip = true; grid[3 * kCgridStride + 1].skip = true;
+    // unit (1,1) = mi rows 2-3, cols 2-3: partial skip (kept)
+    grid[2 * kCgridStride + 2].skip = true; grid[3 * kCgridStride + 2].skip = false;
+    grid[2 * kCgridStride + 3].skip = false; grid[3 * kCgridStride + 3].skip = false;
+    std::vector<l10_filters::CdefList> dlist(4);
+    const std::int32_t count = l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 4, 4,
+        0, 0, dlist.data(), 12);
+    // units (0,0), (0,1), (1,1) survive; unit (1,0) dropped
+    CHECK(count == 3);
+    CHECK(dlist[0].by == 0); CHECK(dlist[0].bx == 0);
+    CHECK(dlist[1].by == 0); CHECK(dlist[1].bx == 1);
+    CHECK(dlist[2].by == 1); CHECK(dlist[2].bx == 1);
+}
+
+TEST_CASE("computeCdefList: maxc/maxr caps by block size") {
+    std::vector<l10_filters::cdef_driver::CdefMb> grid = makeSkipRefGrid(24, 24);
+    std::vector<l10_filters::CdefList> dlist(32 * 32 / 4);
+    // BLOCK_128X128 (15): maxc = maxr = min(24, 32) = 24 -> 12x12 = 144
+    CHECK(l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 24, 24, 0, 0, dlist.data(), 15) == 144);
+    // BLOCK_128X64 (14): maxc = 24 <= 32, maxr = min(24, 16) = 16 -> 8x12 = 96
+    CHECK(l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 24, 24, 0, 0, dlist.data(), 14) == 96);
+    // BLOCK_64X128 (13): maxc = 16, maxr = 24 -> 12x8 = 96
+    CHECK(l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 24, 24, 0, 0, dlist.data(), 13) == 96);
+    // BLOCK_64X64 (12) and any other: maxc = maxr = 16 -> 8x8 = 64
+    CHECK(l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 24, 24, 0, 0, dlist.data(), 12) == 64);
+    CHECK(l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 24, 24, 0, 0, dlist.data(), 4) == 64);
+}
+
+TEST_CASE("computeCdefList: partial frame edge + miRow/miCol offsets") {
+    std::vector<l10_filters::cdef_driver::CdefMb> grid = makeSkipRefGrid(10, 20);
+    std::vector<l10_filters::CdefList> dlist(32);
+    // miRows=10, miCols=20, miRow=2, miCol=4: maxc = 16, maxr = 8
+    const std::int32_t count = l10_filters::cdef_driver::computeCdefList(grid.data(), kCgridStride, 10, 20,
+        2, 4, dlist.data(), 12);
+    CHECK(count == 4 * 8);
+    CHECK(dlist[0].by == 0); CHECK(dlist[0].bx == 0);
+    CHECK(dlist[count - 1].by == 3); CHECK(dlist[count - 1].bx == 7);
+}
 
 TEST_CASE("cdefSegSearch constant frame mse structure + fb cache + dir/var") {
     SegFixture f(32, 32, 100, 66, 104, 70); // 128x128 px, 2x2 fbs
@@ -771,8 +822,6 @@ namespace {
 using l10_filters::cdef_driver::CdefFrameCtx;
 using l10_filters::cdef_driver::CdefMb;
 
-int gCdefListCalls = 0;
-
 struct FrameFixture {
     static constexpr std::int32_t kMiStride = 40;
     static constexpr std::int32_t kBorder = 3; // CDEF_VBORDER top/bottom pad
@@ -789,7 +838,6 @@ struct FrameFixture {
     std::vector<std::uint16_t> recon16;
     std::vector<std::uint8_t> recon8U, recon8V;
     CdefFrameCtx ctx;
-    int cdefListCalls = 0;
 
     // miRows/miCols in mi; mono unless planes = 3; recon noise from a
     // small LCG; stride 144 luma / 80 chroma; border poison 0x5A
@@ -878,28 +926,6 @@ struct FrameFixture {
         ctx.cdefDirData = dirData;
         ctx.src16 = src16.data();
         ctx.src8 = src8.data();
-        ctx.computeCdefList = +[](CdefMb*, std::int32_t, std::int32_t, std::int32_t, l10_filters::CdefList* dlist,
-            int bs) -> std::int32_t {
-            (void)dlist;
-            (void)bs;
-            // the fixture cannot reach this without external state; the
-            // count is tracked via the fbList write side effect below
-            return -1;
-        };
-    }
-
-    // a cache-filling callback (64 entries for a 64 fb, 256 for 128)
-    static std::int32_t cacheFillCb(CdefMb*, std::int32_t, std::int32_t, std::int32_t, l10_filters::CdefList* dlist,
-        int bs) {
-        const int kMi = (bs == 15 || bs == 13) ? 32 : 16;
-        std::int32_t count = 0;
-        for (std::int32_t r = 0; r < kMi; r += 2)
-            for (std::int32_t c = 0; c < kMi; c += 2) {
-                dlist[count].by = static_cast<std::uint8_t>(r >> 1);
-                dlist[count].bx = static_cast<std::uint8_t>(c >> 1);
-                ++count;
-            }
-        return count;
     }
 
     void fillDlistCache() {
@@ -935,11 +961,6 @@ TEST_CASE("cdefFrame 8-bit filtering matches the composed cdefApplyFb") {
     f.fillDlistCache();
     f.ctx.cdefYStrength[0] = 47;
     f.ctx.cdefUvStrength[0] = 0;
-    f.ctx.computeCdefList = +[](CdefMb*, std::int32_t, std::int32_t, std::int32_t, l10_filters::CdefList*, int)
-        -> std::int32_t {
-        FAIL("the dlist cache path must not call compute_cdef_list");
-        return 0;
-    };
     const std::vector<std::uint8_t> before = f.recon8; // the pre-call noise
     l10_filters::cdef_driver::cdefFrame(f.ctx);
     CHECK(f.fbList[0].cdefCount == 64); // read from the cache, untouched
@@ -970,23 +991,15 @@ TEST_CASE("cdefFrame 8-bit filtering matches the composed cdefApplyFb") {
     CHECK(f.recon8 == g.recon8);
 }
 
-TEST_CASE("cdefFrame qp-strength gate routes to the callback + dirinit 0") {
+TEST_CASE("cdefFrame qp-strength gate bypasses the dlist cache + dirinit 0") {
     FrameFixture f(16, 16, 1, false);
     f.ctx.useQpStrength = true;
     f.ctx.cdefYStrength[0] = 47;
-    gCdefListCalls = 0;
-    f.ctx.computeCdefList = +[](CdefMb*, std::int32_t, std::int32_t, std::int32_t, l10_filters::CdefList* dlist,
-        int) -> std::int32_t {
-        ++gCdefListCalls;
-        for (std::int32_t r = 0; r < 16; r += 2)
-            for (std::int32_t c = 0; c < 16; c += 2) {
-                dlist[(r / 2) * 8 + (c / 2)].by = static_cast<std::uint8_t>(r >> 1);
-                dlist[(r / 2) * 8 + (c / 2)].bx = static_cast<std::uint8_t>(c >> 1);
-            }
-        return 64;
-    };
     l10_filters::cdef_driver::cdefFrame(f.ctx);
-    CHECK(gCdefListCalls == 1);
+    // the non-cache path computed the dlist from the grid (a 16x16 mi
+    // single-fb frame -> 64 units, all non-skip): the cache is neither
+    // written nor read (the fixture poison stays)
+    CHECK(f.fbList[0].cdefCount == -1);
     CHECK(f.rowCdef[1] == 1);
     // the noise recon was actually filtered (it differs from a no-op copy)
     FrameFixture g(16, 16, 1, false);

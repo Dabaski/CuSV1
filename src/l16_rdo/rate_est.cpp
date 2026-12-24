@@ -3051,4 +3051,62 @@ void setTxfmCtxs(std::int32_t txSize, std::int32_t n8W, std::int32_t n8H, std::i
     setTxfmCtx(leftTxfmContext, bh, n8H);
 }
 
+// RE5: svt_aom_get_me_qindex (md_rate_estimation.c:1075-:1102, verbatim).
+std::uint8_t getMeQindex(const MeQindexCtx& ctx, const MeSb& sb, bool isSb128) {
+    if (!isSb128) {
+        return (std::uint8_t)ctx.b64_me_qindex[sb.index];
+    }
+    const std::uint32_t picWidthInB64 = (ctx.aligned_width + 64 - 1) / 64;
+    const std::uint32_t picHeightInB64 = (ctx.aligned_height + 64 - 1) / 64;
+    const std::uint32_t xB64Index = sb.org_x / 64;
+    const std::uint32_t yB64Index = sb.org_y / 64;
+    const std::uint32_t b64Index = xB64Index + yB64Index * picWidthInB64;
+    std::uint8_t validB64Cnt = 1;
+    std::uint16_t sumMeQindex = ctx.b64_me_qindex[b64Index];
+    if ((xB64Index + 1) < picWidthInB64) {
+        sumMeQindex += ctx.b64_me_qindex[b64Index + 1];
+        validB64Cnt++;
+    }
+    if ((yB64Index + 1) < picHeightInB64) {
+        sumMeQindex += ctx.b64_me_qindex[b64Index + picWidthInB64];
+        validB64Cnt++;
+    }
+    if (validB64Cnt == 3) {
+        sumMeQindex += ctx.b64_me_qindex[b64Index + 1 + picWidthInB64];
+        validB64Cnt++;
+    }
+    return (std::uint8_t)(sumMeQindex / validB64Cnt);
+}
+
+// RE6: svt_aom_get_palette_mode_ctx (entropy_coding.c:4236-:4245, verbatim).
+std::int32_t getPaletteModeCtx(const PaletteModeCtx& ctx) {
+    std::int32_t ctx_ = 0;
+    if (ctx.above_palette_present) ctx_ += 1;
+    if (ctx.left_palette_present) ctx_ += 1;
+    return ctx_;
+}
+
+// RE6: update_palette_cdf (md_rate_estimation.c:724-:753, verbatim).
+void updatePaletteCdf(FcSyntaxCdfs* fc, BlockSize bsize, int yMode, int uvMode, int paletteSize0,
+                      int paletteSize1, const PaletteModeCtx& pctx, int miRow, int miCol) {
+    const std::int32_t palette_bsize_ctx = getPaletteBsizeCtx(bsize);
+    if (yMode == DC_PRED) {
+        const int n = paletteSize0;
+        const int palette_mode_ctx = getPaletteModeCtx(pctx);
+        updateCdf(fc->palette_y_mode_cdf[palette_bsize_ctx][palette_mode_ctx], n > 0, 2);
+        if (n > 0) {
+            updateCdf(fc->palette_y_size_cdf[palette_bsize_ctx], n - PALETTE_MIN_SIZE, PALETTE_SIZES);
+        }
+    }
+    const int uv_dc_pred = (uvMode == UV_DC_PRED && isChromaReference(miRow, miCol, bsize, 1, 1)) ? 1 : 0;
+    if (uv_dc_pred) {
+        const int n = paletteSize1;
+        const int palette_uv_mode_ctx = (paletteSize0 > 0) ? 1 : 0;
+        updateCdf(fc->palette_uv_mode_cdf[palette_uv_mode_ctx], n > 0, 2);
+        if (n > 0) {
+            updateCdf(fc->palette_uv_size_cdf[palette_bsize_ctx], n - PALETTE_MIN_SIZE, PALETTE_SIZES);
+        }
+    }
+}
+
 }  // namespace l16_rdo

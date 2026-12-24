@@ -1103,6 +1103,47 @@ void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs) {
     ctx->txfmContextArray = pcs.md_txfm_context_array[pipeline::kMdNeighborArrayIndex];
 }
 
+// product_coding_loop.c:10652-:10699 svt_aom_init_sb_data. The pd_pass /
+// skip_intra / lpd1_level ladder over the landed updateNeighbourArrays(Pd0)
+// walls. The pad_hbd_pictures arm (:10031-:10112) is parked: the hbd input
+// pic is P4-10; the 8-bit fold never pads (the live arms are all 8-bit).
+void initSbData(FlCtx* ctx, const pipeline::MdPcs& pcs) {
+    if (ctx->pd_pass == 0 /* PD_PASS_0 */) {
+        if (!ctx->skip_intra) {
+            updateNeighbourArraysPd0(ctx, pcs);
+        }
+    } else {
+        updateNeighbourArrays(ctx, pcs);
+    }
+    ctx->coded_area_sb = 0;
+    ctx->coded_area_sb_uv = 0;
+    ctx->params_status = 0;
+    ctx->copied_neigh_arrays = 0;
+    if (ctx->pd_pass == 1 && ctx->lpd1_pd1_level > -1 /* REGULAR_PD1 */) {
+        // LPD1: the packed-tx / unpack writes.
+        ctx->tx_depth = 0;
+        ctx->txb_itr = 0;
+        ctx->txb_1d_offset = 0;
+        ctx->lumaTxbSkipContext = 0;
+        ctx->lumaDcSignContext = 0;
+        ctx->cbTxbSkipContext = 0;
+        ctx->cbDcSignContext = 0;
+        ctx->crTxbSkipContext = 0;
+        ctx->crDcSignContext = 0;
+        ctx->indUvAvail = 0;
+    } else if (ctx->pd_pass == 0) {
+        ctx->tx_depth = 0;
+        ctx->txb_1d_offset = 0;
+        ctx->txb_itr = 0;
+        ctx->lumaTxbSkipContext = 0;
+        ctx->lumaDcSignContext = 0;
+        ctx->mds_do_rdoq = 1;
+        ctx->mds_do_spatial_sse = 0;
+        ctx->mds_fast_coeff_est_level = ctx->rateEstPd0FastCoeffEstLevel;
+        ctx->indUvAvail = 0;
+    }
+}
+
 // product_coding_loop.c:10158-:10187 init_block_data.
 void initBlockData(FlCtx* ctx, BlkMove* blk, int mi_row, int mi_col, pipeline::Part shape, std::uint32_t blk_idx_mds,
                    std::uint8_t palette_cfg, std::uint8_t palette_level, std::uint16_t* palette_colors_buf,

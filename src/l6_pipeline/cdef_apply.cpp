@@ -26,29 +26,6 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
     return l15_rc::acQuantQtx(qIndex, dcOrAc, bitDepth);
 }
 
-// The uniform dlist callback - the reference svt_sb_compute_cdef_list
-// (enc_cdef.c:153-184) reduced to the keyframe surface: no skip (all_skip 0)
-// and a 64-aligned frame makes every fb a full 64x64, so maxr = maxc =
-// MI_SIZE_64X64 = 16 and all 8x8 luma units (2x2 mi) of the fb are direction
-// blocks: 64 entries, row-major {by = r>>1, bx = c>>1}.
-std::int32_t uniformCdefList(l10_filters::cdef_driver::CdefMb* miGrid, std::int32_t miStride,
-                             std::int32_t miRow, std::int32_t miCol, l10_filters::CdefList* dlist,
-                             int bs) {
-    (void)miGrid;
-    (void)miStride;
-    (void)miRow;
-    (void)miCol;
-    (void)bs;
-    std::int32_t count = 0;
-    for (std::int32_t r = 0; r < 16; r += 2)
-        for (std::int32_t c = 0; c < 16; c += 2) {
-            dlist[count].by = static_cast<std::uint8_t>(r >> 1);
-            dlist[count].bx = static_cast<std::uint8_t>(c >> 1);
-            ++count;
-        }
-    return count;
-}
-
 }  // namespace
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
@@ -97,9 +74,9 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     }
 
     // mi-grid: the 64-aligned keyframe surface is uniform BLOCK_64X64 (bs 12);
-    // cdefStrength 0 (nb=1 -> the driver does not read it). On this path
-    // (sbSize 64, nb 1, useQpStrength) cdefFrame only references the fb corner
-    // (cdef_driver.cpp:488); the uniform dlist callback does not read the grid.
+    // cdefStrength 0 (nb=1 -> the driver does not read it), skip=false (all
+    // cells non-skip -> the real computeCdefList walk yields the same 64
+    // entries the uniform dlist callback used to produce).
     std::vector<l10_filters::cdef_driver::CdefMb> miGrid(static_cast<std::size_t>(miRows) * miCols);
     for (auto& mb : miGrid) {
         mb.bsize = 12;  // BLOCK_64X64
@@ -150,7 +127,6 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     ctx.cdefDirData = dirData.data();
     ctx.src16 = src16.data();
     ctx.src8 = src8.data();
-    ctx.computeCdefList = &uniformCdefList;
     ctx.cdefYStrength[0] = static_cast<std::uint8_t>(predY);
     ctx.cdefUvStrength[0] = static_cast<std::uint8_t>(predUv);
 

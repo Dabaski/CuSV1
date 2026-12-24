@@ -470,6 +470,13 @@ struct FlCtx {
     std::uint8_t sb64SbSizeIs64;          // scs->super_block_size == 64
     std::uint8_t sb64_sq_no4xn_geom;      // ctx->sb64_sq_no4xn_geom (written)
     std::uint8_t redundant_blk;           // ctx->redundant_blk
+    // P3-9c: the SB-init window (svt_aom_init_sb_data :10652-:10699).
+    std::uint8_t skip_intra;              // ctx->skip_intra
+    std::int8_t lpd1_pd1_level;           // ctx->lpd1_ctrls.pd1_level (REGULAR_PD1 = -1)
+    std::uint32_t coded_area_sb;          // ctx->coded_area_sb
+    std::uint32_t coded_area_sb_uv;       // ctx->coded_area_sb_uv
+    std::uint8_t params_status;           // ctx->params_status
+    std::uint8_t copied_neigh_arrays;     // ctx->copied_neigh_arrays
     // ---------------------------------------------------------------------------
     // P3-4: the full-loop single-DCT window (full_loop_core
     // product_coding_loop.c:6772-6962, perform_dct_dct_tx :5520-5845,
@@ -1346,6 +1353,12 @@ void updateNeighbourArraysPd0(FlCtx* ctx, const pipeline::MdPcs& pcs);
 // three-arm select (save-both / !hbd / hbd) over the [slot] pcs arrays
 // (the tile dimension flattened on the carrier, the A6C convention).
 void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs);
+
+// P3-9c: product_coding_loop.c:10652-:10699 svt_aom_init_sb_data. The
+// pd_pass / skip_intra / lpd1_level ladder over the landed
+// updateNeighbourArrays(Pd0) walls; the pad_hbd_pictures arm is parked
+// (hbd surface is P4-10; the 8-bit fold never pads).
+void initSbData(FlCtx* ctx, const pipeline::MdPcs& pcs);
 
 // product_coding_loop.c:10158-:10187 init_block_data. The palette alloc
 // (md_rtime_alloc_palette_info :10147-:10152) is the caller-owned bind
