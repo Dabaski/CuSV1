@@ -306,5 +306,181 @@ std::uint64_t mdCflRdPickAlpha(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& inpu
     return best_rd;
 }
 
+// cfl_prediction (product_coding_loop.c:3678-3848). The AC-component +
+// alpha-search + cost kernels are the landed P3-8a functions; the hbd twins
+// fold off (SVT_EFFECTIVE_HBD_MD == 0 under the pinned build).
+void cflPrediction(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                   std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index) {
+    MdCand* cand = cand_bf->cand;
+    std::uint64_t non_cfl_cost = kMaxModeCost;
+    const std::uint8_t non_cfl_uv_mode = (cand->uv_mode == 13 /* UV_CFL_PRED */) ? 0 /* UV_DC_PRED */
+                                                                                : cand->uv_mode;
+    const std::int8_t non_cfl_angle_delta = cand->angle_delta_uv;
+    const std::uint8_t non_cfl_tx_type = cand->transform_type_uv;
+    if (!ctx->indUvAvail) {
+        const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+        cand->cfl_alpha_idx = 0;
+        cand->cfl_alpha_signs = 0;
+        const std::uint64_t fast_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, false);
+        // Cb residual.
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride,
+                       cand_bf->pred.u_buf, blk_chroma_origin_index, cand_bf->pred.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), blk_chroma_origin_index,
+                       cand_bf->residual.u_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        // Cr residual.
+        residualKernel(input_pic.v_buf, input_cb_origin_in_index, input_pic.v_stride,
+                       cand_bf->pred.v_buf, blk_chroma_origin_index, cand_bf->pred.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), blk_chroma_origin_index,
+                       cand_bf->residual.v_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        std::uint64_t cb_full_distortion[2][2] = {};
+        std::uint64_t cr_full_distortion[2][2] = {};
+        std::uint64_t cb_coeff_bits = 0;
+        std::uint64_t cr_coeff_bits = 0;
+        const std::uint16_t cb_qindex = ctx->qp_index;
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, kCflChroma, cb_qindex,
+                         cb_full_distortion, cr_full_distortion, &cb_coeff_bits, &cr_coeff_bits, false);
+        non_cfl_cost = RDCOST(full_lambda, cb_coeff_bits + cr_coeff_bits + fast_rate,
+                              cb_full_distortion[0][0] + cr_full_distortion[0][0]);
+    }
+
+    // Set CFL settings.
+    cand->uv_mode = 13 /* UV_CFL_PRED */;
+    cand->angle_delta_uv = 0;
+    cand->transform_type_uv = 0 /* DCT_DCT */;
+
+    // Need DC prediction for CFL.
+    if (non_cfl_uv_mode != 0 /* UV_DC_PRED */) {
+        ctx->uv_intra_comp_only = true;
+        assert(ctx->mds_do_chroma);
+        ctx->predTable[l16_rdo::isInterMode(static_cast<std::int32_t>(cand->mode)) ? 1 : 0](*ctx, *cand_bf);
+    }
+
+    // Compute AC component of CFL prediction.
+    computeCflAcComponents(ctx, cand_bf);
+    // Loop over alphas and find the best CFL params.
+    std::uint8_t cfl_alpha_idx = 0, cfl_alpha_signs = 0;
+    const std::uint64_t cfl_rd = mdCflRdPickAlpha(ctx, cand_bf, input_pic, input_cb_origin_in_index,
+                                                 blk_chroma_origin_index, &cfl_alpha_idx, &cfl_alpha_signs);
+
+    // If independent chroma results are available, forward CFL to be compared.
+    if (ctx->indUvAvail || (cfl_rd != kMaxModeCost && cfl_rd < non_cfl_cost)) {
+        cand->uv_mode = 13 /* UV_CFL_PRED */;
+        cand->cfl_alpha_idx = cfl_alpha_idx;
+        cand->cfl_alpha_signs = cfl_alpha_signs;
+    } else {
+        cand->uv_mode = non_cfl_uv_mode;
+        cand->angle_delta_uv = non_cfl_angle_delta;
+        cand->transform_type_uv = non_cfl_tx_type;
+        cand->cfl_alpha_idx = 0;
+        cand->cfl_alpha_signs = 0;
+    }
+
+    if (cand->uv_mode == 13 /* UV_CFL_PRED */) {
+        // Recalculate the prediction and the residual for the full TX path.
+        const std::int32_t alpha_q3_cb = cflIdxToAlpha(cand->cfl_alpha_idx, cand->cfl_alpha_signs, 0 /* CFL_PRED_U */);
+        const std::int32_t alpha_q3_cr = cflIdxToAlpha(cand->cfl_alpha_idx, cand->cfl_alpha_signs, 1 /* CFL_PRED_V */);
+        const std::uint32_t chroma_width = ctx->geom.bwidth_uv;
+        const std::uint32_t chroma_height = ctx->geom.bheight_uv;
+        assert(chroma_height * kCflBufLine + chroma_width <= kCflBufSquare);
+        if (!ctx->hbd_md) {
+            cflPredictLbd(ctx->predBufQ3, &cand_bf->pred.u_buf[blk_chroma_origin_index], cand_bf->pred.u_stride,
+                          &cand_bf->pred.u_buf[blk_chroma_origin_index], cand_bf->pred.u_stride,
+                          alpha_q3_cb, 8, static_cast<std::int32_t>(chroma_width), static_cast<std::int32_t>(chroma_height));
+            cflPredictLbd(ctx->predBufQ3, &cand_bf->pred.v_buf[blk_chroma_origin_index], cand_bf->pred.v_stride,
+                          &cand_bf->pred.v_buf[blk_chroma_origin_index], cand_bf->pred.v_stride,
+                          alpha_q3_cr, 8, static_cast<std::int32_t>(chroma_width), static_cast<std::int32_t>(chroma_height));
+        }
+        // Hbd twins fold off (SVT_EFFECTIVE_HBD_MD == 0 under the pinned build) - named deviation.
+    } else {
+        // CFL computed DC pred, so if not using DC, need to redo the prediction.
+        if (non_cfl_uv_mode != 0 /* UV_DC_PRED */) {
+            ctx->uv_intra_comp_only = true;
+            assert(ctx->mds_do_chroma);
+            ctx->predTable[l16_rdo::isInterMode(static_cast<std::int32_t>(cand->mode)) ? 1 : 0](*ctx, *cand_bf);
+        }
+    }
+}
+
+// check_best_indepedant_cfl (product_coding_loop.c:3850-3960): compare CFL cost
+// vs the best non-CFL independent chroma mode and select the best. Called only
+// under ind_uv_avail (the caller gates it). The AC-component + alpha-search +
+// cost kernels are the landed P3-8a functions; the hbd twins fold off
+// (SVT_EFFECTIVE_HBD_MD == 0 under the pinned build).
+void checkBestIndependentCfl(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                             std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                             std::uint8_t cb_qindex,
+                             std::uint64_t cb_full_distortion[2][2], std::uint64_t cr_full_distortion[2][2],
+                             std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits) {
+    MdCand* cand = cand_bf->cand;
+    const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+    assert(cand->filter_intra_mode == 5 /* FILTER_INTRA_MODES */ ||
+           cand->mode == l16_rdo::DC_PRED);
+    const std::uint64_t chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
+    const int coeff_rate = static_cast<int>(*cb_coeff_bits + *cr_coeff_bits);
+    const int distortion = static_cast<int>(cb_full_distortion[0][0] + cr_full_distortion[0][0]);
+    const int rate = static_cast<int>(coeff_rate + chroma_rate);
+    const std::uint64_t cfl_uv_cost = RDCOST(full_lambda, rate, distortion);
+    // The independent chroma cost assumes luma palette is off; if luma palette is
+    // on, the rate may differ, so the rate is updated.
+    std::int64_t ind_palette_cost_diff = 0;
+    if (ctx->indUvAvail && ctx->bestUvMode[cand->mode] == 0 /* UV_DC_PRED */ &&
+        entropy::allowPalette(ctx->allowScreenContentTools, ctx->geom.bsize) &&
+        l16_rdo::isChromaReference(ctx->blk_org_y >> 2, ctx->blk_org_x >> 2,
+                                   static_cast<l16_rdo::BlockSize>(ctx->geom.bsize), 1, 1)) {
+        const int use_palette_y = cand->palette_colors != nullptr && cand->palette_size[0] > 0;
+        if (use_palette_y) {
+            const int use_palette_uv = cand->palette_colors != nullptr && cand->palette_size[1] > 0;
+            ind_palette_cost_diff =
+                static_cast<std::int64_t>(RDCOST(full_lambda,
+                                                ctx->mdRateEstCtx->paletteUvModeFacBits[use_palette_y][use_palette_uv],
+                                                0)) -
+                static_cast<std::int64_t>(RDCOST(full_lambda,
+                                                ctx->mdRateEstCtx->paletteUvModeFacBits[0][use_palette_uv],
+                                                0));
+        }
+    }
+    // cfl vs. best independent.
+    if (ctx->indUvAvail &&
+        (static_cast<std::uint64_t>(ctx->bestUvCost[cand->mode] + ind_palette_cost_diff) < cfl_uv_cost)) {
+        // Update the current candidate.
+        cand->uv_mode = ctx->bestUvMode[cand->mode];
+        cand->angle_delta_uv = static_cast<std::int8_t>(ctx->bestUvAngle[cand->mode]);
+        // Re-calculate chroma rate because the rate depends on luma palette, which
+        // was not known when the fast chroma rate was computed.
+        cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
+        const entropy::TxSize tx_size_uv = pipeline::av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+        cand->transform_type_uv = static_cast<std::uint8_t>(
+            l16_rdo::getIntraUvTxType(ctx->bestUvMode[cand->mode], static_cast<int>(tx_size_uv), ctx->reducedTxSet));
+        ctx->uv_intra_comp_only = true;
+        std::memset(cand_bf->eob_u, 0, sizeof(cand_bf->eob_u));
+        std::memset(cand_bf->eob_v, 0, sizeof(cand_bf->eob_v));
+        cand_bf->u_has_coeff = 0;
+        cand_bf->v_has_coeff = 0;
+        for (int d = 0; d < 2; ++d)
+            for (int c = 0; c < 2; ++c) {
+                cb_full_distortion[d][c] = 0;
+                cr_full_distortion[d][c] = 0;
+            }
+        *cb_coeff_bits = 0;
+        *cr_coeff_bits = 0;
+        assert(ctx->mds_do_chroma);
+        ctx->predTable[l16_rdo::isInterMode(static_cast<std::int32_t>(cand->mode)) ? 1 : 0](*ctx, *cand_bf);
+        // Cb residual.
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride,
+                       cand_bf->pred.u_buf, blk_chroma_origin_index, cand_bf->pred.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), blk_chroma_origin_index,
+                       cand_bf->residual.u_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        // Cr residual.
+        residualKernel(input_pic.v_buf, input_cb_origin_in_index, input_pic.v_stride,
+                       cand_bf->pred.v_buf, blk_chroma_origin_index, cand_bf->pred.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), blk_chroma_origin_index,
+                       cand_bf->residual.v_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, kCflChroma, cb_qindex,
+                         cb_full_distortion, cr_full_distortion, cb_coeff_bits, cr_coeff_bits, true);
+    } else {
+        cand_bf->fast_chroma_rate = chroma_rate;
+    }
+}
+
 }  // namespace mdc
 }  // namespace pipeline

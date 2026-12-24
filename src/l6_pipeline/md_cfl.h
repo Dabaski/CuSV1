@@ -69,6 +69,26 @@ std::uint64_t mdCflRdPickAlpha(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& inpu
                                std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
                                std::uint8_t* cfl_alpha_idx, std::uint8_t* cfl_alpha_signs);
 
+// cfl_prediction (product_coding_loop.c:3678-3848) - the CFL loop: if independent
+// chroma data is available, compute CFL and compare to the best non-CFL chroma mode;
+// otherwise fall back to the cfl_prediction_from_luma path. Uses the landed P3-8a
+// kernels (compute_cfl_ac_components / md_cfl_rd_pick_alpha / av1_cost_calc_cfl) and
+// the 2-entry intra/inter prediction table threaded on the context. The hbd twin
+// (svt_cfl_predict_hbd / the hbd prediction path) folds off under the pinned
+// 8-bit build (SVT_EFFECTIVE_HBD_MD == 0).
+void cflPrediction(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                   std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index);
+
+// check_best_indepedant_cfl (product_coding_loop.c:3850-3960) - the independent-chroma
+// CFL check: compare CFL cost vs the best non-CFL independent chroma mode and select
+// the best. Called only when ind_uv_avail (the caller gates it). Threads the same
+// prediction / full-loop walls.
+void checkBestIndependentCfl(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                             std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                             std::uint8_t cb_qindex,
+                             std::uint64_t cb_full_distortion[2][2], std::uint64_t cr_full_distortion[2][2],
+                             std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits);
+
 }  // namespace mdc
 }  // namespace pipeline
 

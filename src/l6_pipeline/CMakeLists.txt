@@ -33,6 +33,7 @@ tests/test_p3_7_tx_cdfs.cpp
 tests/test_p3_9_partition.cpp
 tests/test_p3_9b_partition_tree.cpp
 tests/test_p3_9c_init_sb_data.cpp
+tests/test_cfl_prediction.cpp
 tests/test_p4_3_keyframe_grid.cpp
     tests/test_p4_6_rps.cpp
     tests/test_p4_6_f1_rps.cpp
