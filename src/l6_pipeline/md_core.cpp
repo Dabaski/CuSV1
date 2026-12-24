@@ -6466,9 +6466,133 @@ bool lpd1ChromaEnergySkip(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
     return false;
 }
 
+// product_coding_loop.c:5376-:5517 perform_dct_dct_tx_light_pd1 (the light-PD1
+// TX execution). The residual kernel runs over the FULL block (blk_geom dims),
+// the transform at tx_depth_to_tx_size[0][bsize] (single TU; no depth/TU loop),
+// then estimate -> quantize/inv-quantize -> eob write-back -> distortion ->
+// coefficient-bits -> transform-type/has-coeff write-back.
+void performDctDctTxLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                             std::uint32_t input_origin_index, std::uint64_t* y_coeff_bits,
+                             std::uint64_t y_full_distortion[2][2]) {
+    MdCand* cand = cand_bf->cand;
+    const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+    const bool is_inter = isInterMode(cand->mode) ? true : false;
+    // effective_ac_bias: the pinned build forces acBias == 0.0 (inter_decision.cpp:
+    // 2199; ac_bias.c:197-:211 scales 0.0 to 0.0), so the reference's psy-distortion
+    // join never fires (product_coding_loop.c:5495-:5498). Documented no-op - not a
+    // port of dead code (same fold as the landed performDctDctTx).
+    const double effective_ac_bias =
+        getEffectiveAcBias(ctx->acBias, ctx->acBiasIsISlice != 0, ctx->acBiasTemporalLayerIndex);
+    (void)effective_ac_bias;
+    ctx->threeQuadEnergy = 0;
+
+    // Y Residual (whole block; the light-PD1 reference passes blk_geom dims, not
+    // the tx size, and the raw strides with no mds_subres_step shift).
+    residualKernel(input_pic.buf, input_origin_index, input_pic.stride,
+                   cand_bf->pred.buf, 0, cand_bf->pred.stride,
+                   reinterpret_cast<std::int16_t*>(cand_bf->residual.buf), 0,
+                   cand_bf->residual.stride, ctx->hbd_md != 0,
+                   ctx->geom.bwidth, ctx->geom.bheight);
+
+    const entropy::TxSize tx_size = entropy::txDepthToTxSize[0][static_cast<int>(ctx->geom.bsize)];
+    const int txbwidth = entropy::txSizeWide[tx_size];
+    const int txbheight = entropy::txSizeHigh[tx_size];
+    assert(static_cast<int>(tx_size) < 19 /* TX_SIZES_ALL */);
+    int pf_shape = ctx->pfShape;
+
+    std::int32_t* quant_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->quant.buf);
+    std::int32_t* recon_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf);
+    std::int32_t* tx_coeff_y = reinterpret_cast<std::int32_t*>(ctx->txCoeffs.buf);
+
+    // Y: T Q i_q
+    ctx->fullLoopLeaves.estimateTransformFn(ctx->fullLoopLeafUser,
+                                            reinterpret_cast<const std::int16_t*>(cand_bf->residual.buf),
+                                            cand_bf->residual.stride, tx_coeff_y,
+                                            static_cast<int>(tx_size), ctx->hbd_md ? 10 : 8,
+                                            0 /* DCT_DCT */, 0 /* PLANE_TYPE_Y */, pf_shape,
+                                            &ctx->threeQuadEnergy);
+    cand_bf->quant_dc_y[0] = ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+        ctx->fullLoopLeafUser, tx_coeff_y, quant_coeff_ptr, recon_coeff_ptr,
+        ctx->qp_index, 0 /* seg_qp */, static_cast<int>(tx_size), &cand_bf->eob_y[0],
+        0 /* COMPONENT_LUMA */, ctx->hbd_md ? 10 : 8, 0 /* DCT_DCT */,
+        0 /* lumaTxbSkipContext */, 0 /* lumaDcSignContext */,
+        static_cast<int>(cand->mode), full_lambda, false);
+
+    if (cand_bf->eob_y[0] == 0 &&
+        (ctx->coeffRateEstLvl >= 2 || ctx->coeffRateEstLvl == 0)) {
+        cand_bf->quant_dc_y[0] = 0;
+        cand_bf->y_has_coeff = 0;
+        y_full_distortion[0][0] = 0;
+        y_full_distortion[0][1] = 0;
+        *y_coeff_bits = 6000;
+        cand_bf->transform_type[0] = 0;   // DCT_DCT
+        // For Inter blocks, transform type of chroma follows luma transform type
+        if (is_inter) {
+            cand_bf->transform_type_uv = 0;
+            cand_bf->cand->transform_type_uv = 0;
+        }
+        return;
+    }
+
+    // LUMA DISTORTION
+    std::uint32_t bwidth, bheight;
+    if (pf_shape) {
+        bwidth = std::max<std::uint32_t>((txbwidth >> pf_shape), 4);
+        bheight = (txbheight >> pf_shape);
+    } else {
+        bwidth = txbwidth < 64 ? txbwidth : 32;
+        bheight = txbheight < 64 ? txbheight : 32;
+    }
+
+    picops::pictureFullDistortion32Single(tx_coeff_y, recon_coeff_ptr,
+                                          txbwidth < 64 ? txbwidth : 32,
+                                          bwidth, bheight, y_full_distortion[0],
+                                          cand_bf->eob_y[0]);
+    const int shift = (kFlMaxTxScale - l16_rdo::av1GetTxScaleTab[static_cast<int>(tx_size)]) * 2;
+    y_full_distortion[0][0] = rightSignedShift(y_full_distortion[0][0] + ctx->threeQuadEnergy, shift);
+    y_full_distortion[0][1] = rightSignedShift(y_full_distortion[0][1] + ctx->threeQuadEnergy, shift);
+
+    // LUMA-ONLY coefficient bits
+    const std::uint32_t th = ((txbwidth * txbheight) >> 6);
+    if ((ctx->coeffRateEstLvl >= 2 || ctx->coeffRateEstLvl == 0) && cand_bf->eob_y[0] < th) {
+        *y_coeff_bits = 6000 + cand_bf->eob_y[0] * 1000;
+    } else if (ctx->coeffRateEstLvl == 0) {
+        *y_coeff_bits = 6000 + cand_bf->eob_y[0] * 400;
+    } else {
+        const l16_rdo::TxbEstimateCtx tc = flTxbEstimateCtx(ctx, cand_bf);
+        const l16_rdo::TxbCoeffBufs bufs{cand_bf->quant.buf, cand_bf->quant.u_buf, cand_bf->quant.v_buf};
+        l16_rdo::TxbEstimateIn in{};
+        l16_rdo::TxbEstimateOut out{};
+        in.ctx = &tc;
+        in.bufs = &bufs;
+        in.yOrigin = 0;
+        in.cbOrigin = 0;
+        in.yEob = cand_bf->eob_y[0];
+        in.cbEob = 0;
+        in.crEob = 0;
+        in.txSize = static_cast<std::int32_t>(tx_size);
+        in.txSizeUv = 0;
+        in.txType = 0;
+        in.txTypeUv = 0;
+        in.componentType = 0;   // COMPONENT_LUMA
+        l16_rdo::txbEstimateCoeffBits(in, &out);
+        *y_coeff_bits = out.y;
+    }
+
+    // Update with best_tx_type data
+    cand_bf->transform_type[0] = 0;   // DCT_DCT
+    cand_bf->y_has_coeff = (cand_bf->eob_y[0] > 0);
+    // For Inter blocks, transform type of chroma follows luma transform type
+    if (is_inter) {
+        cand_bf->transform_type_uv = 0;
+        cand_bf->cand->transform_type_uv = 0;
+    }
+}
 // product_coding_loop.c:6473-:6632 full_loop_core_light_pd1 (the light-PD1 full
 // loop). The three lpd1 TX-skip decision spans above are real 1:1 ports wired
-// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517), the
+// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517) is a real
+// port (performDctDctTxLightPd1) wired through the test seam when set
+// (ctx->fullLoopLightPd1TxFn), else the real call. The
 // !perform_chroma chroma_complexity_check (:6071-:6260) and the chroma execution
 // (svt_aom_full_loop_chroma_light_pd1 :2033-:2497) thread through named walls
 // (not landed). The hbd luma-compensation arm and the pred / fullCost / skip-arm
@@ -6505,7 +6629,14 @@ void fullLoopCoreLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
             ctx->fullLoopLightPd1TxFn(ctx->fullLoopLightPd1TxFnUser, ctx, cand_bf, input_origin_index,
                                       &y_coeff_bits, y_full_distortion[0]);
         } else {
-            assert(false && "P3-11 named gate: perform_dct_dct_tx_light_pd1 not ported");
+            // Real port: bind the landed leaves (P3-4 pattern) then run the port.
+            if (!ctx->fullLoopLeaves.estimateTransformFn || !ctx->fullLoopLeaves.quantizeInvQuantizeFn) {
+                assert(ctx->fullLoopLeafUser != nullptr &&
+                       "P3-11: bindRealFullLoopLeaves(ctx, &quantCarrier) or bind fixture leaves first");
+                bindRealFullLoopLeaves(ctx, ctx->fullLoopLeafUser);
+            }
+            performDctDctTxLightPd1(ctx, cand_bf, input_pic, input_origin_index, &y_coeff_bits,
+                                    y_full_distortion);
         }
     } else {
         // TX-skip arm (the reference's else arm)

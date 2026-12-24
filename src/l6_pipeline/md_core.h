@@ -1281,6 +1281,19 @@ void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pi
 void performDctDctTx(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t tx_search_skip_flag,
                      std::uint32_t qindex, std::uint64_t* y_coeff_bits, std::uint64_t y_full_distortion[2][2]);
 
+// product_coding_loop.c:5376-:5517 perform_dct_dct_tx_light_pd1 (the light-PD1
+// TX execution: residual -> transform -> quantize -> eob/transform-type
+// write-back -> distortion -> coefficient-bits; single TU, depth 0, no
+// depth/TU loop). The reference's loc->input_origin_index is the caller's
+// input_origin_index; pcs->ppcs->enhanced_pic is the passed input_pic.
+// NAMING DEVIATION (named): the brief's prescribed signature
+// (uint8_t tx_search_skip_flag) does not match the vendored reference's
+// signature, which takes neither a skip flag nor a qindex argument; the
+// port follows the reference (citation rule: port 1:1).
+void performDctDctTxLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                             std::uint32_t input_origin_index, std::uint64_t* y_coeff_bits,
+                             std::uint64_t y_full_distortion[2][2]);
+
 // full_loop.c:2033-:2497 svt_aom_full_loop_uv (COMPONENT_CHROMA arm: Cb then Cr
 // residual -> transform -> quantize/inv-quantize -> recon -> distortion ->
 // coefficient-bit estimate).
@@ -1399,7 +1412,9 @@ bool lpd1ChromaEnergySkip(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
 
 // product_coding_loop.c:6473-:6632 full_loop_core_light_pd1 (the light-PD1 full
 // loop). The three lpd1 TX-skip decision spans above are real 1:1 ports wired
-// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517), the
+// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517) is a real
+// port (performDctDctTxLightPd1) wired through the test seam when set
+// (ctx->fullLoopLightPd1TxFn), else the real call. The
 // !perform_chroma chroma_complexity_check (:6071-:6260) and the chroma execution
 // (svt_aom_full_loop_chroma_light_pd1 :2033-:2497) thread through named walls
 // (not landed). The hbd luma-compensation arm and the pred / fullCost / skip-arm

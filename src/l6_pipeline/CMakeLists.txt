@@ -48,6 +48,8 @@ tests/test_p4_3_keyframe_grid.cpp
                                  tests/test_restoration_emission.cpp tests/test_restoration_wiring.cpp tests/test_inter_restoration.cpp tests/test_md_encode_block.cpp)
 target_sources(av1_l6_pipeline_tests PRIVATE tests/test_chroma_complexity_check.cpp)
 target_sources(av1_l6_pipeline_tests PRIVATE tests/test_lpd1_tx_skip.cpp)
+
+target_sources(av1_l6_pipeline_tests PRIVATE tests/test_pd1_tx_exec.cpp)
 target_include_directories(av1_l6_pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_l6_pipeline_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_l6_pipeline_tests PRIVATE av1_pipeline)
