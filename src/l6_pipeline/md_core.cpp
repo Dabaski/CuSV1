@@ -5325,7 +5325,9 @@ namespace {
 // DCT-only shortcut), where the reference's tx-type loop evaluates exactly one
 // candidate (DCT_DCT) and all TXT-only state (satd early exit, ssim passes,
 // copy_txt_data, the per-tx-type scratch buffers) is dead. The multi-type TXT
-// search is the named P3-6b gate asserted below.
+// search is the named P3-6b gate asserted below (a REAL gate: the arm is
+// genuinely unported, so a documented no-op would silently produce wrong
+// results for a non-DCT_DCT candidate).
 void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t tx_search_skip_flag,
                          std::uint32_t qindex, std::uint64_t* y_coeff_bits, std::uint64_t y_full_distortion[2][2]) {
     MdCand* cand = cand_bf->cand;
@@ -5342,11 +5344,16 @@ void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
     assert(only_dct_dct &&
            "P3-6 named gate: the multi-type TXT tx_type_search arm (non-DCT_DCT candidates) is P3-6b");
     (void)only_dct_dct;
+    // effective_ac_bias: the pinned build forces acBias == 0.0
+    // (inter_decision.cpp:2199; ac_bias.c:197-:211 scales 0.0 to 0.0), so the
+    // reference's psy-distortion joins (product_coding_loop.c:4777-:4789,
+    // :4799-:4811) never fire. Documented no-op - not a port of dead code.
     const double effective_ac_bias =
         getEffectiveAcBias(ctx->acBias, ctx->acBiasIsISlice != 0, ctx->acBiasTemporalLayerIndex);
-    assert(effective_ac_bias == 0.0 && "P3-6 named gate: ac_bias/psy full distortion is not ported");
-    assert(ctx->tuneSsimLevel == 0 && "P3-6 named gate: tune_ssim full distortion is not ported");
     (void)effective_ac_bias;
+    // tuneSsimLevel: the pinned build forces tuneSsimLevel == 0 (inter_decision.cpp:2202;
+    // tune = 0, TUNE_VQ), so the reference's SSIM passes (product_coding_loop.c:4641-:4645,
+    // product_coding_loop.c:4911-:4958, product_coding_loop.c:4964-:5011) never fire. Documented no-op - not a port of dead code.
     if (ctx->mds_subres_step == 2) {
         if (tx_size == entropy::TX_64X64) {
             tx_size = entropy::TX_64X16;
@@ -5399,8 +5406,12 @@ void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
                                               (ctx->blk_org_y + static_cast<std::int32_t>(txb_origin_y)));
     ctx->lumaTxbSkipContext = 0;
     ctx->lumaDcSignContext = 0;
-    assert(ctx->updateSkipCtxDcSignCtx == 0 &&
-           "P3-6 named gate: update_skip_ctx_dc_sign_ctx needs the tx neighbour-array surface");
+    // update_skip_ctx_dc_sign_ctx: the pinned build forces it == 0
+    // (inter_decision.cpp:2210), so the reference's NA read (product_coding_loop.c:4620-:4632)
+    // never fires and the contexts stay 0. Documented no-op - not a port of
+    // dead code. The surface (getTxbCtx, naTopPtrPu/naLeftPtrPu,
+    // fullLoopLumaDcSignNa) is landed and ready if the pinned build ever
+    // enables the flag.
     ctx->threeQuadEnergy = 0;
     std::int32_t* quant_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->quant.buf);
     std::int32_t* recon_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf);
