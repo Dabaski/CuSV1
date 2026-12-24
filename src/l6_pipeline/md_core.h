@@ -813,6 +813,17 @@ struct FlCtx {
     std::uint8_t lpd1_globalmv_bypass_th;      // ctx->lpd1_globalmv_bypass_th
     std::int32_t lpd1_skip_tx_score_th;        // ctx->lpd1_tx_skip_decision_ctrls.skip_tx_score_th
     std::uint32_t lpd1_use_mds3_shortcuts_th;  // ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th
+    // The lpd1_try_mds0_bypass window (product_coding_loop.c:8857-:8998). The
+    // bypass reads the synthetic GLOBALMV gates; the neighbor-scan job
+    // (svt_aom_compute_inter_mode_ctx_light) is NOT threaded in the lpd1 full
+    // loop (no xd/cm), so the inter_mode_ctx value rides on the carrier - the
+    // caller (or the test fixture) provides it. is_inter_ctx is read as-is
+    // (the reference sets it in init_fast_loop, AFTER this span - stale at
+    // bypass time; the port carries the same caller-provided value).
+    std::uint8_t use_ref_frame_mvs;            // pcs->ppcs->frm_hdr.use_ref_frame_mvs
+    MdcWmParams gmParams;                      // pcs->ppcs->global_motion[LAST_FRAME]
+    std::int16_t interModeCtx;                // ctx->inter_mode_ctx[gmv_ref] (caller-provided)
+    std::uint8_t is_inter_ctx;                // ctx->is_inter_ctx (as-is)
     // Light-PD1 TX-skip decision window (product_coding_loop.c:6260-:6468).
     std::uint8_t do_md_recon;              // svt_aom_do_md_recon result (caller-threaded)
     std::uint16_t lpd1_dist_energy_th;         // ctx->lpd1_tx_skip_decision_ctrls.dist_energy_th
@@ -1439,6 +1450,18 @@ void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin
 // product_coding_loop.c:7066-:7082 md_stage_3_light_pd1. The
 // full_loop_core_light_pd1 (:6473) entry threads as ctx->fullLoopLightPd1Fn.
 void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:8857-:8998 lpd1_try_mds0_bypass (the light-PD1 MDS0
+// synthetic GLOBALMV bypass: injects a synthetic GLOBALMV candidate when the
+// block is a global-motion-only case, skips the MDS0 fast loop entirely). The
+// reference signature is (pcs, ctx, input_pic, loc, cand_bf_ptr_array_base,
+// fast_cand_array, fast_candidate_total_count); the port flattens loc to
+// input_origin_index (the A4C fold) and takes the carrier directly (the same
+// pattern as the other lpd1 spans). The neighbor-scan inter_mode_ctx
+// computation is NOT threaded (no xd/cm in the lpd1 full loop - the carrier
+// rides on interModeCtx); is_inter_ctx is read as-is (stale at bypass time,
+// same as the reference).
+bool lpd1TryMds0Bypass(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t* fast_candidate_total_count);
 
 // product_coding_loop.c:6260-:6341 lpd1_should_perform_tx (the lpd1 perform_tx
 // decision: the skip-vs-TX gate for the light-PD1 TX path; the reference passes

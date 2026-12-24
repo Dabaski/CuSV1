@@ -6771,6 +6771,97 @@ bool lpd1ChromaEnergySkip(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
     return false;
 }
 
+// product_coding_loop.c:8857-:8998 lpd1_try_mds0_bypass (the light-PD1 MDS0
+// synthetic GLOBALMV bypass: injects a synthetic GLOBALMV candidate when the
+// block is a global-motion-only case, skips the MDS0 fast loop entirely).
+// The reference signature is (pcs, ctx, input_pic, loc, cand_bf_ptr_array_base,
+// fast_cand_array, fast_candidate_total_count); the port flattens loc to
+// input_origin_index (the A4C fold) and takes the carrier directly. The
+// neighbor-scan inter_mode_ctx computation (svt_aom_compute_inter_mode_ctx_light)
+// is NOT threaded in the lpd1 full loop (no xd/cm) - the inter_mode_ctx value
+// rides on the carrier (ctx->interModeCtx); is_inter_ctx is read as-is (stale
+// at bypass time, same as the reference).
+bool lpd1TryMds0Bypass(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t* fast_candidate_total_count) {
+    if (ctx->slice_type == 1 /* I_SLICE */ || !ctx->lpd1_globalmv_bypass_th ||
+        ctx->shape != 0 /* PART_N */ || ctx->use_ref_frame_mvs) {
+        return false;
+    }
+    // GLOBALMV needs IDENTITY warp params for L0/R0. gmv_ref = LAST_FRAME = 1.
+    const std::int32_t gmv_ref = 1 /* LAST_FRAME */;
+    if (ctx->gmParams.wmtype != 0 /* IDENTITY */) {
+        return false;
+    }
+    // ME must have picked (0,0).
+    const Mv2 me_mv = ctx->meResults->me_mv_array[ctx->meBlockOffset * ctx->maxRefs];
+    if (me_mv.as_int != 0) {
+        return false;
+    }
+    // PD0 residual variance must be low (per-pixel). UINT32_MAX sentinel
+    // (PD0 skipped) fails this check.
+    const std::uint32_t blk_area = ctx->geom.bwidth * ctx->geom.bheight;
+    if (ctx->pd0_mds0_best_cost[ctx->blk_ptr->mds_idx] >=
+        static_cast<std::uint32_t>(ctx->lpd1_globalmv_bypass_th) * blk_area) {
+        return false;
+    }
+    // Inject the synthetic GLOBALMV candidate.
+    MdCand* cand = &ctx->fast_cand_array[0];
+    cand->mode = l16_rdo::GLOBALMV;
+    cand->motion_mode = 0 /* SIMPLE_TRANSLATION */;
+    cand->mv_as_int[0] = 0;
+    cand->ref_frame[0] = gmv_ref;
+    cand->ref_frame[1] = -1 /* NONE_FRAME */;
+    cand->use_intrabc = 0;
+    cand->is_interintra_used = 0;
+    cand->tx_depth = 0;
+    cand->interp_filters = (ctx->frame_interp_filter == kSwitchable)
+        ? 0
+        : av1BroadcastInterpFilter(ctx->frame_interp_filter);
+    cand->skip_mode_allowed = 0;
+    cand->drl_index = 0;
+    cand->num_proj_ref = 0;
+    cand->pred_mv_as_int[0] = 0;
+    cand->wm_params[0] = ctx->gmParams;
+    cand->wm_params[1] = ctx->gmParams;
+
+    // Run prediction + distortion.
+    MdCandBf* gmv_bf = ctx->cand_bf_ptr_array[0];
+    gmv_bf->cand = cand;
+    ctx->uv_intra_comp_only = 0;
+    ctx->mdStage = 0 /* MD_STAGE_0 */;
+    ctx->predTable[1](*ctx, *gmv_bf);
+
+    const std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_x) + static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic.stride;
+    const VarianceFn fn_ptr = mefnVf(ctx->geom.bsize);
+    std::uint32_t sse;
+    gmv_bf->luma_fast_dist = fn_ptr(gmv_bf->pred.buf, gmv_bf->pred.stride,
+                                     input_pic.buf + input_origin_index, input_pic.stride, &sse);
+    gmv_bf->full_dist = sse;
+
+    // Compute accurate rate for GLOBALMV.
+    const l16_rdo::MdRateEstimationContext* r = ctx->mdRateEstCtx;
+    const l16_rdo::MvReferenceFrame rf[2] = {gmv_ref, -1 /* NONE_FRAME */};
+    const std::uint32_t mode_context =
+        static_cast<std::uint32_t>(l16_rdo::modeContextAnalyzer(ctx->interModeCtx, rf));
+    const std::int16_t newmv_ctx = static_cast<std::int16_t>(mode_context & 7 /* NEWMV_CTX_MASK */);
+    const std::int16_t zero_mv_ctx =
+        static_cast<std::int16_t>((mode_context >> 3 /* GLOBALMV_OFFSET */) & 1 /* GLOBALMV_CTX_MASK */);
+    std::uint32_t luma_rate = static_cast<std::uint32_t>(r->newMvModeFacBits[newmv_ctx][1]) +
+        static_cast<std::uint32_t>(r->zeroMvModeFacBits[zero_mv_ctx][0]) +
+        static_cast<std::uint32_t>(r->intraInterFacBits[ctx->is_inter_ctx][1]);
+    gmv_bf->fast_luma_rate = luma_rate;
+    gmv_bf->fast_chroma_rate = 0;
+    const std::uint32_t full_lambda = ctx->full_lambda_md[0];  // EB_8_BIT_MD
+    *(gmv_bf->fast_cost) =
+        static_cast<std::uint64_t>(rdCost(full_lambda, luma_rate, static_cast<std::uint64_t>(gmv_bf->luma_fast_dist) << 4));
+
+    ctx->mds0_best_idx = 0;
+    ctx->mds0_best_cost = *(gmv_bf->fast_cost);
+    ctx->performMds1 = 0;
+    *fast_candidate_total_count = 1;
+    return true;
+}
+
 // product_coding_loop.c:5376-:5517 perform_dct_dct_tx_light_pd1 (the light-PD1
 // TX execution). The residual kernel runs over the FULL block (blk_geom dims),
 // the transform at tx_depth_to_tx_size[0][bsize] (single TU; no depth/TU loop),
@@ -7791,7 +7882,10 @@ void mdEncodeBlockLightPd1(FlCtx* ctx, const EncodeBlockWalls& walls, const PicB
     // full_loop_core_light_pd1 computes recon_needed internally via
     // svt_aom_do_md_recon - the same value the driver already computed).
     ctx->do_md_recon = perform_md_recon;
-    if (!(walls.lpd1TryMds0Bypass ? walls.lpd1TryMds0Bypass(walls.user, ctx, input_pic_local, &fast_candidate_total_count) : false)) {
+    const bool bypass_fired = walls.lpd1TryMds0Bypass
+                                  ? walls.lpd1TryMds0Bypass(walls.user, ctx, input_pic_local, &fast_candidate_total_count)
+                                  : lpd1TryMds0Bypass(ctx, input_pic_local, &fast_candidate_total_count);
+    if (!bypass_fired) {
         if (!ctx->shut_fast_rate && ctx->slice_type != 1 /* I_SLICE */) {
             if (walls.generateMvpTable) walls.generateMvpTable(walls.user, ctx, ctx->totRefFrameTypes);
         }
