@@ -339,6 +339,310 @@ void qmInit(bool enableQuantMatrix, bool usingQmatrix, std::uint8_t tune,
     }
 }
 
+// set_cdef_search_controls (enc_mode_config.c:899-:1206, verbatim). The
+// isBoosted/isLeaf walls thread as parameters (the RE8A precedent); the
+// reference's default arm is assert(0) (debug guard) - dropped here, named
+// deviation. The is_base/is_not_highest_layer derivation is verbatim.
+void setCdefSearchControls(CdefSearchCtrlsMd& ctrls, std::uint8_t cdefSearchLevel,
+                           bool isBoosted, bool isLeaf) {
+    const bool isBase              = isBoosted;                                 // :901
+    const bool isNotHighestLayer   = !isLeaf;                                   // :902
+    int i, j, sfIdx, secondPassFsNum;                                           // :903
+    switch (cdefSearchLevel) {
+    // OFF
+    case 0:
+        ctrls.enabled             = 0;                                         // :907
+        ctrls.useReferenceCdefFs  = 0;                                         // :908
+        ctrls.skipTh              = 0;                                         // :909
+        ctrls.uvFromY             = false;                                     // :910
+        break;
+    case 1:
+        // pf_set {0,1,..,15}
+        // sf_set {0,1,2,3}
+        ctrls.enabled                    = 1;                                   // :915
+        ctrls.firstPassFsNum             = 16;                                  // :916
+        secondPassFsNum                  = 3;                                   // :917
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :918
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :919
+        ctrls.defaultFirstPassFs[1]      = kPfGi[1];                            // :920
+        ctrls.defaultFirstPassFs[2]      = kPfGi[2];                            // :921
+        ctrls.defaultFirstPassFs[3]      = kPfGi[3];                            // :922
+        ctrls.defaultFirstPassFs[4]      = kPfGi[4];                            // :923
+        ctrls.defaultFirstPassFs[5]      = kPfGi[5];                            // :924
+        ctrls.defaultFirstPassFs[6]      = kPfGi[6];                            // :925
+        ctrls.defaultFirstPassFs[7]      = kPfGi[7];                            // :926
+        ctrls.defaultFirstPassFs[8]      = kPfGi[8];                            // :927
+        ctrls.defaultFirstPassFs[9]      = kPfGi[9];                            // :928
+        ctrls.defaultFirstPassFs[10]     = kPfGi[10];                           // :929
+        ctrls.defaultFirstPassFs[11]     = kPfGi[11];                           // :930
+        ctrls.defaultFirstPassFs[12]     = kPfGi[12];                           // :931
+        ctrls.defaultFirstPassFs[13]     = kPfGi[13];                           // :932
+        ctrls.defaultFirstPassFs[14]     = kPfGi[14];                           // :933
+        ctrls.defaultFirstPassFs[15]     = kPfGi[15];                           // :934
+        sfIdx                            = 0;                                   // :935
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :936
+            int pfIdx = ctrls.defaultFirstPassFs[i];                            // :937
+            for (j = 1; j < 4; j++) {                                           // :938
+                ctrls.defaultSecondPassFs[sfIdx] = (std::uint8_t)(pfIdx + j);                   // :939
+                sfIdx++;                                                        // :940
+            }
+        }
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :943
+            ctrls.defaultFirstPassFsUv[i] = (std::int8_t)ctrls.defaultFirstPassFs[i];        // :944
+        }
+        for (i = 0; i < ctrls.defaultSecondPassFsNum; i++) {                    // :946
+            ctrls.defaultSecondPassFsUv[i] = ctrls.defaultSecondPassFs[i];      // :947
+        }
+        ctrls.useReferenceCdefFs = 0;                                           // :949
+        ctrls.searchBestRefFs    = 0;                                           // :950
+        ctrls.subsamplingFactor  = 1;                                           // :951
+        ctrls.skipTh             = 0;                                           // :952
+        ctrls.uvFromY             = false;                                      // :953
+        ctrls.useQpStrength       = false;                                      // :954
+        break;
+    case 2:
+        // pf_set {0,1,2,4,5,6,8,9,10,12,13,14}
+        // sf_set {0,1,..,3}
+        ctrls.enabled                    = 1;                                   // :959
+        ctrls.firstPassFsNum             = 12;                                  // :960
+        secondPassFsNum                  = 3;                                   // :961
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :962
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :963
+        ctrls.defaultFirstPassFs[1]      = kPfGi[1];                            // :964
+        ctrls.defaultFirstPassFs[2]      = kPfGi[2];                            // :965
+        ctrls.defaultFirstPassFs[3]      = kPfGi[4];                            // :966
+        ctrls.defaultFirstPassFs[4]      = kPfGi[5];                            // :967
+        ctrls.defaultFirstPassFs[5]      = kPfGi[6];                            // :968
+        ctrls.defaultFirstPassFs[6]      = kPfGi[8];                            // :969
+        ctrls.defaultFirstPassFs[7]      = kPfGi[9];                            // :970
+        ctrls.defaultFirstPassFs[8]      = kPfGi[10];                           // :971
+        ctrls.defaultFirstPassFs[9]      = kPfGi[12];                           // :972
+        ctrls.defaultFirstPassFs[10]     = kPfGi[13];                           // :973
+        ctrls.defaultFirstPassFs[11]     = kPfGi[14];                           // :974
+        sfIdx                            = 0;                                   // :975
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :976
+            int pfIdx = ctrls.defaultFirstPassFs[i];                            // :977
+            for (j = 1; j < 4; j++) {                                           // :978
+                ctrls.defaultSecondPassFs[sfIdx] = (std::uint8_t)(pfIdx + j);                   // :979
+                sfIdx++;                                                        // :980
+            }
+        }
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :983
+            ctrls.defaultFirstPassFsUv[i] = (std::int8_t)ctrls.defaultFirstPassFs[i];        // :984
+        }
+        for (i = 0; i < ctrls.defaultSecondPassFsNum; i++) {                    // :986
+            ctrls.defaultSecondPassFsUv[i] = -1;                                // :987
+        }
+        ctrls.useReferenceCdefFs = 0;                                           // :989
+        ctrls.searchBestRefFs    = 0;                                           // :990
+        ctrls.subsamplingFactor  = 1;                                           // :991
+        ctrls.skipTh             = 0;                                           // :992
+        ctrls.uvFromY             = false;                                      // :993
+        ctrls.useQpStrength       = false;                                      // :994
+        break;
+    case 3:
+        // pf_set {0,4,8,12,15}
+        // sf_set {0,1,..,3}
+        ctrls.enabled                    = 1;                                   // :999
+        ctrls.firstPassFsNum             = 5;                                   // :1000
+        secondPassFsNum                  = 3;                                   // :1001
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1002
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1003
+        ctrls.defaultFirstPassFs[1]      = kPfGi[4];                            // :1004
+        ctrls.defaultFirstPassFs[2]      = kPfGi[8];                            // :1005
+        ctrls.defaultFirstPassFs[3]      = kPfGi[12];                           // :1006
+        ctrls.defaultFirstPassFs[4]      = kPfGi[15];                           // :1007
+        sfIdx                            = 0;                                   // :1008
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :1009
+            int pfIdx = ctrls.defaultFirstPassFs[i];                            // :1010
+            for (j = 1; j < 4; j++) {                                           // :1011
+                ctrls.defaultSecondPassFs[sfIdx] = (std::uint8_t)(pfIdx + j);                   // :1012
+                sfIdx++;                                                        // :1013
+            }
+        }
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :1016
+            ctrls.defaultFirstPassFsUv[i] = (std::int8_t)ctrls.defaultFirstPassFs[i];        // :1017
+        }
+        for (i = 0; i < ctrls.defaultSecondPassFsNum; i++) {                    // :1019
+            ctrls.defaultSecondPassFsUv[i] = -1;                                // :1020
+        }
+        ctrls.useReferenceCdefFs = 0;                                           // :1022
+        ctrls.searchBestRefFs    = 0;                                           // :1023
+        ctrls.subsamplingFactor  = 1;                                           // :1024
+        ctrls.skipTh             = 0;                                           // :1025
+        ctrls.uvFromY             = false;                                      // :1026
+        ctrls.useQpStrength       = false;                                      // :1027
+        break;
+    case 4:
+        // pf_set {0,7,15}
+        // sf_set {0,1,..,3}
+        ctrls.enabled                    = 1;                                   // :1032
+        ctrls.firstPassFsNum             = 3;                                   // :1033
+        secondPassFsNum                  = 3;                                   // :1034
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1035
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1036
+        ctrls.defaultFirstPassFs[1]      = kPfGi[7];                            // :1037
+        ctrls.defaultFirstPassFs[2]      = kPfGi[15];                           // :1038
+        sfIdx                            = 0;                                   // :1039
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :1040
+            int pfIdx = ctrls.defaultFirstPassFs[i];                            // :1041
+            for (j = 1; j < 4; j++) {                                           // :1042
+                ctrls.defaultSecondPassFs[sfIdx] = (std::uint8_t)(pfIdx + j);                   // :1043
+                sfIdx++;                                                        // :1044
+            }
+        }
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :1047
+            ctrls.defaultFirstPassFsUv[i] = (std::int8_t)ctrls.defaultFirstPassFs[i];        // :1048
+        }
+        for (i = 0; i < ctrls.defaultSecondPassFsNum; i++) {                    // :1050
+            ctrls.defaultSecondPassFsUv[i] = -1;                                // :1051
+        }
+        ctrls.useReferenceCdefFs = 0;                                           // :1053
+        ctrls.searchBestRefFs    = 0;                                           // :1054
+        ctrls.subsamplingFactor  = 1;                                           // :1055
+        ctrls.skipTh             = 0;                                           // :1056
+        ctrls.uvFromY             = false;                                      // :1057
+        ctrls.useQpStrength       = false;                                      // :1058
+        break;
+    case 5:
+        // pf_set {0,7,15}
+        // sf_set {0,2}
+        ctrls.enabled                    = 1;                                   // :1063
+        ctrls.firstPassFsNum             = 3;                                   // :1064
+        secondPassFsNum                  = 1;                                   // :1065
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1066
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1067
+        ctrls.defaultFirstPassFs[1]      = kPfGi[7];                            // :1068
+        ctrls.defaultFirstPassFs[2]      = kPfGi[15];                           // :1069
+        ctrls.defaultSecondPassFs[0]     = kPfGi[0] + 2;                        // :1071
+        ctrls.defaultSecondPassFs[1]     = kPfGi[7] + 2;                        // :1072
+        ctrls.defaultSecondPassFs[2]     = kPfGi[15] + 2;                       // :1073
+        for (i = 0; i < ctrls.firstPassFsNum; i++) {                            // :1074
+            ctrls.defaultFirstPassFsUv[i] = (std::int8_t)ctrls.defaultFirstPassFs[i];        // :1075
+        }
+        for (i = 0; i < ctrls.defaultSecondPassFsNum; i++) {                    // :1077
+            ctrls.defaultSecondPassFsUv[i] = -1;                                // :1078
+        }
+        ctrls.useReferenceCdefFs = 0;                                           // :1080
+        ctrls.searchBestRefFs    = isNotHighestLayer ? 0 : 1;                   // :1081
+        ctrls.subsamplingFactor  = 1;                                           // :1082
+        ctrls.skipTh             = 0;                                           // :1083
+        ctrls.uvFromY             = false;                                      // :1084
+        ctrls.useQpStrength       = false;                                      // :1085
+        break;
+    case 6:
+        // pf_set {0,15}
+        // sf_set {0,2}
+        ctrls.enabled                    = 1;                                   // :1090
+        ctrls.firstPassFsNum             = 2;                                   // :1091
+        secondPassFsNum                  = 1;                                   // :1092
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1093
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1094
+        ctrls.defaultFirstPassFs[1]      = kPfGi[15];                           // :1095
+        ctrls.defaultSecondPassFs[0]     = kPfGi[0] + 2;                        // :1097
+        ctrls.defaultSecondPassFs[1]     = kPfGi[15] + 2;                       // :1098
+        ctrls.defaultFirstPassFsUv[0]    = ctrls.defaultFirstPassFs[0];         // :1100
+        ctrls.defaultFirstPassFsUv[1]    = ctrls.defaultFirstPassFs[1];         // :1101
+        ctrls.defaultFirstPassFsUv[2]    = -1;                                  // :1102
+        ctrls.defaultSecondPassFsUv[0]   = -1;                                  // :1103
+        ctrls.defaultSecondPassFsUv[1]   = -1;                                  // :1104
+        ctrls.useReferenceCdefFs = 0;                                           // :1106
+        ctrls.searchBestRefFs    = isNotHighestLayer ? 0 : 1;                   // :1107
+        ctrls.subsamplingFactor  = 4;                                           // :1108
+        ctrls.skipTh             = 0;                                           // :1109
+        ctrls.uvFromY             = false;                                      // :1110
+        ctrls.useQpStrength       = false;                                      // :1111
+        break;
+    case 7:
+        // pf_set {0,15}
+        // sf_set {0,2}
+        ctrls.enabled                    = 1;                                   // :1116
+        ctrls.firstPassFsNum             = 2;                                   // :1117
+        secondPassFsNum                  = 1;                                   // :1118
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1119
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1120
+        ctrls.defaultFirstPassFs[1]      = kPfGi[15];                           // :1121
+        ctrls.defaultSecondPassFs[0]     = kPfGi[0] + 2;                        // :1123
+        ctrls.defaultSecondPassFs[1]     = kPfGi[15] + 2;                       // :1124
+        ctrls.defaultFirstPassFsUv[0]    = ctrls.defaultFirstPassFs[0];         // :1125
+        ctrls.defaultFirstPassFsUv[1]    = ctrls.defaultFirstPassFs[1];         // :1126
+        ctrls.defaultFirstPassFsUv[2]    = -1;                                  // :1127
+        ctrls.defaultSecondPassFsUv[0]   = -1;                                  // :1128
+        ctrls.defaultSecondPassFsUv[1]   = -1;                                  // :1129
+        ctrls.useReferenceCdefFs = isNotHighestLayer ? 0 : 1;                   // :1131
+        ctrls.searchBestRefFs    = isBase ? 0 : 1;                              // :1132
+        ctrls.subsamplingFactor  = 4;                                           // :1133
+        ctrls.skipTh             = isBase ? 0 : 80;                             // :1134
+        ctrls.uvFromY             = false;                                      // :1135
+        ctrls.useQpStrength       = false;                                      // :1136
+        break;
+    case 8:
+        // pf_set {0,15}
+        // sf_set {0,2}
+        ctrls.enabled                    = 1;                                   // :1141
+        ctrls.firstPassFsNum             = 2;                                   // :1142
+        secondPassFsNum                  = 1;                                   // :1143
+        ctrls.defaultSecondPassFsNum     = (std::uint8_t)(ctrls.firstPassFsNum * secondPassFsNum);  // :1144
+        ctrls.defaultFirstPassFs[0]      = kPfGi[0];                            // :1145
+        ctrls.defaultFirstPassFs[1]      = kPfGi[15];                           // :1146
+        ctrls.defaultSecondPassFs[0]     = kPfGi[0] + 2;                        // :1148
+        ctrls.defaultSecondPassFs[1]     = kPfGi[15] + 2;                       // :1149
+        ctrls.defaultFirstPassFsUv[0]    = -1;                                  // :1150
+        ctrls.defaultFirstPassFsUv[1]    = -1;                                  // :1151
+        ctrls.defaultFirstPassFsUv[2]    = -1;                                  // :1152
+        ctrls.defaultSecondPassFsUv[0]   = -1;                                  // :1153
+        ctrls.defaultSecondPassFsUv[1]   = -1;                                  // :1154
+        ctrls.useReferenceCdefFs = isBase ? 0 : 1;                              // :1156
+        ctrls.searchBestRefFs    = isBase ? 0 : 1;                              // :1157
+        ctrls.subsamplingFactor  = 4;                                           // :1158
+        ctrls.skipTh             = isBase ? 0 : 80;                             // :1159
+        ctrls.uvFromY             = true;                                       // :1160
+        ctrls.useQpStrength       = false;                                      // :1161
+        break;
+    case 9:
+        // Primary-only: no secondary strength candidates
+        ctrls.enabled                      = 1;                                 // :1166
+        ctrls.firstPassFsNum               = 2;                                 // :1167
+        secondPassFsNum                    = 0;                                 // :1168
+        ctrls.defaultSecondPassFsNum       = 0;                                 // :1169
+        ctrls.defaultFirstPassFs[0]        = kPfGi[0];                          // :1170
+        ctrls.defaultFirstPassFs[1]        = kPfGi[15];                         // :1171
+        ctrls.defaultFirstPassFsUv[0]      = -1;                                // :1172
+        ctrls.defaultFirstPassFsUv[1]      = -1;                                // :1173
+        ctrls.defaultFirstPassFsUv[2]      = -1;                                // :1174
+        ctrls.defaultSecondPassFsUv[0]     = -1;                                // :1175
+        ctrls.defaultSecondPassFsUv[1]     = -1;                                // :1176
+        ctrls.useReferenceCdefFs = isBase ? 0 : 1;                              // :1178
+        ctrls.searchBestRefFs    = isBase ? 0 : 1;                              // :1179
+        ctrls.subsamplingFactor  = 4;                                           // :1180
+        ctrls.skipTh             = isBase ? 0 : 80;                             // :1181
+        ctrls.uvFromY             = true;                                       // :1182
+        ctrls.useQpStrength       = false;                                      // :1183
+        break;
+    case 10:
+        ctrls.enabled               = 1;                                        // :1187
+        ctrls.useReferenceCdefFs    = 0;                                        // :1188
+        ctrls.useQpStrength         = true;                                     // :1189
+        ctrls.skipTh                = isBase ? 0 : 80;                          // :1190
+        break;
+    default:
+        // The reference asserts (debug guard); the port keeps the historical
+        // semantics of a no-op on unsupported levels (the caller is expected to
+        // gate on 0..10). Named deviation.
+        break;
+    }
+    // If chroma filters will be copied from luma, set chroma filters to -1 to avoid testing
+    if (ctrls.uvFromY && !ctrls.useQpStrength) {                                // :1197
+        int fsIdx;
+        for (fsIdx = 0; fsIdx < ctrls.firstPassFsNum; fsIdx++) {                // :1199
+            ctrls.defaultFirstPassFsUv[fsIdx] = -1;                             // :1200
+        }
+        for (fsIdx = 0; fsIdx < ctrls.defaultSecondPassFsNum; fsIdx++) {        // :1202
+            ctrls.defaultSecondPassFsUv[fsIdx] = -1;                            // :1203
+        }
+    }
+}
+
 // update_cdef_filters_on_ref_info (md_config_process.c:685-777, verbatim).
 void updateCdefFiltersOnRefInfo(CdefSearchCtrlsMd& ctrls, int sliceType,
                                 bool refList1CountTry,

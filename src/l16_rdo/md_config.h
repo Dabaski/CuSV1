@@ -38,6 +38,9 @@ constexpr int kQuantizerQIndexRange = 256;
 // TOTAL_STRENGTHS (cdef.h:50).
 constexpr int kCdefTotalStrengths = 64;
 
+// pf_gi (enc_mode_config.c:21, verbatim): primary-filter strengths 0..60 step 4.
+constexpr std::uint8_t kPfGi[16] = {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60};
+
 // SliceType (definitions.h:1875-1876).
 constexpr std::uint8_t kBSlice = 0;
 constexpr std::uint8_t kIntraSlice = 1;
@@ -268,8 +271,12 @@ void generateIbcData(const std::uint8_t* pic, int picWidth, int picHeight, int s
 // ---------------------------------------------------------------------------
 
 // CdefSearchControls (pcs.h:557-592): the fields update_cdef_filters_on_ref_info
-// reads and writes.
+// reads and writes. The set_cdef_search_controls port (below) writes the same
+// struct in its whole, so the lean carrier now carries every field the
+// reference struct declares (pred_y_f / pred_uv_f are not written by either
+// ported body but are kept for the family).
 struct CdefSearchCtrlsMd {
+    std::uint8_t enabled;
     std::uint8_t firstPassFsNum;
     std::uint8_t defaultFirstPassFs[kCdefTotalStrengths];
     std::uint8_t defaultSecondPassFsNum;
@@ -279,9 +286,19 @@ struct CdefSearchCtrlsMd {
     std::int8_t useReferenceCdefFs;
     std::int8_t predYF;
     std::int8_t predUvF;
+    std::uint8_t subsamplingFactor;
     std::uint8_t searchBestRefFs;
     std::uint8_t skipTh;
+    bool uvFromY;
+    bool useQpStrength;
 };
+
+// set_cdef_search_controls (enc_mode_config.c:899-:1206, verbatim). The
+// isBoosted/isLeaf walls thread as parameters (the RE8A precedent). The
+// reference's default arm is assert(0) (debug guard) - dropped here, named
+// deviation.
+void setCdefSearchControls(CdefSearchCtrlsMd& ctrls, std::uint8_t cdefSearchLevel,
+                           bool isBoosted, bool isLeaf);
 
 // update_cdef_filters_on_ref_info (:685-777). The ref_obj_l0/l1 walls
 // thread as pointers; the slice_type and ref_list1_count_try thread as
