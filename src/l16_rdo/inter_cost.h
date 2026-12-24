@@ -45,6 +45,12 @@ struct InterCostFrmHdr {
     std::uint8_t allow_warped_motion;
     std::uint8_t allow_screen_content_tools;
     std::uint8_t skip_mode_flag;          // skip_mode_params.skip_mode_flag
+    // P3-7c: the fields svt_aom_update_stats reads (av1_structs.h:427-...; the
+    // segmentation params ride the same frame-header block).
+    std::uint8_t segmentationEnabled;     // segmentation_params.segmentation_enabled
+    std::uint8_t segIdPreSkip;            // segmentation_params.seg_id_pre_skip
+    std::uint8_t allow_high_precision_mv; // allow_high_precision_mv
+    std::uint8_t allow_intrabc;           // allow_intrabc (the intrabc gate)
 };
 
 // PictureControlSet / PictureParentControlSet / SequenceControlSet surface.

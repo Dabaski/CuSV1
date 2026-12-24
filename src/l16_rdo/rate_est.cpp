@@ -8,6 +8,7 @@
 // (svt_aom_get_syntax_rate_from_cdf :50-69, both inv_map branches).
 // Constants cited verbatim; deviations named at each site.
 #include "rate_est.h"
+#include "inter_cost.h"
 #include "inter_ctx.h"
 
 #include <cstdio>
@@ -1728,6 +1729,7 @@ std::int32_t getUvMode(std::int32_t uvMode) {
     return gUv2y[uvMode];
 }
 // mi_size_wide/high (common_utils.c:292-293, verbatim).
+const std::uint8_t miSizeWideLog2[BLOCK_SIZES_ALL] = {0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4};
 const std::uint8_t miSizeWide[BLOCK_SIZES_ALL] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
 const std::uint8_t miSizeHigh[BLOCK_SIZES_ALL] = {1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4};
 // is_chroma_reference (common_utils.h:315-320, verbatim).
@@ -3109,4 +3111,406 @@ void updatePaletteCdf(FcSyntaxCdfs* fc, BlockSize bsize, int yMode, int uvMode, 
     }
 }
 
+// P3-7c Slice 2: sum_intra_stats (md_rate_estimation.c:755-818, verbatim).
+void sumIntraStats(const InterCtxXd* xd, FcSyntaxCdfs* fc, const IntraStatsBlk& blk,
+                   std::int32_t intraOnly, int miRow, int miCol,
+                   std::int32_t filterIntraLevel, std::int32_t allowScreenContentTools,
+                   std::int32_t enablePalette, const PaletteModeCtx& paletteModeCtx) {
+    const PredictionMode yMode = blk.mode;
+    const BlockSize bsize = blk.bsize;
+    const int bwidth = blockSizeWide[bsize];
+    const int bheight = blockSizeHigh[bsize];
+
+    if (intraOnly) {
+        updateCdf(getYModeCdf(xd, fc), yMode, INTRA_MODES);
+    } else {
+        updateCdf(fc->y_mode_cdf[ebSizeGroupLookup[bsize]], yMode, INTRA_MODES);
+    }
+
+    if (blk.useIntrabc == 0 &&
+        filterIntraAllowed(filterIntraLevel, bsize, blk.paletteSize[0], yMode)) {
+        const std::int32_t useFilterIntraMode = blk.filterIntraMode != FILTER_INTRA_MODE_COUNT;
+        updateCdf(fc->filter_intra_cdfs[bsize], useFilterIntraMode, 2);
+        if (useFilterIntraMode) {
+            updateCdf(fc->filter_intra_mode_cdf, blk.filterIntraMode, FILTER_INTRA_MODES);
+        }
+    }
+
+    if (av1IsDirectionalMode(yMode) && useAngleDelta(bsize)) {
+        updateCdf(fc->angle_delta_cdf[yMode - V_PRED], blk.angleDelta[0] + MAX_ANGLE_DELTA,
+                  2 * MAX_ANGLE_DELTA + 1);
+    }
+
+    if (!isChromaReference(miRow, miCol, bsize, 1, 1)) {
+        return;
+    }
+
+    const UvPredictionMode uvMode = blk.uvMode;
+    const int cflAllowed = (bwidth <= 32 && bheight <= 32) ? 1 : 0;
+    updateCdf(fc->uv_mode_cdf[cflAllowed][yMode], uvMode, UV_INTRA_MODES - !cflAllowed);
+
+    if (uvMode == UV_CFL_PRED) {
+        const std::int8_t jointSign = blk.cflAlphaSigns;
+        const std::uint8_t idx = blk.cflAlphaIdx;
+        updateCdf(fc->cfl_sign_cdf, jointSign, CFL_JOINT_SIGNS);
+        if (CFL_SIGN_U(jointSign) != CFL_SIGN_ZERO) {
+            updateCdf(fc->cfl_alpha_cdf[CFL_CONTEXT_U(jointSign)], CFL_IDX_U(idx), CFL_ALPHABET_SIZE);
+        }
+        if (CFL_SIGN_V(jointSign) != CFL_SIGN_ZERO) {
+            updateCdf(fc->cfl_alpha_cdf[CFL_CONTEXT_V(jointSign)], CFL_IDX_V(idx), CFL_ALPHABET_SIZE);
+        }
+    }
+
+    if (av1IsDirectionalMode(getUvMode(uvMode)) && useAngleDelta(bsize)) {
+        updateCdf(fc->angle_delta_cdf[uvMode - UV_V_PRED], blk.angleDelta[1] + MAX_ANGLE_DELTA,
+                  2 * MAX_ANGLE_DELTA + 1);
+    }
+
+    if (allowPalette(enablePalette, allowScreenContentTools, bsize)) {
+        updatePaletteCdf(fc, bsize, yMode, uvMode, blk.paletteSize[0], blk.paletteSize[1],
+                         paletteModeCtx, miRow, miCol);
+    }
+}
+// P3-7c Slice 3: svt_aom_update_part_stats (md_rate_estimation.c:1043-1073, verbatim).
+void updatePartStats(FcSyntaxCdfs* fc, const PartitionContextNa& na, BlockSize bsize,
+                     PartitionType partition, int miRow, int miCol, int miRows, int miCols) {
+    const int isPartitionRoot = bsize >= BLOCK_8X8;
+    if (miRow >= miRows || miCol >= miCols || !isPartitionRoot) {
+        return;
+    }
+    const int hbs = miSizeWide[bsize] >> 1;
+    const int hasRows = (miRow + hbs) < miRows;
+    const int hasCols = (miCol + hbs) < miCols;
+
+    const std::uint8_t aboveByte = na.top[miCol];
+    const std::uint8_t leftByte = na.left[miRow];
+
+    const int aboveCtx = (aboveByte == INVALID_NEIGHBOR_DATA) ? 0 : (int)aboveByte;
+    const int leftCtx = (leftByte == INVALID_NEIGHBOR_DATA) ? 0 : (int)leftByte;
+
+    const std::int32_t bsl = miSizeWideLog2[bsize] - miSizeWideLog2[BLOCK_8X8];
+    const std::int32_t above = (aboveCtx >> bsl) & 1;
+    const std::int32_t left = (leftCtx >> bsl) & 1;
+
+    const int ctx = (left * 2 + above) + bsl * PARTITION_PLOFFSET;
+
+    if (hasRows && hasCols) {
+        updateCdf(fc->partition_cdf[ctx], partition, partitionCdfLength(bsize));
+    }
+}
+// P3-7c Slice 4a: the get_pred_cdf_* family (entropy_coding.c:1642-2067, verbatim).
+AomCdfProb* getReferenceModeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_inter_cdf[getReferenceModeContext(xd)][0];
+}
+AomCdfProb* getCompReferenceTypeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_ref_type_cdf[getCompReferenceTypeContext(xd)][0];
+}
+AomCdfProb* getPredCdfUniCompRefP(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->uni_comp_ref_cdf[getPredContextUniCompRefP(xd)][0][0];
+}
+AomCdfProb* getPredCdfUniCompRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->uni_comp_ref_cdf[getPredContextUniCompRefP1(xd)][1][0];
+}
+AomCdfProb* getPredCdfUniCompRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->uni_comp_ref_cdf[getPredContextUniCompRefP2(xd)][2][0];
+}
+AomCdfProb* getPredCdfCompRefP(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_ref_cdf[getPredContextCompRefP(xd)][0][0];
+}
+AomCdfProb* getPredCdfCompRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_ref_cdf[getPredContextCompRefP1(xd)][1][0];
+}
+AomCdfProb* getPredCdfCompRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_ref_cdf[getPredContextCompRefP2(xd)][2][0];
+}
+AomCdfProb* getPredCdfCompBwdrefP(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_bwdref_cdf[getPredContextCompBwdrefP(xd)][0][0];
+}
+AomCdfProb* getPredCdfCompBwdrefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->comp_bwdref_cdf[getPredContextCompBwdrefP1(xd)][1][0];
+}
+AomCdfProb* getPredCdfSingleRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP1(xd)][0][0];
+}
+AomCdfProb* getPredCdfSingleRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP2(xd)][1][0];
+}
+AomCdfProb* getPredCdfSingleRefP3(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP3(xd)][2][0];
+}
+AomCdfProb* getPredCdfSingleRefP4(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP4(xd)][3][0];
+}
+AomCdfProb* getPredCdfSingleRefP5(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP5(xd)][4][0];
+}
+AomCdfProb* getPredCdfSingleRefP6(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    return &fc->single_ref_cdf[getPredContextSingleRefP6(xd)][5][0];
+}
+// P3-7c Slice 4b: svt_aom_update_stats (md_rate_estimation.c:823-1041, verbatim).
+void updateStats(const InterCtxXd* xd, FcSyntaxCdfs* fc, NmvContext* nmvc,
+                 const StatsBlk& blk, bool isISlice, std::int32_t intraOnly,
+                 int miRow, int miCol, const StatsPcs& pcs) {
+    const InterBlockMi* const blockMi = xd->mi[0];
+    const BlockSize bsize = blk.bsize;
+    const int segRefActive = pcs.segmentationEnabled && pcs.segIdPreSkip;
+
+    if (pcs.skipModeFlag && !segRefActive && isCompRefAllowed(bsize)) {
+        const int skipModeCtx = getSkipModeContext(xd);
+        updateCdf(fc->skip_mode_cdfs[skipModeCtx], blockMi->skipMode, 2);
+    }
+
+    if (!blockMi->skipMode && !segRefActive) {
+        const int skipCtx = getSkipContext(xd);
+        updateCdf(fc->skip_cdfs[skipCtx], blockMi->skip, 2);
+    }
+
+    if (!isInterBlock(blockMi)) {
+        const PaletteModeCtx paletteModeCtx{xd->paletteSizeAbove > 0, xd->paletteSizeLeft > 0};
+        IntraStatsBlk intraBlk;
+        std::memset(&intraBlk, 0, sizeof(intraBlk));
+        intraBlk.bsize = bsize;
+        intraBlk.mode = blockMi->mode;
+        intraBlk.uvMode = blk.uvMode;
+        intraBlk.filterIntraMode = blk.filterIntraMode;
+        intraBlk.useIntrabc = blockMi->useIntrabc;
+        intraBlk.angleDelta[0] = blk.angleDelta[0];
+        intraBlk.angleDelta[1] = blk.angleDelta[1];
+        intraBlk.cflAlphaSigns = blk.cflAlphaSigns;
+        intraBlk.cflAlphaIdx = blk.cflAlphaIdx;
+        intraBlk.paletteSize[0] = blk.paletteSize[0];
+        intraBlk.paletteSize[1] = blk.paletteSize[1];
+        sumIntraStats(xd, fc, intraBlk, intraOnly, miRow, miCol, pcs.filterIntraLevel,
+                      pcs.allowScreenContentTools, 0 /* enablePalette: the pinned build folds CONFIG_ENABLE_PALETTE to 0 */,
+                      paletteModeCtx);
+    }
+
+    if (isISlice && allowIntrabc(pcs.allowScreenContentTools, pcs.allowIntrabc)) {
+        updateCdf(fc->intrabc_cdf, blockMi->useIntrabc, 2);
+    }
+
+    if (intraOnly || blockMi->skipMode) {
+        return;
+    }
+
+    const int interBlock = isInterBlock(blockMi) ? 1 : 0;
+    if (!segRefActive) {
+        updateCdf(fc->intra_inter_cdf[getIntraInterContext(xd)], interBlock, 2);
+
+        if (interBlock) {
+            const MvReferenceFrame ref0 = blockMi->refFrame[0];
+            const MvReferenceFrame ref1 = blockMi->refFrame[1];
+            if (pcs.referenceModeSelect && isCompRefAllowed(bsize)) {
+                updateCdf(getReferenceModeCdf(xd, fc), hasSecondRef(blockMi) ? 1 : 0, 2);
+            }
+
+            if (hasSecondRef(blockMi)) {
+                const int compRefType = hasUniCompRefs(blockMi) ? UNIDIR_COMP_REFERENCE_L16 : BIDIR_COMP_REFERENCE_L16;
+                updateCdf(getCompReferenceTypeCdf(xd, fc), compRefType, 2 /* COMP_REFERENCE_TYPES */);
+
+                if (compRefType == UNIDIR_COMP_REFERENCE_L16) {
+                    const int bit = (ref0 == kBwdrefFrame) ? 1 : 0;
+                    updateCdf(getPredCdfUniCompRefP(xd, fc), bit, 2);
+                    if (!bit) {
+                        const int bit1 = (ref1 == kLast3Frame || ref1 == kGoldenFrame) ? 1 : 0;
+                        updateCdf(getPredCdfUniCompRefP1(xd, fc), bit1, 2);
+                        if (bit1) {
+                            updateCdf(getPredCdfUniCompRefP2(xd, fc), (ref1 == kGoldenFrame) ? 1 : 0, 2);
+                        }
+                    }
+                } else {
+                    const int bit = (ref0 == kGoldenFrame || ref0 == kLast3Frame) ? 1 : 0;
+                    updateCdf(getPredCdfCompRefP(xd, fc), bit, 2);
+                    if (!bit) {
+                        updateCdf(getPredCdfCompRefP1(xd, fc), (ref0 == kLast2Frame) ? 1 : 0, 2);
+                    } else {
+                        updateCdf(getPredCdfCompRefP2(xd, fc), (ref0 == kGoldenFrame) ? 1 : 0, 2);
+                    }
+                    updateCdf(getPredCdfCompBwdrefP(xd, fc), (ref1 == kAltrefFrame) ? 1 : 0, 2);
+                    if (ref1 != kAltrefFrame) {
+                        updateCdf(getPredCdfCompBwdrefP1(xd, fc), (ref1 == kAltref2Frame) ? 1 : 0, 2);
+                    }
+                }
+            } else {
+                const int bit = (ref0 >= kBwdrefFrame) ? 1 : 0;
+                updateCdf(getPredCdfSingleRefP1(xd, fc), bit, 2);
+                if (bit) {
+                    updateCdf(getPredCdfSingleRefP2(xd, fc), (ref0 == kAltrefFrame) ? 1 : 0, 2);
+                    if (ref0 != kAltrefFrame) {
+                        updateCdf(getPredCdfSingleRefP6(xd, fc), (ref0 == kAltref2Frame) ? 1 : 0, 2);
+                    }
+                } else {
+                    const int bit1 = !(ref0 == kLast2Frame || ref0 == kLastFrame) ? 1 : 0;
+                    updateCdf(getPredCdfSingleRefP3(xd, fc), bit1, 2);
+                    if (!bit1) {
+                        updateCdf(getPredCdfSingleRefP4(xd, fc), (ref0 != kLastFrame) ? 1 : 0, 2);
+                    } else {
+                        updateCdf(getPredCdfSingleRefP5(xd, fc), (ref0 != kLast3Frame) ? 1 : 0, 2);
+                    }
+                }
+            }
+
+            const std::int32_t rf2[2] = {blockMi->refFrame[0], blockMi->refFrame[1]};
+            if (pcs.enableInterintraCompound &&
+                isInterintraAllowed(1, 1, bsize, blockMi->mode, rf2)) {
+                const int bsizeGroup = ebSizeGroupLookup[bsize];
+                if (blockMi->isInterintraUsed) {
+                    updateCdf(fc->interintra_cdf[bsizeGroup], 1, 2);
+                    updateCdf(fc->interintra_mode_cdf[bsizeGroup], blockMi->interintraMode, INTERINTRA_MODES);
+                    if (isInterintraWedgeUsed(bsize)) {
+                        updateCdf(fc->wedge_interintra_cdf[bsize], blockMi->useWedgeInterintra, 2);
+                        if (blockMi->useWedgeInterintra) {
+                            updateCdf(fc->wedge_idx_cdf[bsize], blockMi->interintraWedgeIndex, 16);
+                        }
+                    }
+                } else {
+                    updateCdf(fc->interintra_cdf[bsizeGroup], 0, 2);
+                }
+            }
+
+            // motion_mode gate: the reference reads the motion-mode-allowed wall
+            // through the landed fast-cost motionModeAllowed.
+            InterCostFrmHdr hdr;
+            std::memset(&hdr, 0, sizeof(hdr));
+            hdr.reference_mode = REFERENCE_MODE_SELECT;  // not read by motionModeAllowed
+            hdr.interpolation_filter = 0;                 // not read by motionModeAllowed
+            hdr.is_motion_mode_switchable = pcs.isMotionModeSwitchable ? 1 : 0;
+            hdr.force_integer_mv = pcs.forceIntegerMv ? 1 : 0;
+            hdr.allow_warped_motion = pcs.allowWarpedMotion ? 1 : 0;
+            hdr.allow_screen_content_tools = pcs.allowScreenContentTools ? 1 : 0;
+            hdr.skip_mode_flag = pcs.skipModeFlag ? 1 : 0;
+            hdr.segmentationEnabled = pcs.segmentationEnabled ? 1 : 0;
+            hdr.segIdPreSkip = pcs.segIdPreSkip ? 1 : 0;
+            hdr.allow_high_precision_mv = pcs.allowHighPrecisionMv ? 1 : 0;
+            hdr.allow_intrabc = pcs.allowIntrabc ? 1 : 0;
+            InterSeqHeader seqHeader;
+            std::memset(&seqHeader, 0, sizeof(seqHeader));
+            seqHeader.orderHintInfo.enableOrderHint = pcs.enableOrderHint;
+            seqHeader.orderHintInfo.enableJntComp = 0;   // not read by motionModeAllowed
+            seqHeader.orderHintInfo.enableRefFrameMvs = 0;  // not read by motionModeAllowed
+            seqHeader.orderHintInfo.orderHintBits = pcs.orderHintBits;
+            seqHeader.enableInterintraCompound = pcs.enableInterintraCompound ? 1 : 0;
+            seqHeader.enableMaskedCompound = pcs.enableMaskedCompound ? 1 : 0;
+            seqHeader.enableDualFilter = pcs.enableDualFilter ? 1 : 0;
+            seqHeader.filterIntraLevel = pcs.filterIntraLevel;
+            InterCostPcs tmpPcs;
+            tmpPcs.frm_hdr = &hdr;
+            tmpPcs.seq_header = &seqHeader;
+            std::memcpy(tmpPcs.gm_wmtype, pcs.gmWmtype, sizeof(tmpPcs.gm_wmtype));
+            tmpPcs.cur_order_hint = pcs.curOrderHint;
+            std::memcpy(tmpPcs.ref_order_hint, pcs.refOrderHint, sizeof(tmpPcs.ref_order_hint));
+
+            const MotionMode motionAllowed = pcs.isMotionModeSwitchable
+                ? motionModeAllowed(&tmpPcs, blockMi->numProjRef, blk.overlappable_neighbors, bsize,
+                                   blockMi->refFrame[0], blockMi->refFrame[1], blockMi->mode)
+                : SIMPLE_TRANSLATION;
+
+            if (blockMi->refFrame[1] != INTRA_FRAME) {
+                if (motionAllowed == WARPED_CAUSAL) {
+                    updateCdf(fc->motion_mode_cdf[bsize], blockMi->motion_mode, MOTION_MODES);
+                } else if (motionAllowed == OBMC_CAUSAL) {
+                    updateCdf(fc->obmc_cdf[bsize], blockMi->motion_mode == OBMC_CAUSAL ? 1 : 0, 2);
+                }
+            }
+
+            if (hasSecondRef(blockMi)) {
+                const int maskedCompoundUsed = isAnyMaskedCompoundUsed(bsize) && pcs.enableMaskedCompound;
+                if (maskedCompoundUsed) {
+                    const int compGroupIdxCtx = getCompGroupIdxContextEnc(xd);
+                    updateCdf(fc->comp_group_idx_cdf[compGroupIdxCtx], blockMi->compGroupIdx, 2);
+                }
+                if (blockMi->compGroupIdx == 0) {
+                    const InterOrderHintInfo oh{pcs.enableOrderHint, 0, 0, pcs.orderHintBits};
+                    const int compIndexCtx = getCompIndexContextEnc(
+                        xd, pcs.curOrderHint,
+                        pcs.refOrderHint[blockMi->refFrame[0] - 1],
+                        pcs.refOrderHint[blockMi->refFrame[1] - 1], &oh);
+                    updateCdf(fc->compound_index_cdf[compIndexCtx], blockMi->compoundIdx, 2);
+                } else {
+                    if (isInterinterCompoundUsed(COMPOUND_WEDGE, bsize)) {
+                        updateCdf(fc->compound_type_cdf[bsize], blockMi->interinter_comp.type - COMPOUND_WEDGE,
+                                  MASKED_COMPOUND_TYPES);
+                    }
+                    if (blockMi->interinter_comp.type == COMPOUND_WEDGE) {
+                        if (isInterinterCompoundUsed(COMPOUND_WEDGE, bsize)) {
+                            updateCdf(fc->wedge_idx_cdf[bsize], blockMi->interinter_comp.wedge_index, 16);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (interBlock && pcs.interpolationFilterSwitchable && blockMi->motion_mode != WARPED_CAUSAL &&
+        !isNontransGlobalMotion(blockMi, bsize, pcs.gmWmtype)) {
+        updateFilterTypeCdf(xd, blockMi->refFrame[0], blockMi->refFrame[1], blockMi->interpFilters,
+                            pcs.enableDualFilter ? 1 : 0, fc);
+    }
+
+    if (interBlock && !segRefActive) {
+        const PredictionMode mode = blockMi->mode;
+        const int16_t modeCtx = modeContextAnalyzer(blk.inter_mode_ctx, blockMi->refFrame);
+        if (hasSecondRef(blockMi)) {
+            updateCdf(fc->inter_compound_mode_cdf[modeCtx], (int)mode - (int)NEAREST_NEARESTMV,
+                      INTER_COMPOUND_MODES);
+        } else {
+            updateInterModeStats(fc, mode, modeCtx);
+        }
+
+        const int newMv = (mode == NEWMV || mode == NEW_NEWMV) ? 1 : 0;
+        if (newMv) {
+            const std::int32_t rf[2] = {blockMi->refFrame[0], blockMi->refFrame[1]};
+            const int refFrameType = av1RefFrameType(rf);
+            for (int idx = 0; idx < 2; ++idx) {
+                if (xd->refMvCount[refFrameType] > (std::uint8_t)(idx + 1)) {
+                    const uint8_t drlCtx = (uint8_t)blk.drl_ctx[idx];
+                    updateCdf(fc->drl_cdf[drlCtx], blk.drl_index != (uint8_t)idx ? 1 : 0, 2);
+                    if (blk.drl_index == (uint8_t)idx) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (haveNearmvInInterMode(mode)) {
+            const std::int32_t rf[2] = {blockMi->refFrame[0], blockMi->refFrame[1]};
+            const int refFrameType = av1RefFrameType(rf);
+            for (int idx = 1; idx < 3; ++idx) {
+                if (xd->refMvCount[refFrameType] > (std::uint8_t)(idx + 1)) {
+                    const uint8_t drlCtx = (uint8_t)blk.drl_ctx_near[idx - 1];
+                    updateCdf(fc->drl_cdf[drlCtx], blk.drl_index != (uint8_t)(idx - 1) ? 1 : 0, 2);
+                    if (blk.drl_index == (uint8_t)(idx - 1)) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (haveNewmvInInterMode(mode)) {
+            const int allowHp = pcs.forceIntegerMv ? MvSubpelNone
+                                                   : (pcs.allowHighPrecisionMv ? MvSubpelHighPrecision : MvSubpelLowPrecision);
+            if (newMv) {
+                for (int ref = 0; ref < 1 + (hasSecondRef(blockMi) ? 1 : 0); ++ref) {
+                    const std::int32_t refMv = blk.predmv[ref];
+                    av1UpdateMvStats((std::int32_t)blockMi->mv[ref].as_int, refMv, nmvc,
+                                     (MvSubpelPrecision)allowHp);
+                }
+            } else if (mode == NEAREST_NEWMV || mode == NEAR_NEWMV) {
+                const std::int32_t refMv = blk.predmv[1];
+                av1UpdateMvStats((std::int32_t)blockMi->mv[1].as_int, refMv, nmvc,
+                                 (MvSubpelPrecision)allowHp);
+            } else if (mode == NEW_NEARESTMV || mode == NEW_NEARMV) {
+                const std::int32_t refMv = blk.predmv[0];
+                av1UpdateMvStats((std::int32_t)blockMi->mv[0].as_int, refMv, nmvc,
+                                 (MvSubpelPrecision)allowHp);
+            }
+        }
+    }
+}
+// P3-7c Slice 1: get_y_mode_cdf (md_rate_estimation.c:586-590, verbatim).
+AomCdfProb* getYModeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc) {
+    std::uint8_t aboveCtx, leftCtx;
+    getKfYModeCtx(xd, &aboveCtx, &leftCtx);
+    return &fc->kf_y_cdf[aboveCtx][leftCtx][0];
+}
 }  // namespace l16_rdo

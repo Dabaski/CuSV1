@@ -122,6 +122,9 @@ struct InterSeqHeader {
     std::uint8_t enableInterintraCompound;
     std::uint8_t enableMaskedCompound;
     std::uint8_t enableDualFilter;
+    // P3-7c: filter_intra_level (seq_header.filter_intra_level) - read by
+    // sum_intra_stats (the FI gate).
+    std::uint8_t filterIntraLevel;
 };
 
 // InterCtxXd - the MacroBlockD surface (coding_unit.h:81-111): mi points at
@@ -139,6 +142,11 @@ struct InterCtxXd {
     // P2-7b: MacroBlockD.ref_mv_count (coding_unit.h:85), the per-ref-type
     // reference-MV stack count the fast cost's DRL loop bounds read.
     std::uint8_t refMvCount[MODE_CTX_REF_FRAMES_MV];
+    // P3-7c: the above/left palette-mode-info surface (mbmi->palette_mode_info
+    // .palette_size) - the palette-mode ctx the sum_intra_stats palette arm
+    // derives. 0 when the edge is unavailable or does not use palette.
+    std::uint8_t paletteSizeAbove;
+    std::uint8_t paletteSizeLeft;
 };
 
 // ---------------------------------------------------------------------------

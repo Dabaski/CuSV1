@@ -215,7 +215,10 @@ struct FcTokenCdfs {
 #define BlockSize_GROUPS 4        // cabac_context_model.h:227
 #define SWITCHABLE_FILTERS 3      // definitions.h:824 (BILINEAR)
 #define SWITCHABLE_FILTER_CONTEXTS 16  // definitions.h:328 = (3+1)*4
+#define CFL_ALPHABET_SIZE_LOG2 4    // definitions.h:1112
 #define CFL_ALPHABET_SIZE 16      // definitions.h:1113
+#define CFL_IDX_U(idx) ((idx) >> CFL_ALPHABET_SIZE_LOG2)    // definitions.h:1114
+#define CFL_IDX_V(idx) ((idx) & (CFL_ALPHABET_SIZE - 1))     // definitions.h:1115
 #define CFL_PRED_U 0              // definitions.h:1117 CflPredType
 #define CFL_PRED_V 1
 #define CFL_PRED_PLANES 2
@@ -318,6 +321,8 @@ enum PartitionType {
     PARTITION_TYPES = PARTITION_SPLIT + 1,  // definitions.h:923
 };
 #define PARTITION_CONTEXTS 20  // definitions.h:943
+#define PARTITION_PLOFFSET 4  // definitions.h:943 (the 8x8-32x32 offset count)
+#define INVALID_NEIGHBOR_DATA 0xFFu  // definitions.h:334
 #define SKIP_CONTEXTS 3        // definitions.h:1313
 
 // MvReferenceFrame subset for the ref helper (definitions.h:1358-1360).
@@ -609,6 +614,30 @@ std::int32_t getPaletteModeCtx(const PaletteModeCtx& ctx);
 void updatePaletteCdf(FcSyntaxCdfs* fc, BlockSize bsize, int yMode, int uvMode, int paletteSize0,
                       int paletteSize1, const PaletteModeCtx& pctx, int miRow, int miCol);
 
+// P3-7c Slice 4a: the get_pred_cdf_* family (entropy_coding.c:1642-2067, verbatim) -
+// the CDF accessors for the !is_i_slice inter block. Each returns the per-context
+// CDF row for the context the landed inter_ctx context fn resolves.
+AomCdfProb* getReferenceModeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getCompReferenceTypeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfUniCompRefP(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfUniCompRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfUniCompRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfCompRefP(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfCompRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfCompRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfCompBwdrefP(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfCompBwdrefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP1(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP2(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP3(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP4(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP5(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+AomCdfProb* getPredCdfSingleRefP6(const InterCtxXd* xd, FcSyntaxCdfs* fc);
+// P3-7c Slice 1: get_y_mode_cdf (md_rate_estimation.c:586-590, verbatim).
+// Returns tile_ctx->kf_y_cdf[above_ctx][left_ctx], the key-frame luma-mode
+// CDF row for the decided neighbours (the intra-mode ctx tables come from
+// getKfYModeCtx, inter_ctx.h).
+AomCdfProb* getYModeCdf(const InterCtxXd* xd, FcSyntaxCdfs* fc);
 // svt_aom_estimate_coefficients_rate (md_rate_estimation.c:486-584): fills
 // me's token cost arrays from the fc token cdfs. nplanes = AOMMIN(3,
 // PLANE_TYPES) = 2; the br-cdf index clamps tx_size to TX_32X32.
@@ -968,11 +997,98 @@ enum UvPredictionMode {
     UV_D157_PRED, UV_D203_PRED, UV_D67_PRED, UV_SMOOTH_PRED, UV_SMOOTH_V_PRED,
     UV_SMOOTH_H_PRED, UV_PAETH_PRED, UV_CFL_PRED,
 };
+// P3-7c Slice 2: sum_intra_stats (md_rate_estimation.c:755-818, verbatim).
+// The blk_ptr surface the reference reads (block_mi + palette_size). The
+// mbmi->bsize and xd->mi[0]->mode arrive as the carrier's bsize/mode.
+struct IntraStatsBlk {
+    BlockSize bsize;
+    PredictionMode mode;
+    UvPredictionMode uvMode;
+    std::int32_t filterIntraMode;   // FILTER_* sentinel = FILTER_INTRA_MODE_COUNT when unused
+    std::uint8_t useIntrabc;
+    std::int8_t angleDelta[2];      // [PLANE_TYPE_Y, PLANE_TYPE_UV]
+    std::int8_t cflAlphaSigns;
+    std::uint8_t cflAlphaIdx;
+    std::uint8_t paletteSize[2];
+};
+// intraOnly: the frame_is_intra_only flag. filterIntraLevel: the
+// seq_header.filter_intra_level wall (CONFIG_ENABLE_FILTER_INTRA guard is
+// threaded as enableFilterIntra). allowScreenContentTools: frm_hdr wall.
+// enablePalette: the CONFIG_ENABLE_PALETTE guard parameter (named deviation;
+// the pinned build folds to 0).
+void sumIntraStats(const InterCtxXd* xd, FcSyntaxCdfs* fc, const IntraStatsBlk& blk,
+                   std::int32_t intraOnly, int miRow, int miCol,
+                   std::int32_t filterIntraLevel, std::int32_t allowScreenContentTools,
+                   std::int32_t enablePalette, const PaletteModeCtx& paletteModeCtx);
+
+// P3-7c Slice 3: svt_aom_update_part_stats (md_rate_estimation.c:1043-1073, verbatim).
+// The neighbor array is carried as the PU-granularity top/left arrays
+// (svt_aom_na_top_ptr_pu / svt_aom_na_left_ptr_pu, neighbor_arrays.h:194-202):
+// top_array[mi_col] = the partition-context byte of the cell above, left_array[mi_row]
+// the byte of the cell to the left (unit_size=1, log2=2, so loc_x >> 2 == mi_col).
+struct PartitionContextNa {
+    const std::uint8_t* top;
+    const std::uint8_t* left;
+};
+void updatePartStats(FcSyntaxCdfs* fc, const PartitionContextNa& na, BlockSize bsize,
+                     PartitionType partition, int miRow, int miCol, int miRows, int miCols);
+// P3-7c Slice 4b: svt_aom_update_stats (md_rate_estimation.c:823-1041, verbatim).
+// StatsBlk: the blk_ptr/non-block_mi surface the reference reads (bsize,
+// overlappable_neighbors, inter_mode_ctx, drl_ctx[2]/drl_ctx_near[2], drl_index,
+// predmv[2], palette_size[2], uv_mode, angle_delta[2], filter_intra_mode,
+// cfl_alpha_signs/idx). The current block's BlockModeInfo arrives via xd->mi[0].
+struct StatsBlk {
+    BlockSize bsize;
+    std::uint32_t overlappable_neighbors;
+    std::int16_t inter_mode_ctx;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint8_t drl_index;
+    std::int32_t predmv[2];      // packed Mv as_int
+    std::uint8_t paletteSize[2];
+    UvPredictionMode uvMode;
+    std::int8_t angleDelta[2];   // [PLANE_TYPE_Y, PLANE_TYPE_UV]
+    std::int32_t filterIntraMode;
+    std::int8_t cflAlphaSigns;
+    std::uint8_t cflAlphaIdx;
+};
+// StatsPcs: the PictureControlSet/PictureParentControlSet/FrameHeader/
+// SequenceControlSet surface the reference reads (verbatim field names).
+// The order-hint block (enableOrderHint/enableJntComp/orderHintBits) arrives as
+// orderHintInfo; the nontrans-global-motion wmtype array arrives as gmWmtype.
+struct StatsPcs {
+    bool skipModeFlag;
+    bool segmentationEnabled;
+    bool segIdPreSkip;
+    bool referenceModeSelect;      // frm_hdr->reference_mode == REFERENCE_MODE_SELECT
+    bool isMotionModeSwitchable;
+    bool forceIntegerMv;
+    bool allowHighPrecisionMv;
+    bool interpolationFilterSwitchable;  // frm_hdr->interpolation_filter == SWITCHABLE
+    bool allowWarpedMotion;
+    bool allowScreenContentTools;
+    bool allowIntrabc;
+    std::uint8_t filterIntraLevel;
+    std::uint8_t enableInterintraCompound;
+    std::uint8_t enableMaskedCompound;
+    std::uint8_t enableDualFilter;
+    std::uint32_t curOrderHint;
+    std::uint32_t refOrderHint[7];  // REFS_PER_FRAME_MV (definitions.h:1389)
+    const std::int32_t* gmWmtype;   // 8 slots (TOTAL_REFS_PER_FRAME_MV)
+    std::uint8_t enableOrderHint;
+    std::uint8_t orderHintBits;
+};
+void updateStats(const InterCtxXd* xd, FcSyntaxCdfs* fc, NmvContext* nmvc,
+                 const StatsBlk& blk, bool isISlice, std::int32_t intraOnly,
+                 int miRow, int miCol, const StatsPcs& pcs);
 // g_uv2y (common_utils.c:14-28, verbatim; 16 entries, the trailing
 // INTRA_INVALID slots carry 0 in the port).
 extern const std::int32_t gUv2y[16];
 // get_uv_mode (common_utils.h:130-133).
 std::int32_t getUvMode(std::int32_t uvMode);
+// mi_size_wide_log2 (common_utils.c:211, verbatim). Carried from l18_picmgmt/l6_pipeline's
+// copies (the l16_rdo module boundary, the l7-l13 duplication precedent).
+extern const std::uint8_t miSizeWideLog2[BLOCK_SIZES_ALL];
 // mi_size_wide/high (common_utils.c:292-293, verbatim).
 extern const std::uint8_t miSizeWide[BLOCK_SIZES_ALL];
 extern const std::uint8_t miSizeHigh[BLOCK_SIZES_ALL];
