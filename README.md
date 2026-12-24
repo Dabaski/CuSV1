@@ -32,9 +32,12 @@ in real time.
   pinned in `third_party/SVT-AV1/`). Speed is a later phase; the current
   slowness is expected, not a defect.
 - **Coverage: 74.4%** of the reference encoder's source lines are ported and
-  verified (111,418 of 149,812 non-blank lines, measured 2026-12-17). This is
-  a progress measure, not a completion measure: the encoder still covers only
-  a subset of the reference's modes. The remaining gap is itemized in
+  verified (111,418 of 149,812 non-blank lines, re-measured 2026-12-23;
+  identical to the 2026-12-17 value). This is a progress measure, not a
+  completion measure: the encoder still covers only a subset of the
+  reference's modes. WIRED SHARE is 44.2% (49,240 of 111,418 covered lines are
+  in areas wired into the emission); INDEPENDENCE is 19 of 114 test files
+  carrying a golden/committed oracle. The remaining gap is itemized in
   [gap itemization](docs/gap_itemization_2026-12-17.md); the plan for the
   remaining work is the [production program](docs/production_program_2026-12-17.md)
   and the [roadmap](docs/todo.md). See also [project status](docs/project_status.md).
@@ -44,9 +47,14 @@ in real time.
   clips, multi-tile frames, loop-restoration/deblock/CDEF (`--restoration`,
   `--deblock`, `--cdef`), and one-pass bitrate-limited encodes. Every
   output stream is verified by real decoders.
-- **Verification is the backbone:** 21 automated test targets all pass; a
-  442-line "golden" gate matches byte-for-byte; and a 72-check conformance
-  matrix passes with zero failures (see [conformance matrix](docs/conformance_matrix_2026-12-18.md)).
+- **Verification is the backbone:** 23 test targets are registered (l0-l19,
+  pipeline, cli, and the ffmpeg acceptance line; `ctest -N` at HEAD,
+  2026-12-23). The full suite at HEAD (5a9498c + in-flight WIP,
+  2026-12-23) measured **22/23** in 404.08 s (l19_encoder red: the known
+  P-frame restoration-descope WIP; the previous dated full-suite run was
+  21/21 at 9c6e05e, 404.41 s, 2026-12-22). A 442-line "golden" gate matches
+  byte-for-byte; and a 72-check conformance matrix passes with zero
+  failures (see [conformance matrix](docs/conformance_matrix_2026-12-18.md)).
 
 ## Building and testing
 

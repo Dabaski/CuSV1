@@ -16,10 +16,15 @@ integration follows once production-ready. The 2026-12-10 "GOAL ACHIEVED
 under interpretation (a)" is WITHDRAWN as a completion claim - it described
 the coverage campaign at its ratified wall ceiling, not a working encoder.
 Reference-line coverage is 74.4% (111,418/149,812, wall-inclusive; re-
-measured 2026-12-17 after the A2 pass-3 AND A5/A7 pass-4 resets of
-2026-12-17 - the 75.6% / 75.4% headlines are pre-reset history, see
-docs/coverage_rebaseline_2026-12-17.md); it is NOT a completion metric. The M1
-forced-decision-inter plan and the reset program are recorded in the
+measured 2026-12-23 by tools/coverage.ps1, identical to the 2026-12-17
+re-measurement after the A2 pass-3 AND A5/A7 pass-4 resets of 2026-12-17 -
+the 75.6% / 75.4% headlines are pre-reset history, see
+docs/coverage_rebaseline_2026-12-17.md); it is NOT a completion metric. WIRED
+SHARE is 44.2% (49,240 / 111,418 covered lines in areas wired into the
+emission) and INDEPENDENCE is 19 of 114 test files carrying a golden/
+committed oracle - both are part of the same number, not optional
+companions.
+The M1 forced-decision-inter plan and the reset program are recorded in the
 USER DIRECTION (2026-12-17) entry at the end of this file and in
 docs/production_program_2026-12-17.md. Read those before planning.
 

@@ -75,10 +75,30 @@ still reads 0 of 6 checkpoints (5 partial, 1 not met - checkpoint 4's
 "zero named deviations unresolved" clause is false at HEAD: FS5d and P5-3f
 are open), so the FFmpeg integration gate remains blocked.
 
+**2026-12-23 addendum (this pass).** ffcb59a landed the FFmpeg Phase 0.5
+acceptance line (`ffmpeg_acceptance_selftest`, `ffmpeg_acceptance`), so the
+tree now registers **23** test targets (`ctest -N`, 2026-12-23), not 21.
+The numbers above (ctest 21/21 at 9c6e05e) are the 2026-12-22 measurement and
+are dated. The full suite WAS re-run at HEAD (5a9498c + in-flight WIP) on
+2026-12-23: **22/23** in 404.08 s, the single red target being `l19_encoder`
+(the P-frame restoration-descope WIP; the two-pass restoration emission is
+deliberately removed pending a reference-side trace - do not revert). The
+1,551-matched / 1,091-unmatched (58.7%; 18 content / 191 parked / 882
+unclassified) parity_gap figures above are stale; the fresh 2026-12-23
+`-Docs` run reports **1,578 matched (59.7%) / 1,064 unmatched (18 content /
+176 parked / 870 unclassified)** over 2,642 reference functions in 124 files,
+src index 459 files. Coverage re-measured 2026-12-23
+(`tools/coverage.ps1`, identical to the 2026-12-17 value): 74.4% = 111,418 /
+149,812 non-blank lines, WIRED SHARE 44.2% (49,240 / 111,418), INDEPENDENCE
+19 of 114 test files.
+
 ## Verified milestones
 
-- The project has 21 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
+- The project has **23 CTest targets** (`ctest -N` at HEAD, 2026-12-23; ffcb59a added
+  `ffmpeg_acceptance_selftest` and `ffmpeg_acceptance` - the 22nd and 23rd
+  targets). The full Release suite last measured **21/21 passing at 9c6e05e
+  (404.41 s)** on 2026-12-22, before the acceptance line landed; on 2026-12-17
+  it measured 20/20 passing at 8ffa80f (382.98 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
@@ -90,9 +110,13 @@ are open), so the FFmpeg integration gate remains blocked.
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
-  19/19 are pre-M1 and stale.
+  19/19 are pre-M1 and stale; docs quoting 21/21 are stale since the ffmpeg
+  acceptance line landed (21 -> 23 targets). The full suite WAS re-run at
+  HEAD (5a9498c + in-flight WIP, 2026-12-23): 22/23 in 404.08 s (l19_encoder
+  red = the P-frame restoration-descope WIP).
 - The golden primitive gate last measured **442/442 lines with a zero diff on
-  2026-12-17** (920,805 B; M1-a4c b1f3bf7 appended 7 lines: +17,641 B / +7
+  2026-12-22** (920,805 B at 9c6e05e, confirmed there; originally on 2026-12-17;
+  M1-a4c b1f3bf7 appended 7 lines: +17,641 B / +7
   lines = inter2x2_tile 16 B, inter2x2_eobs, inter2x2_recon_y/u/v,
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
