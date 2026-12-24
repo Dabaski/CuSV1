@@ -251,6 +251,23 @@ struct MdCandBf {
     std::uint8_t quant_dc_v[4];
 };
 
+// P3-6b: the pcs-owned TXS neighbor arrays (the tx_reset/update/initialize
+// spans' read/write targets). The tile dimension is flattened (the A6C
+// carrier convention); slot 0 is MD_NEIGHBOR_ARRAY_INDEX. The depth-0
+// recon NA is md_luma_recon_na; the dc-sign NA is the tx_depth_1
+// luma_dc_sign_level_coeff_na (the reference's
+// md_tx_depth_1_luma_dc_sign_level_coeff_na, even at tx_depth == 2).
+struct TxsPcsNas {
+    NeighborArrayUnit* md_luma_recon_na;
+    NeighborArrayUnit* md_tx_depth_1_luma_recon_na;
+    NeighborArrayUnit* md_tx_depth_2_luma_recon_na;
+    NeighborArrayUnit* md_luma_recon_na_16bit;
+    NeighborArrayUnit* md_tx_depth_1_luma_recon_na_16bit;
+    NeighborArrayUnit* md_tx_depth_2_luma_recon_na_16bit;
+    NeighborArrayUnit* md_y_dcs_na;
+    NeighborArrayUnit* md_tx_depth_1_luma_dc_sign_level_coeff_na;
+};
+
 // The prediction / fast-cost callables: the landed-prediction walls
 // threaded (the rate_est choose_best_av1_mv_pred precedent). The body
 // keeps the WHICH-slot selection 1:1 (the two-entry tables).
@@ -265,6 +282,33 @@ struct MdCandBf {
 // (coding_unit.h:159-:223, the consumed fields).
 struct FlCtx;
 struct NicPruningCtrls;
+
+// P3-6b: the intra sub-TU prediction seam (svt_av1_predict_intra_block).
+// The reference passes the corner-removed arrays (the first (1 << is_16bit)
+// bytes are the corner, never read by the prediction) + the scalar args.
+struct IntraLumaPredictionArgs {
+    entropy::BlockSize bsize;
+    entropy::TxSize tx_size;
+    l16_rdo::PredictionMode mode;
+    std::int8_t angle_delta;
+    std::uint8_t use_palette;
+    std::uint8_t filter_intra_mode;
+    const std::uint8_t* top_neigh;   // top_neigh_array + (1 << is_16bit)
+    const std::uint8_t* left_neigh;  // left_neigh_array + (1 << is_16bit)
+    std::uint32_t top_neigh_bytes;   // (tx_width * intra_size.top) << is_16bit
+    std::uint32_t left_neigh_bytes;  // (tx_height * multipler) << is_16bit
+    std::uint8_t* pred;
+    std::uint32_t predStride;
+    std::uint32_t dstOffsetX;
+    std::uint32_t dstOffsetY;
+    std::uint8_t shape;
+    std::uint32_t txbOriginX;        // the raw tx_org x (not the absolute origin)
+    std::uint32_t txbOriginY;        // the raw tx_org y
+    std::uint8_t bitDepth;
+    std::uint16_t cornerByte;        // the corner byte (uint8 for 8-bit, uint16 for hbd)
+};
+using IntraLumaPredictionFn = void (*)(const FlCtx& ctx, MdCandBf& cand_bf,
+                                       const IntraLumaPredictionArgs& args);
 
 struct EncodeBlockBlk {
     std::uint64_t cost;                     // blk_ptr->cost
@@ -633,6 +677,23 @@ struct FlCtx {
     std::uint8_t tx_depth;
     std::uint32_t txb_itr;
     std::uint32_t txb_1d_offset;
+    // P3-6b: the TXS neighbor-array window (the reference ctx->tx_search_luma_recon_na /
+    // tx_search_luma_recon_na_16bit / full_loop_luma_dc_sign_level_coeff_na).
+    // txSearchReconNa is set only for intra (the reference sets it under
+    // !is_inter); fullLoopLumaDcSignNa is set unconditionally.
+    NeighborArrayUnit* txSearchReconNa;        // ctx->tx_search_luma_recon_na
+    NeighborArrayUnit* txSearchReconNa16bit;   // ctx->tx_search_luma_recon_na_16bit
+    NeighborArrayUnit* fullLoopLumaDcSignNa;   // ctx->full_loop_luma_dc_sign_level_coeff_na
+    // P3-6b: scs->sb_size (the left-multipler and the reset copy bound).
+    std::uint32_t sbSizeLuma;
+    // P3-6b: the pcs-owned TXS neighbor arrays (the tx_reset/update/initialize
+    // spans' read/write targets). Null = not bound (the default RowState
+    // path never reaches the intra TXS arms).
+    const TxsPcsNas* txsNas;
+    // P3-6b: the intra sub-TU prediction seam (svt_av1_predict_intra_block).
+    // Null = no-op (the test injects the recording seam; the default rows
+    // never reach the intra TXS path).
+    IntraLumaPredictionFn intraLumaPredictionFn;
     std::uint8_t cflCplxTh;                 // ctx->cfl_ctrls.cplx_th
     std::uint8_t cfl_prediction_fired;      // P3-8b wiring sentinel: fullLoopCore sets true each time cfl_prediction is called
     std::uint8_t needHbdCompMds3;           // ctx->need_hbd_comp_mds3
@@ -1130,6 +1191,52 @@ void initTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t tx_depth, std::uin
 // depth-1/2 candidate's cand/eob/quant_dc/y_has_coeff, pred, quant and
 // rec_coeff luma planes back onto the base candidate buffer.
 void updateTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t best_tx_depth);
+
+// product_coding_loop.c:4027-:4050 tx_search_update_recon_sample_neighbor_array:
+// the intra-TXS recon neighbour-array write (the sample write's hbd twin).
+// The recon buffer travels as (buf, stride); stride is in buffer elements
+// (bytes for 8-bit, uint16 for hbd).
+void txSearchUpdateReconSampleNeighborArray(NeighborArrayUnit* na, const std::uint8_t* recon,
+                                            std::uint32_t reconStride, std::uint32_t txbOriginX,
+                                            std::uint32_t txbOriginY, std::uint32_t inputOriginX,
+                                            std::uint32_t inputOriginY, std::uint32_t width,
+                                            std::uint32_t height, bool hbd);
+
+// product_coding_loop.c:4073-:4090 tx_initialize_neighbor_arrays: sets the
+// recon NA (8-bit / 16-bit) for the intra path from the tx_depth-matched pcs
+// array (2/1/0), and the full_loop_luma_dc_sign_level_coeff_na (tx_depth ?
+// depth-1 NA : y_dcs NA). The recon NA is set only for intra; the dc-sign NA
+// is set unconditionally.
+void txInitializeNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, bool is_inter);
+
+// product_coding_loop.c:4095-:4121 tx_update_neighbor_arrays: the intra-TXS
+// recon NA write (only for !is_inter) + the dc-sign mode write (the PU-grained
+// TOP_AND_LEFT_ONLY write to the tx_depth_1 luma_dc_sign_level_coeff_na,
+// regardless of tx_depth).
+void txUpdateNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, MdCandBf* cand_bf, bool is_inter);
+
+// product_coding_loop.c:4126-:4210 tx_reset_neighbor_arrays: the intra-TXS
+// recon-NA reset copies (topleft mask then top_and_left_only with bwidth*2 /
+// MIN(bheight*2, sb_size - org_y)) + the y_dcs PU copy (runs for inter too).
+void txResetNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, bool is_inter, std::uint8_t tx_depth);
+
+// product_coding_loop.c:4214-:4246 copy_txt_data: copies the winning
+// tx-type's rec_coeff / quant / recon scratch planes back onto the base
+// candidate buffer (the TXT multi-type arm; dead in the DCT-only port).
+// The scratch buffers travel as caller-provided arrays (the reference
+// allocates them per tx type in the TXT arm; the DCT-only arm never
+// reaches the copy).
+void copyTxtData(FlCtx* ctx, MdCandBf* cand_bf, std::uint32_t txb_origin_index, std::uint8_t best_tx_type,
+                 const PicBuf* txtScratchRecCoeff, const PicBuf* txtScratchQuant,
+                 const PicBuf* txtScratchRecon);
+
+// product_coding_loop.c:3960-:4027 av1_intra_luma_prediction: the intra
+// sub-TU neighbor-array assembly (top/left/corner, 8-bit / 16-bit) + the
+// prediction seam call. The prediction seam (svt_av1_predict_intra_block)
+// threads through ctx->intraLumaPredictionFn; the assembled arrays are the
+// corner-removed ones (the corner at index 0 is never read by the
+// prediction).
+void av1IntraLumaPrediction(FlCtx* ctx, MdCandBf* cand_bf);
 
 // product_coding_loop.c:5222-:5371 perform_tx_partitioning: the tx-depth loop
 // over [start, end], DCT-only per-TU tx_type_search (TXT gated), the

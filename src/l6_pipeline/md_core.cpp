@@ -5080,6 +5080,244 @@ void updateTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t best_tx_depth) {
     }
 }
 
+// product_coding_loop.c:4214-:4246 copy_txt_data:
+// copies the winning tx-type's rec_coeff / quant / recon scratch planes back.
+void copyTxtData(FlCtx* ctx, MdCandBf* cand_bf, std::uint32_t txb_origin_index, std::uint8_t best_tx_type,
+                 const PicBuf* txtScratchRecCoeff, const PicBuf* txtScratchQuant,
+                 const PicBuf* txtScratchRecon) {
+    const std::uint8_t tx_depth = ctx->tx_depth;
+    const std::uint32_t txb_1d_offset = ctx->txb_1d_offset;
+    const entropy::TxSize tx_size = entropy::txDepthToTxSize[tx_depth][static_cast<int>(ctx->geom.bsize)];
+    const int tx_width = entropy::txSizeWide[tx_size];
+    const int tx_height = entropy::txSizeHigh[tx_size];
+    // copy recon_coeff_ptr
+    std::memcpy(reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf) + txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(txtScratchRecCoeff[best_tx_type].buf) + txb_1d_offset,
+                static_cast<std::size_t>(tx_width * tx_height) * sizeof(std::uint32_t));
+    // copy quant_coeff_ptr
+    std::memcpy(reinterpret_cast<std::int32_t*>(cand_bf->quant.buf) + txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(txtScratchQuant[best_tx_type].buf) + txb_1d_offset,
+                static_cast<std::size_t>(tx_width * tx_height) * sizeof(std::uint32_t));
+    // copy recon_ptr. The reference reads the cand_bf recon's stride for
+    // BOTH the source and the destination (verbatim).
+    const std::uint8_t* scratchRecon = txtScratchRecon[best_tx_type].buf;
+    const std::uint32_t reconStride = cand_bf->recon.stride;
+    if (ctx->hbd_md != 0) {
+        for (int j = 0; j < tx_height; ++j) {
+            std::memcpy(reinterpret_cast<std::uint16_t*>(cand_bf->recon.buf) + txb_origin_index + j * reconStride,
+                        reinterpret_cast<const std::uint16_t*>(scratchRecon) + txb_origin_index + j * reconStride,
+                        static_cast<std::size_t>(tx_width) * sizeof(std::uint16_t));
+        }
+    } else {
+        for (int j = 0; j < tx_height; ++j) {
+            std::memcpy(cand_bf->recon.buf + txb_origin_index + j * reconStride,
+                        scratchRecon + txb_origin_index + j * reconStride,
+                        static_cast<std::size_t>(tx_width));
+        }
+    }
+}
+
+// product_coding_loop.c:4126-:4210 tx_reset_neighbor_arrays:
+// the intra-TXS recon-NA reset copies + the y_dcs PU copy.
+void txResetNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, bool is_inter, std::uint8_t tx_depth) {
+    if (tx_depth) {
+        if (!is_inter) {
+            if (ctx->hbd_md != 0) {
+                if (tx_depth == 2) {
+                    copyNeighArr(nas.md_luma_recon_na_16bit, nas.md_tx_depth_2_luma_recon_na_16bit,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth, ctx->geom.bheight,
+                                 kNaTopLeftMask);
+                    const int org_y = ctx->blk_org_y - ctx->sb_origin_y;
+                    copyNeighArr(nas.md_luma_recon_na_16bit, nas.md_tx_depth_2_luma_recon_na_16bit,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth * 2,
+                                 std::min(static_cast<int>(ctx->geom.bheight * 2), static_cast<int>(ctx->sbSizeLuma) - org_y),
+                                 kNaTopAndLeftOnlyMask);
+                } else {
+                    copyNeighArr(nas.md_luma_recon_na_16bit, nas.md_tx_depth_1_luma_recon_na_16bit,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth, ctx->geom.bheight,
+                                 kNaTopLeftMask);
+                    const int org_y = ctx->blk_org_y - ctx->sb_origin_y;
+                    copyNeighArr(nas.md_luma_recon_na_16bit, nas.md_tx_depth_1_luma_recon_na_16bit,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth * 2,
+                                 std::min(static_cast<int>(ctx->geom.bheight * 2), static_cast<int>(ctx->sbSizeLuma) - org_y),
+                                 kNaTopAndLeftOnlyMask);
+                }
+            } else {
+                if (tx_depth == 2) {
+                    copyNeighArr(nas.md_luma_recon_na, nas.md_tx_depth_2_luma_recon_na,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth, ctx->geom.bheight,
+                                 kNaTopLeftMask);
+                    const int org_y = ctx->blk_org_y - ctx->sb_origin_y;
+                    copyNeighArr(nas.md_luma_recon_na, nas.md_tx_depth_2_luma_recon_na,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth * 2,
+                                 std::min(static_cast<int>(ctx->geom.bheight * 2), static_cast<int>(ctx->sbSizeLuma) - org_y),
+                                 kNaTopAndLeftOnlyMask);
+                } else {
+                    copyNeighArr(nas.md_luma_recon_na, nas.md_tx_depth_1_luma_recon_na,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth, ctx->geom.bheight,
+                                 kNaTopLeftMask);
+                    const int org_y = ctx->blk_org_y - ctx->sb_origin_y;
+                    copyNeighArr(nas.md_luma_recon_na, nas.md_tx_depth_1_luma_recon_na,
+                                 ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth * 2,
+                                 std::min(static_cast<int>(ctx->geom.bheight * 2), static_cast<int>(ctx->sbSizeLuma) - org_y),
+                                 kNaTopAndLeftOnlyMask);
+                }
+            }
+        }
+        copyNeighArrPu(nas.md_y_dcs_na, nas.md_tx_depth_1_luma_dc_sign_level_coeff_na,
+                       ctx->blk_org_x, ctx->blk_org_y, ctx->geom.bwidth, ctx->geom.bheight,
+                       kNaTopAndLeftOnlyMask);
+    }
+}
+
+// product_coding_loop.c:4095-:4121 tx_update_neighbor_arrays:
+// the intra-TXS recon NA write + the dc-sign mode write.
+void txUpdateNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, MdCandBf* cand_bf, bool is_inter) {
+    if (ctx->tx_depth) {
+        const entropy::TxSize tx_size =
+            entropy::txDepthToTxSize[ctx->tx_depth][static_cast<int>(ctx->geom.bsize)];
+        const int tx_width = entropy::txSizeWide[tx_size];
+        const int tx_height = entropy::txSizeHigh[tx_size];
+        const auto& tx_org = txOrg[static_cast<int>(ctx->geom.bsize)][is_inter ? 1 : 0][ctx->tx_depth]
+                                [ctx->txb_itr];
+        if (!is_inter) {
+            txSearchUpdateReconSampleNeighborArray(
+                ctx->hbd_md != 0 ? ctx->txSearchReconNa16bit : ctx->txSearchReconNa,
+                cand_bf->recon.buf, cand_bf->recon.stride, tx_org.x, tx_org.y,
+                ctx->blk_org_x + tx_org.x, ctx->blk_org_y + tx_org.y,
+                tx_width, tx_height, ctx->hbd_md != 0);
+        }
+        std::int8_t dc_sign_level_coeff = static_cast<std::int8_t>(cand_bf->quant_dc_y[ctx->txb_itr]);
+        neighborArrayUnitModeWritePu(
+            nas.md_tx_depth_1_luma_dc_sign_level_coeff_na,
+            &dc_sign_level_coeff,
+            ctx->blk_org_x + tx_org.x, ctx->blk_org_y + tx_org.y,
+            tx_width, tx_height, kNaTopAndLeftOnlyMask);
+    }
+}
+
+// product_coding_loop.c:3960-:4027 av1_intra_luma_prediction:
+// the intra sub-TU neighbor-array assembly (top/left/corner, 8-bit / 16-bit)
+// + the prediction seam call.
+namespace {
+// enc_intra_prediction.h:24-:40: the intra-unit table (13 intra modes;
+// mechanically transcribed; the reference reads it as svt_aom_intra_unit).
+struct IntraUnitSize { std::uint8_t top; std::uint8_t left; };
+const IntraUnitSize kIntraUnit[13] = {
+    {1, 1}, {1, 1}, {1, 1}, {2, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 2}, {2, 1}, {1, 1}, {1, 1}, {1, 1}, {2, 2}
+};
+}  // namespace
+
+void av1IntraLumaPrediction(FlCtx* ctx, MdCandBf* cand_bf) {
+    const uint8_t is_inter = 0;  // the intra path
+    const auto& tx_org = txOrg[static_cast<int>(ctx->geom.bsize)][is_inter][ctx->tx_depth][ctx->txb_itr];
+    const std::uint32_t txb_origin_x = ctx->blk_org_x + tx_org.x;
+    const std::uint32_t txb_origin_y = ctx->blk_org_y + tx_org.y;
+    const entropy::TxSize tx_size =
+        entropy::txDepthToTxSize[ctx->tx_depth][static_cast<int>(ctx->geom.bsize)];
+    const int tx_width = entropy::txSizeWide[tx_size];
+    const int tx_height = entropy::txSizeHigh[tx_size];
+    const std::uint32_t sb_size_luma = ctx->sbSizeLuma;
+    std::uint8_t top_neigh_array[(64 * 2 + 1) << 1];
+    std::uint8_t left_neigh_array[(64 * 2 + 1) << 1];
+    const bool is_16bit = ctx->hbd_md != 0;
+    const std::uint8_t bit_depth = is_16bit ? 10 : 8;
+    const l16_rdo::PredictionMode mode = cand_bf->cand->mode;
+    const IntraUnitSize intra_size = cand_bf->cand->angle_delta_y == 0
+        ? kIntraUnit[mode]
+        : IntraUnitSize{2, 2};
+    NeighborArrayUnit* recon_neigh = is_16bit ? ctx->txSearchReconNa16bit : ctx->txSearchReconNa;
+    std::uint16_t multipler = 0;
+    std::uint16_t cornerByte = 0;
+    if (txb_origin_y != 0) {
+        std::memcpy(top_neigh_array + ((1ULL << (is_16bit ? 1 : 0))),
+                    recon_neigh->top_array + ((txb_origin_x << (is_16bit ? 1 : 0))),
+                    (static_cast<std::size_t>(tx_width * intra_size.top) << (is_16bit ? 1 : 0)));
+    }
+    if (txb_origin_x != 0) {
+        multipler = (txb_origin_y % sb_size_luma + tx_height * intra_size.left) > sb_size_luma
+            ? 1
+            : intra_size.left;
+        std::memcpy(left_neigh_array + ((1ULL << (is_16bit ? 1 : 0))),
+                    recon_neigh->left_array + ((txb_origin_y << (is_16bit ? 1 : 0))),
+                    (static_cast<std::size_t>(tx_height * multipler) << (is_16bit ? 1 : 0)));
+    }
+    if (txb_origin_y != 0 && txb_origin_x != 0) {
+        const std::uint32_t tl_offset = recon_neigh->left_array_size + txb_origin_x - txb_origin_y;
+        if (is_16bit) {
+            std::uint16_t* top_hbd = reinterpret_cast<std::uint16_t*>(top_neigh_array);
+            std::uint16_t* left_hbd = reinterpret_cast<std::uint16_t*>(left_neigh_array);
+            top_hbd[0] = left_hbd[0] = reinterpret_cast<const std::uint16_t*>(recon_neigh->top_left_array)[tl_offset];
+            cornerByte = top_hbd[0];
+        } else {
+            top_neigh_array[0] = left_neigh_array[0] = recon_neigh->top_left_array[tl_offset];
+            cornerByte = top_neigh_array[0];
+        }
+    }
+    if (ctx->intraLumaPredictionFn) {
+        IntraLumaPredictionArgs args{};
+        args.bsize = ctx->geom.bsize;
+        args.tx_size = tx_size;
+        args.mode = mode;
+        args.angle_delta = cand_bf->cand->angle_delta_y;
+        args.use_palette = (cand_bf->cand->palette_colors != nullptr && cand_bf->cand->palette_size[0] > 0) ? 1 : 0;
+        args.filter_intra_mode = cand_bf->cand->filter_intra_mode;
+        args.top_neigh = top_neigh_array + ((1ULL << (is_16bit ? 1 : 0)));
+        args.left_neigh = left_neigh_array + ((1ULL << (is_16bit ? 1 : 0)));
+        args.top_neigh_bytes = (static_cast<std::uint32_t>(tx_width * intra_size.top) << (is_16bit ? 1 : 0));
+        args.left_neigh_bytes = (static_cast<std::uint32_t>(tx_height * multipler) << (is_16bit ? 1 : 0));
+        args.pred = cand_bf->pred.buf;
+        args.predStride = cand_bf->pred.stride;
+        args.dstOffsetX = tx_org.x >> 2;
+        args.dstOffsetY = tx_org.y >> 2;
+        args.shape = ctx->shape;
+        args.txbOriginX = tx_org.x;
+        args.txbOriginY = tx_org.y;
+        args.bitDepth = bit_depth;
+        args.cornerByte = cornerByte;
+        ctx->intraLumaPredictionFn(*ctx, *cand_bf, args);
+    }
+}
+
+// product_coding_loop.c:4073-:4090 tx_initialize_neighbor_arrays:
+// sets the recon NA (8-bit / 16-bit) for the intra path from the
+// tx_depth-matched pcs array (2/1/0), and the full_loop_luma_dc_sign_level_coeff_na.
+void txInitializeNeighborArrays(const TxsPcsNas& nas, FlCtx* ctx, bool is_inter) {
+    if (!is_inter) {
+        if (ctx->hbd_md != 0) {
+            ctx->txSearchReconNa16bit = ctx->tx_depth == 2
+                ? nas.md_tx_depth_2_luma_recon_na_16bit
+                : ctx->tx_depth == 1 ? nas.md_tx_depth_1_luma_recon_na_16bit
+                                      : nas.md_luma_recon_na_16bit;
+        } else {
+            ctx->txSearchReconNa = ctx->tx_depth == 2
+                ? nas.md_tx_depth_2_luma_recon_na
+                : ctx->tx_depth == 1 ? nas.md_tx_depth_1_luma_recon_na
+                                      : nas.md_luma_recon_na;
+        }
+    }
+    ctx->fullLoopLumaDcSignNa = (ctx->tx_depth)
+        ? nas.md_tx_depth_1_luma_dc_sign_level_coeff_na
+        : nas.md_y_dcs_na;
+}
+
+// product_coding_loop.c:4027-:4050 tx_search_update_recon_sample_neighbor_array:
+// the intra-TXS recon neighbour-array write (the sample write's hbd twin).
+void txSearchUpdateReconSampleNeighborArray(NeighborArrayUnit* na, const std::uint8_t* recon,
+                                            std::uint32_t reconStride, std::uint32_t txbOriginX,
+                                            std::uint32_t txbOriginY, std::uint32_t inputOriginX,
+                                            std::uint32_t inputOriginY, std::uint32_t width,
+                                            std::uint32_t height, bool hbd) {
+    if (hbd) {
+        neighborArrayUnit16bitSampleWrite(na, reinterpret_cast<const std::uint16_t*>(recon), reconStride,
+                                          txbOriginX, txbOriginY, inputOriginX, inputOriginY, width, height,
+                                          kNaFullMask);
+    } else {
+        neighborArrayUnitSampleWrite(na, recon, reconStride, txbOriginX, txbOriginY, inputOriginX, inputOriginY,
+                                     width, height, kNaFullMask);
+    }
+}
+
 namespace {
 
 // product_coding_loop.c:4534-:5037 tx_type_search, narrowed to the DCT_DCT
@@ -5301,15 +5539,23 @@ void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pi
         }
         if (ctx->tx_depth) {
             initTxCandBf(cand_bf, ctx, ctx->tx_depth, is_inter ? 1 : 0);
-            assert(is_inter && !ctx->updateSkipCtxDcSignCtx &&
-                   "P3-6 named gate: intra TXS / tx_neighbour_array reset is P3-6b");
+            if (!is_inter) {
+                assert(ctx->txsNas != nullptr &&
+                       "P3-6b: perform_tx_partitioning needs ctx->txsNas bound (intra TXS)");
+                txResetNeighborArrays(*ctx->txsNas, ctx, is_inter, ctx->tx_depth);
+            } else {
+                assert(!ctx->updateSkipCtxDcSignCtx &&
+                       "P3-6 named gate: intra TXS / tx_neighbour_array reset is P3-6b");
+            }
         }
         MdCandBf* tx_cand_bf = (ctx->tx_depth == 0) ? cand_bf
             : (ctx->tx_depth == 1)                  ? ctx->cand_bf_tx_depth_1
                                                     : ctx->cand_bf_tx_depth_2;
         tx_cand_bf->cand->tx_depth = ctx->tx_depth;
         if (ctx->updateSkipCtxDcSignCtx || !is_inter) {
-            assert(0 && "P3-6 named gate: tx_initialize_neighbor_arrays (dc-sign update / intra TXS) is P3-6b");
+            assert(ctx->txsNas != nullptr &&
+                   "P3-6b: perform_tx_partitioning needs ctx->txsNas bound (tx_initialize)");
+            txInitializeNeighborArrays(*ctx->txsNas, ctx, is_inter);
         }
         std::uint64_t tx_y_coeff_bits = 0;
         std::uint64_t tx_y_full_distortion[2][2] = {};
@@ -5317,9 +5563,27 @@ void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pi
         tx_cand_bf->y_has_coeff = 0;
         const std::uint16_t txb_count = entropy::txBlocksPerDepth[static_cast<int>(ctx->geom.bsize)][ctx->tx_depth];
         std::uint32_t block_has_coeff = 0;
+        const entropy::TxSize tx_size_txs = entropy::txDepthToTxSize[ctx->tx_depth][static_cast<int>(ctx->geom.bsize)];
+        const int tx_width_txs = entropy::txSizeWide[tx_size_txs];
+        const int tx_height_txs = entropy::txSizeHigh[tx_size_txs];
         for (ctx->txb_itr = 0; ctx->txb_itr < txb_count; ++ctx->txb_itr) {
             if (!is_inter) {
-                assert(0 && "P3-6 named gate: intra sub-TU prediction (av1_intra_luma_prediction) is P3-6b");
+                const auto& tx_org = txOrg[static_cast<int>(ctx->geom.bsize)][0][ctx->tx_depth][ctx->txb_itr];
+                const std::uint32_t txb_origin_index =
+                    tx_org.x + (tx_org.y * tx_cand_bf->residual.stride);
+                const std::uint32_t input_txb_origin_index =
+                    (static_cast<std::uint32_t>(ctx->blk_org_x) + tx_org.x) +
+                    ((static_cast<std::uint32_t>(ctx->blk_org_y) + tx_org.y) * input_pic.stride);
+                if (ctx->tx_depth) {
+                    av1IntraLumaPrediction(ctx, tx_cand_bf);
+                }
+                // Y Residual (the reference's inline call after the intra prediction)
+                residualKernel(
+                    input_pic.buf, input_txb_origin_index, input_pic.stride << ctx->mds_subres_step,
+                    tx_cand_bf->pred.buf, txb_origin_index, tx_cand_bf->pred.stride << ctx->mds_subres_step,
+                    reinterpret_cast<std::int16_t*>(tx_cand_bf->residual.buf), txb_origin_index,
+                    tx_cand_bf->residual.stride, ctx->hbd_md != 0,
+                    tx_width_txs, tx_height_txs >> ctx->mds_subres_step);
             }
             std::uint8_t tx_search_skip_flag = 0;
             if (ctx->txShortcutBypassTxTh && ctx->mdStage == kFlMdStage3 && ctx->performMds1 &&
@@ -5332,8 +5596,14 @@ void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pi
                                 tx_y_full_distortion);
             const std::uint32_t y_has_coeff = tx_cand_bf->eob_y[ctx->txb_itr] > 0;
             if (ctx->tx_depth) {
-                assert(is_inter && !ctx->updateSkipCtxDcSignCtx &&
-                       "P3-6 named gate: tx_update_neighbor_arrays is P3-6b");
+                if (!is_inter) {
+                    assert(ctx->txsNas != nullptr &&
+                           "P3-6b: perform_tx_partitioning needs ctx->txsNas bound (tx_update)");
+                    txUpdateNeighborArrays(*ctx->txsNas, ctx, tx_cand_bf, is_inter);
+                } else {
+                    assert(!ctx->updateSkipCtxDcSignCtx &&
+                           "P3-6 named gate: tx_update_neighbor_arrays is P3-6b");
+                }
             }
             if (y_has_coeff) {
                 block_has_coeff = 1;
@@ -6895,3 +7165,5 @@ void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockM
 
 }  // namespace mdc
 }  // namespace pipeline
+
+
