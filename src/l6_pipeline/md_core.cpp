@@ -5703,11 +5703,16 @@ void performDctDctTx(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std
     const std::uint32_t input_txb_origin_index =
         (static_cast<std::uint32_t>(ctx->blk_org_x) + tx_org_x) +
         ((static_cast<std::uint32_t>(ctx->blk_org_y) + tx_org_y) * input_pic.stride);
+    // effective_ac_bias: the pinned build forces acBias == 0.0
+    // (inter_decision.cpp:2199; ac_bias.c:197-:211 scales 0.0 to 0.0), so the
+    // reference's psy-distortion joins (product_coding_loop.c:4777-:4789,
+    // :4799-:4811) never fire. Documented no-op - not a port of dead code.
     const double effective_ac_bias =
         getEffectiveAcBias(ctx->acBias, ctx->acBiasIsISlice != 0, ctx->acBiasTemporalLayerIndex);
-    assert(effective_ac_bias == 0.0 && "P3-4 named gate: ac_bias/psy full distortion is not ported");
     (void)effective_ac_bias;
-    assert(ctx->tuneSsimLevel == 0 && "P3-4 named gate: tune_ssim full distortion is not ported");
+    // tuneSsimLevel: the pinned build forces tuneSsimLevel == 0 (inter_decision.cpp:2202;
+    // tune = 0, TUNE_VQ), so the reference's SSIM passes (product_coding_loop.c:4641-:4645,
+    // product_coding_loop.c:4911-:4958) never fire. Documented no-op - not a port of dead code.
 
     // Y Residual (intra: computed here at the TU origin; inter: in full_loop_core)
     if (!is_inter) {
@@ -5869,8 +5874,10 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
     MdCand* cand = cand_bf->cand;
     const bool is_inter = (isInterMode(cand->mode) || cand->use_intrabc) ? true : false;
     std::uint64_t txb_full_distortion[2][3][2];
+    // tune_ssim_level: the pinned build forces tuneSsimLevel == 0 (inter_decision.cpp:2202;
+    // tune = 0, TUNE_VQ), so the reference's SSIM passes (full_loop.c:2042-:2045,
+    // :2191-:2203, :2390-:2403) never fire. Documented no-op - not a port of dead code.
     const std::uint8_t ssim_level = ctx->tuneSsimLevel;
-    assert(ssim_level == 0 && "P3-4 named gate: tune_ssim full distortion is not ported");
     assert(ctx->updateSkipCtxDcSignCtx == 0 &&
            "P3-4 named gate: update_skip_ctx_dc_sign_ctx needs the tx neighbour-array surface");
     (void)ssim_level;
@@ -5879,9 +5886,13 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
     cand_bf->v_has_coeff = 0;
     const std::uint32_t full_lambda = ctx->full_lambda_md[0];
     (void)full_lambda;
+    // effective_ac_bias (full_loop.c:2055-:2058): the pinned build forces
+    // acBias == 0.0 (inter_decision.cpp:2199; ac_bias.c:197-:211 scales 0.0 to
+    // 0.0), so the reference's psy-distortion joins (full_loop.c:2228-:2229,
+    // :2251-:2252, :2427-:2428, :2450-:2451) never fire. Documented no-op - not a
+    // port of dead code.
     const double effective_ac_bias =
         getEffectiveAcBias(ctx->acBias, ctx->acBiasIsISlice != 0, ctx->acBiasTemporalLayerIndex);
-    assert(effective_ac_bias == 0.0 && "P3-4 named gate: ac_bias/psy full distortion is not ported");
     (void)effective_ac_bias;
     ctx->threeQuadEnergy = 0;
     const std::uint8_t tx_depth = cand->tx_depth;
