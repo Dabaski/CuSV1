@@ -263,6 +263,11 @@ static bool isIntraClass(std::uint32_t c) {
 // forward decl - the definition sits beside the fast-loop spans).
 static bool isIntraMode(l16_rdo::PredictionMode mode);
 
+// The vf_hbd_10 slot (av1me.h:60); the definition sits beside the
+// fast-loop spans - forward decl for the uv-mode search spans above.
+static std::uint32_t mefnVfHbd10(const std::uint16_t* pred, std::uint32_t predStride, const std::uint16_t* src,
+                                 std::uint32_t srcStride, std::uint32_t w, std::uint32_t h, std::uint32_t* sse);
+
 // product_coding_loop.c:6964-:6983 md_stage_1.
 void mdStage1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
     // Set MD Staging full_loop_core settings
@@ -375,6 +380,432 @@ void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf) {
             cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
         }
     }
+}
+
+// product_coding_loop.c:7248-:7430 search_best_mds3_uv_mode. The injected
+// candidates live at ctx->fast_cand_array[ppcs->max_can_count + i]; the
+// full-loop buffers at ctx->cand_bf_ptr_array[ctx->max_nics + i].
+void searchBestMds3UvMode(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_cb_origin_in_index,
+                          std::uint32_t input_cr_origin_in_index, std::uint32_t cu_chroma_origin_index,
+                          std::uint32_t full_cand_count, const MdLosslessSeg& lossless) {
+    const std::uint32_t full_lambda = ctx->full_lambda_md[0];  // SVT_EFFECTIVE_HBD_MD == 0
+    const entropy::TxSize tx_size_uv = pipeline::av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+
+    std::uint64_t coeff_rate[l16_rdo::UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {};
+    std::uint64_t distortion[l16_rdo::UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {};
+
+    MdCand* cand_array = ctx->fast_cand_array;
+    const std::uint32_t start_fast_buffer_index = ctx->max_can_count;
+    const std::uint32_t start_full_buffer_index = ctx->max_nics;
+    std::uint32_t uv_mode_total_count = start_fast_buffer_index;
+
+    MdCandBf** cand_bf_ptr_array = ctx->cand_bf_ptr_array;
+
+    std::uint8_t tested_uv_modes[l16_rdo::UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {};
+    // Prepare the candidates to test
+    for (std::uint32_t full_loop_cand_idx = 0; full_loop_cand_idx < full_cand_count + 1; ++full_loop_cand_idx) {
+        if (full_loop_cand_idx < full_cand_count) {
+            const std::uint32_t full_cand_index = ctx->bestCandidateIndexArray[full_loop_cand_idx];
+            MdCandBf* full_cand_bf = cand_bf_ptr_array[full_cand_index];
+            MdCand* full_cand = full_cand_bf->cand;
+
+            // Don't consider candidate if it's inter. UV_DC_PRED will always be tested and will be
+            // injected automatically as the final candidate, so don't need to add it.
+            if (isInterMode(full_cand->mode) || full_cand->use_intrabc ||
+                full_cand->uv_mode == l16_rdo::UV_DC_PRED) {
+                continue;
+            }
+
+            // CFL is tested in MDS3, so the intra_chroma_mode should not be CFL at this stage
+            assert(full_cand->uv_mode != l16_rdo::UV_CFL_PRED);
+            // Don't add duplicate types
+            if (tested_uv_modes[full_cand->uv_mode]
+                               [MAX_ANGLE_DELTA + full_cand->angle_delta_uv] != 0) {
+                continue;
+            }
+            tested_uv_modes[full_cand->uv_mode]
+                           [MAX_ANGLE_DELTA + full_cand->angle_delta_uv] = 1;
+
+            cand_array[uv_mode_total_count].uv_mode = full_cand->uv_mode;
+            cand_array[uv_mode_total_count].angle_delta_uv = full_cand->angle_delta_uv;
+        } else {
+            // Always test DC, which is injected during the last pass
+            assert(full_loop_cand_idx == full_cand_count);
+            cand_array[uv_mode_total_count].uv_mode = l16_rdo::UV_DC_PRED;
+            cand_array[uv_mode_total_count].angle_delta_uv = 0;
+        }
+
+        cand_array[uv_mode_total_count].use_intrabc = 0;
+        cand_array[uv_mode_total_count].angle_delta_y = 0;
+        cand_array[uv_mode_total_count].mode = l16_rdo::DC_PRED;
+        cand_array[uv_mode_total_count].tx_depth = 0;
+        cand_array[uv_mode_total_count].palette_colors = nullptr;
+        cand_array[uv_mode_total_count].palette_size[0] = 0;
+        cand_array[uv_mode_total_count].palette_size[1] = 0;
+        cand_array[uv_mode_total_count].filter_intra_mode = 5 /* FILTER_INTRA_MODES */;
+        cand_array[uv_mode_total_count].cfl_alpha_signs = 0;
+        cand_array[uv_mode_total_count].cfl_alpha_idx = 0;
+        cand_array[uv_mode_total_count].ref_frame[0] = INTRA_FRAME;
+        cand_array[uv_mode_total_count].ref_frame[1] = -1;  // NONE_FRAME
+        cand_array[uv_mode_total_count].motion_mode = 0;   // SIMPLE_TRANSLATION
+        cand_array[uv_mode_total_count].transform_type_uv = static_cast<std::uint8_t>(
+            l16_rdo::getIntraUvTxType(cand_array[uv_mode_total_count].uv_mode, tx_size_uv, ctx->reducedTxSet));
+        if (l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless, lossless.seg_enabled,
+                                       ctx->segmentId) &&
+            cand_array[uv_mode_total_count].transform_type_uv != 0) {  // DCT_DCT
+            continue;
+        }
+        uv_mode_total_count++;
+    }
+    uv_mode_total_count = uv_mode_total_count - start_fast_buffer_index;
+
+    ctx->mds_do_rdoq = 1;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS3 ? 1 : 0;
+    ctx->mds_fast_coeff_est_level = 1;
+    ctx->uv_intra_comp_only = 1;
+    // This function is only for searching chroma, so it is expected that chroma is valid for this block
+    assert(ctx->has_uv && ctx->uv_mode <= kChromaMode1);
+    ctx->mds_do_chroma = 1;
+
+    // Perform full-loop search for all UV modes
+    for (std::uint32_t uv_mode_count = 0; uv_mode_count < uv_mode_total_count; ++uv_mode_count) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+        MdCand* cand = cand_bf->cand = &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
+
+        ctx->predTable[isInterMode(cand->mode) ? 1 : 0](*ctx, *cand_bf);
+
+        const std::uint16_t cb_qindex = ctx->qp_index;
+        std::uint64_t cb_coeff_bits = 0;
+        std::uint64_t cr_coeff_bits = 0;
+        std::uint64_t cb_full_distortion[2][2] = {};
+        std::uint64_t cr_full_distortion[2][2] = {};
+
+        // Cb Residual
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride,
+                       cand_bf->pred.u_buf, cu_chroma_origin_index, cand_bf->pred.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), cu_chroma_origin_index,
+                       cand_bf->residual.u_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+
+        // Cr Residual
+        residualKernel(input_pic.v_buf, input_cr_origin_in_index, input_pic.v_stride,
+                       cand_bf->pred.v_buf, cu_chroma_origin_index, cand_bf->pred.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), cu_chroma_origin_index,
+                       cand_bf->residual.v_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, 1 /* COMPONENT_CHROMA */,
+                         cb_qindex, cb_full_distortion, cr_full_distortion, &cb_coeff_bits,
+                         &cr_coeff_bits, true);
+
+        coeff_rate[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] = cb_coeff_bits + cr_coeff_bits;
+        distortion[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] =
+            cb_full_distortion[0][0] + cr_full_distortion[0][0];  // DIST_SSD x DIST_CALC_RESIDUAL
+    }  // End full loop
+
+    // Loop over all available luma intra modes, then loop over all uv_modes to
+    // derive the best uv_mode for a given intra mode
+    std::memset(tested_uv_modes, 0, (l16_rdo::UV_PAETH_PRED + 1) * ((MAX_ANGLE_DELTA << 1) + 1) * sizeof(tested_uv_modes[0][0]));
+    for (std::uint32_t full_loop_cand_idx = 0; full_loop_cand_idx < full_cand_count; ++full_loop_cand_idx) {
+        const std::uint32_t full_cand_index = ctx->bestCandidateIndexArray[full_loop_cand_idx];
+        MdCandBf* full_cand_bf = cand_bf_ptr_array[full_cand_index];
+        MdCand* full_cand = full_cand_bf->cand;
+
+        // Don't consider candidate if it's inter. UV_DC_PRED will always be tested and will be
+        // injected automatically as the final candidate, so don't need to add it.
+        if (isInterMode(full_cand->mode) || full_cand->use_intrabc) {
+            continue;
+        }
+
+        // Don't need to re-check modes as cost will be the same. Cost will only depend on luma
+        // intra mode, not angle delta, so no need to repeat for different angle deltas
+        if (tested_uv_modes[full_cand->mode][0] != 0) {
+            continue;
+        }
+        tested_uv_modes[full_cand->mode][0] = 1;
+
+        const l16_rdo::PredictionMode intra_mode = full_cand->mode;
+        ctx->bestUvCost[intra_mode] = ~0ULL;
+        for (std::uint32_t uv_mode_count = 0; uv_mode_count < uv_mode_total_count; ++uv_mode_count) {
+            MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+            MdCand* cand = cand_bf->cand =
+                &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
+
+            // Update the luma intra mode, as it affects the chroma mode rate
+            cand->mode = intra_mode;
+            cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, false);
+
+            const std::uint64_t rate =
+                coeff_rate[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] +
+                cand_bf->fast_chroma_rate;
+
+            const std::uint64_t uv_cost = static_cast<std::uint64_t>(rdCost(
+                full_lambda, rate, distortion[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv]));
+
+            if (uv_cost < ctx->bestUvCost[intra_mode]) {
+                ctx->bestUvMode[intra_mode] = cand->uv_mode;
+                ctx->bestUvAngle[intra_mode] = cand->angle_delta_uv;
+                ctx->bestUvCost[intra_mode] = uv_cost;
+            }
+        }
+    }
+
+    ctx->indUvAvail = 1;
+}
+
+// product_coding_loop.c:7466-:7734 search_best_independent_uv_mode. The fast
+// loop (variance) -> bubble sort -> fast-cost reset -> nfl_count -> DC
+// injection -> full loop -> best-mode selection.
+void searchBestIndependentUvMode(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_cb_origin_in_index,
+                                 std::uint32_t input_cr_origin_in_index, std::uint32_t cu_chroma_origin_index,
+                                 const MdLosslessSeg& lossless) {
+    const std::uint32_t full_lambda = ctx->full_lambda_md[0];  // SVT_EFFECTIVE_HBD_MD == 0
+    const entropy::TxSize tx_size_uv = pipeline::av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+
+    std::uint64_t coeff_rate[l16_rdo::UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {};
+    std::uint64_t distortion[l16_rdo::UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {};
+
+    MdCand* cand_array = ctx->fast_cand_array;
+    const std::uint32_t start_fast_buffer_index = ctx->max_can_count;
+    const std::uint32_t start_full_buffer_index = ctx->max_nics;
+    std::uint32_t uv_mode_total_count = start_fast_buffer_index;
+
+    const std::uint8_t uv_mode_end = ctx->intra_mode_end;
+    const std::uint8_t uv_mode_start = l16_rdo::UV_DC_PRED;
+    const bool use_angle_delta =
+        ctx->angular_pred_level ? (l16_rdo::useAngleDelta(static_cast<l16_rdo::BlockSize>(ctx->geom.bsize)) != 0) : false;
+    const std::uint8_t disable_angle_prediction = (ctx->angular_pred_level == 0) ? 1 : 0;
+    const int uv_angle_delta_shift = 1;
+    std::uint8_t directional_mode_skip_mask[l16_rdo::INTRA_MODES] = {};
+    // For aggressive angular levels, don't test angular candidate for certain modes
+    if (ctx->angular_pred_level >= 4) {
+        for (std::uint8_t i = l16_rdo::D45_PRED; i < l16_rdo::INTRA_MODES; ++i) {
+            directional_mode_skip_mask[i] = 1;
+        }
+    }
+
+    // Prepare chroma candidates to be tested
+    for (std::uint8_t uv_mode = uv_mode_start; uv_mode <= uv_mode_end; ++uv_mode) {
+        // If mode is not directional, or is enabled directional mode, proceed with injection
+        if (!l16_rdo::av1IsDirectionalMode(static_cast<std::int32_t>(uv_mode)) ||
+            (!disable_angle_prediction && directional_mode_skip_mask[uv_mode] == 0)) {
+            const int uv_angle_delta_candidate_count =
+                (use_angle_delta && l16_rdo::av1IsDirectionalMode(static_cast<std::int32_t>(uv_mode)) &&
+                 ctx->angular_pred_level <= 2)
+                    ? 7
+                    : 1;
+            for (int uv_angle_delta_counter = 0; uv_angle_delta_counter < uv_angle_delta_candidate_count;
+                 ++uv_angle_delta_counter) {
+                const int32_t uv_angle_delta = std::clamp(
+                    uv_angle_delta_shift *
+                        (uv_angle_delta_candidate_count == 1
+                             ? 0
+                             : uv_angle_delta_counter - (uv_angle_delta_candidate_count >> 1)),
+                    -MAX_ANGLE_DELTA, MAX_ANGLE_DELTA);
+                if (ctx->angular_pred_level >= 2 &&
+                    (uv_angle_delta == -1 || uv_angle_delta == 1 || uv_angle_delta == -2 ||
+                     uv_angle_delta == 2)) {
+                    continue;
+                }
+                cand_array[uv_mode_total_count].use_intrabc = 0;
+                cand_array[uv_mode_total_count].angle_delta_uv = 0;
+                cand_array[uv_mode_total_count].mode = l16_rdo::DC_PRED;
+                cand_array[uv_mode_total_count].uv_mode = uv_mode;
+                cand_array[uv_mode_total_count].angle_delta_uv = static_cast<std::int8_t>(uv_angle_delta);
+                cand_array[uv_mode_total_count].tx_depth = 0;
+                cand_array[uv_mode_total_count].palette_colors = nullptr;
+                cand_array[uv_mode_total_count].palette_size[0] = 0;
+                cand_array[uv_mode_total_count].palette_size[1] = 0;
+                cand_array[uv_mode_total_count].filter_intra_mode = 5 /* FILTER_INTRA_MODES */;
+                cand_array[uv_mode_total_count].cfl_alpha_signs = 0;
+                cand_array[uv_mode_total_count].cfl_alpha_idx = 0;
+                cand_array[uv_mode_total_count].ref_frame[0] = INTRA_FRAME;
+                cand_array[uv_mode_total_count].ref_frame[1] = -1;  // NONE_FRAME
+                cand_array[uv_mode_total_count].motion_mode = 0;   // SIMPLE_TRANSLATION
+                cand_array[uv_mode_total_count].transform_type_uv = static_cast<std::uint8_t>(
+                    l16_rdo::getIntraUvTxType(uv_mode, tx_size_uv, ctx->reducedTxSet));
+                if (l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless,
+                                               lossless.seg_enabled, ctx->segmentId) &&
+                    cand_array[uv_mode_total_count].transform_type_uv != 0) {  // DCT_DCT
+                    continue;
+                }
+                uv_mode_total_count++;
+            }
+        }
+    }
+    uv_mode_total_count = uv_mode_total_count - start_fast_buffer_index;
+
+    // Prepare fast-loop search settings
+    ctx->mds_do_rdoq = 1;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS3 ? 1 : 0;
+    ctx->mds_fast_coeff_est_level = 1;
+    ctx->uv_intra_comp_only = 1;
+    // This function is only for searching chroma, so it is expected that chroma is valid for this block
+    assert(ctx->has_uv && ctx->uv_mode <= kChromaMode1);
+    ctx->mds_do_chroma = 1;
+
+    // Perform fast-loop search for all candidates
+    for (std::uint32_t uv_mode_count = 0; uv_mode_count < uv_mode_total_count; ++uv_mode_count) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+        MdCand* cand = cand_bf->cand = &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
+        ctx->predTable[isInterMode(cand->mode) ? 1 : 0](*ctx, *cand_bf);
+        std::uint32_t chroma_fast_distortion = 0;
+        if (!ctx->hbd_md) {
+            const VarianceFn vf = mefnVf(ctx->geom.bsize_uv);
+            std::uint32_t sse;
+            const std::uint8_t* pred_cb = cand_bf->pred.u_buf + cu_chroma_origin_index;
+            const std::uint8_t* src_cb = input_pic.u_buf + input_cb_origin_in_index;
+            chroma_fast_distortion = vf(pred_cb, cand_bf->pred.u_stride, src_cb, input_pic.u_stride, &sse);
+
+            const std::uint8_t* pred_cr = cand_bf->pred.v_buf + cu_chroma_origin_index;
+            const std::uint8_t* src_cr = input_pic.v_buf + input_cr_origin_in_index;
+            chroma_fast_distortion += vf(pred_cr, cand_bf->pred.v_stride, src_cr, input_pic.v_stride, &sse);
+        } else {
+            const std::uint16_t* pred_cb = reinterpret_cast<const std::uint16_t*>(cand_bf->pred.u_buf) +
+                                           cu_chroma_origin_index;
+            const std::uint16_t* src_cb = reinterpret_cast<const std::uint16_t*>(input_pic.u_buf) +
+                                          input_cb_origin_in_index;
+            std::uint32_t sse;
+            chroma_fast_distortion = mefnVfHbd10(pred_cb, cand_bf->pred.u_stride, src_cb,
+                                                 input_pic.u_stride, ctx->geom.bwidth_uv,
+                                                 ctx->geom.bheight_uv, &sse);
+
+            const std::uint16_t* pred_cr = reinterpret_cast<const std::uint16_t*>(cand_bf->pred.v_buf) +
+                                           cu_chroma_origin_index;
+            const std::uint16_t* src_cr = reinterpret_cast<const std::uint16_t*>(input_pic.v_buf) +
+                                          input_cr_origin_in_index;
+            chroma_fast_distortion += mefnVfHbd10(pred_cr, cand_bf->pred.v_stride, src_cr,
+                                                  input_pic.v_stride, ctx->geom.bwidth_uv,
+                                                  ctx->geom.bheight_uv, &sse);
+        }
+        // Do not consider rate @ this stage
+        *(cand_bf->fast_cost) = chroma_fast_distortion;
+    }
+
+    // Sort uv_mode candidates (in terms of distortion only)
+    std::uint32_t* uv_cand_buff_indices = ctx->uv_cand_buff_indices;
+    std::memset(uv_cand_buff_indices, 0xFF, ctx->max_nics_uv * sizeof(*uv_cand_buff_indices));
+
+    const std::uint32_t input_buffer_start_idx = start_full_buffer_index;
+    const std::uint32_t input_buffer_end_idx = input_buffer_start_idx + uv_mode_total_count - 1;
+    std::uint32_t k = 0;
+    for (std::uint32_t buffer_index = input_buffer_start_idx; buffer_index <= input_buffer_end_idx;
+         buffer_index++, k++) {
+        uv_cand_buff_indices[k] = buffer_index;
+    }
+    for (std::uint32_t i = 0; i < uv_mode_total_count - 1; ++i) {
+        for (std::uint32_t j = i + 1; j < uv_mode_total_count; ++j) {
+            if (*(ctx->cand_bf_ptr_array[uv_cand_buff_indices[j]]->fast_cost) <
+                *(ctx->cand_bf_ptr_array[uv_cand_buff_indices[i]]->fast_cost)) {
+                const std::uint32_t buffer_index = uv_cand_buff_indices[i];
+                uv_cand_buff_indices[i] = uv_cand_buff_indices[j];
+                uv_cand_buff_indices[j] = buffer_index;
+            }
+        }
+    }
+
+    // Reset *(cand_bf->fast_cost)
+    for (std::uint32_t uv_mode_count = 0; uv_mode_count < uv_mode_total_count; ++uv_mode_count) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+        *(cand_bf->fast_cost) = kMaxCuCost;
+    }
+
+    // Set number of UV candidates to be tested in the full loop
+    std::uint32_t uv_mode_nfl_count =
+        ctx->allintra ? (ctx->is_highest_layer ? 16 : 32)
+                      : (ctx->is_i_slice ? 64 : (!ctx->is_highest_layer ? 32 : 16));
+    uv_mode_nfl_count = std::max(1u, (uv_mode_nfl_count * ctx->uv_nic_scaling_num + 8) / 16);
+    uv_mode_nfl_count = std::min(uv_mode_nfl_count, uv_mode_total_count);
+    uv_mode_nfl_count = std::max(uv_mode_nfl_count, 1u);
+    // Always test UV_DC_PRED in the full loop
+    std::uint32_t uv_mode_count = 0;
+    for (; uv_mode_count < std::min(uv_mode_total_count, uv_mode_nfl_count); ++uv_mode_count) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
+        MdCand* cand = cand_bf->cand =
+            &ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] - start_full_buffer_index +
+                                  start_fast_buffer_index];
+        if (cand->uv_mode == l16_rdo::UV_DC_PRED) {
+            break;
+        }
+    }
+    if (uv_mode_count == uv_mode_nfl_count) {
+        // Add DC to be tested at fast loop
+        uv_cand_buff_indices[uv_mode_nfl_count] = start_full_buffer_index;  // DC candidate
+        uv_mode_nfl_count += 1;
+        assert(ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] - start_full_buffer_index +
+                                    start_fast_buffer_index].uv_mode == l16_rdo::UV_DC_PRED);
+        // Re-check bounds of uv_mode_nfl_count
+        uv_mode_nfl_count = std::min(uv_mode_nfl_count, uv_mode_total_count);
+        uv_mode_nfl_count = std::max(uv_mode_nfl_count, 1u);
+    }
+    // Full-loop search uv_mode
+    for (uv_mode_count = 0; uv_mode_count < std::min(uv_mode_total_count, uv_mode_nfl_count);
+         ++uv_mode_count) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
+        MdCand* cand = cand_bf->cand =
+            &ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] - start_full_buffer_index +
+                                  start_fast_buffer_index];
+        const std::uint16_t cb_qindex = ctx->qp_index;
+        std::uint64_t cb_coeff_bits = 0;
+        std::uint64_t cr_coeff_bits = 0;
+        std::uint64_t cb_full_distortion[2][2] = {};
+        std::uint64_t cr_full_distortion[2][2] = {};
+
+        // Cb Residual
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride,
+                       cand_bf->pred.u_buf, cu_chroma_origin_index, cand_bf->pred.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), cu_chroma_origin_index,
+                       cand_bf->residual.u_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+
+        // Cr Residual
+        residualKernel(input_pic.v_buf, input_cr_origin_in_index, input_pic.v_stride,
+                       cand_bf->pred.v_buf, cu_chroma_origin_index, cand_bf->pred.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), cu_chroma_origin_index,
+                       cand_bf->residual.v_stride, false, ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, 1 /* COMPONENT_CHROMA */,
+                         cb_qindex, cb_full_distortion, cr_full_distortion, &cb_coeff_bits,
+                         &cr_coeff_bits, true);
+
+        coeff_rate[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] = cb_coeff_bits + cr_coeff_bits;
+        distortion[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] =
+            cb_full_distortion[0][0] + cr_full_distortion[0][0];  // DIST_SSD x DIST_CALC_RESIDUAL
+    }
+
+    // Loop over all intra modes, then loop over all uv_modes to derive the best uv_mode for a
+    // given intra mode (in term of rate)
+    const std::uint8_t intra_mode_end = ctx->intra_mode_end;
+    // intra_mode loop (luma mode loop)
+    for (std::uint8_t intra_mode = l16_rdo::DC_PRED; intra_mode <= intra_mode_end; ++intra_mode) {
+        // If mode is not directional, or is enabled directional mode, proceed with injection
+        if (l16_rdo::av1IsDirectionalMode(static_cast<std::int32_t>(intra_mode)) &&
+            (disable_angle_prediction || directional_mode_skip_mask[intra_mode])) {
+            continue;
+        }
+
+        // uv mode loop
+        ctx->bestUvCost[intra_mode] = ~0ULL;
+        for (uv_mode_count = 0; uv_mode_count < std::min(uv_mode_total_count, uv_mode_nfl_count);
+             ++uv_mode_count) {
+            MdCandBf* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
+            MdCand* cand = &ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] -
+                                                 start_full_buffer_index + start_fast_buffer_index];
+            // Update the luma intra mode, as it affects the chroma mode rate
+            cand->mode = static_cast<l16_rdo::PredictionMode>(intra_mode);
+            cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, false);
+
+            const std::uint64_t rate =
+                coeff_rate[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv] +
+                cand_bf->fast_chroma_rate;
+
+            const std::uint64_t uv_cost = static_cast<std::uint64_t>(rdCost(
+                full_lambda, rate, distortion[cand->uv_mode][MAX_ANGLE_DELTA + cand->angle_delta_uv]));
+
+            if (uv_cost < ctx->bestUvCost[intra_mode]) {
+                ctx->bestUvMode[intra_mode] = cand->uv_mode;
+                ctx->bestUvAngle[intra_mode] = cand->angle_delta_uv;
+                ctx->bestUvCost[intra_mode] = uv_cost;
+            }
+        }
+    }
+    ctx->indUvAvail = 1;
 }
 
 // product_coding_loop.c:7084-:7129 md_stage_3.

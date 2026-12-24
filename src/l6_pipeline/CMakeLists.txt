@@ -39,6 +39,7 @@ tests/test_p4_3_keyframe_grid.cpp
     tests/test_p4_6_f1_rps.cpp
     tests/test_p4_4_tiles.cpp
     tests/test_p4_9_lossless.cpp tests/test_p4_10_hbd.cpp
+    tests/test_uv_mode_search.cpp
                                  tests/test_p5_3_deblock_apply.cpp tests/test_p5_cdef_apply.cpp
                                  tests/test_restoration_emission.cpp tests/test_restoration_wiring.cpp tests/test_inter_restoration.cpp)
 target_include_directories(av1_l6_pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)

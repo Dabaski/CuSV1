@@ -103,6 +103,7 @@ struct MdGeom {
     std::uint32_t bwidth_uv;
     std::uint32_t bheight_uv;
     std::uint32_t sq_size;
+    entropy::BlockSize bsize_uv;  // blk_geom->bsize_uv (chroma 4:2:0)
 };
 
 // The ModeDecisionCandidate window (block_mi + the cand fields the spans
@@ -382,6 +383,20 @@ struct FlCtx {
     MdCandBf** cand_bf_ptr_array;                  // ctx->cand_bf_ptr_array
     std::uint64_t* fast_cost_array;                // ctx->fast_cost_array
     std::int32_t* txCoeffBuf;                      // ctx->tx_coeffs->y_buffer (the hadamard coeffs)
+    // The uv-mode search window (product_coding_loop.c:7248-:7430 + :7466-:7734).
+    // fast_cand_array + max_can_count (ppcs->max_can_count) + max_nics (ctx->max_nics)
+    // back the injected candidates and the full-loop buffers.
+    MdCand* fast_cand_array;                       // ctx->fast_cand_array
+    std::uint32_t max_can_count;                   // ppcs->max_can_count
+    std::uint32_t max_nics;                        // ctx->max_nics
+    // The independent-uv search window (search_best_independent_uv_mode).
+    std::uint32_t max_nics_uv;                     // ctx->max_nics_uv
+    std::uint32_t* uv_cand_buff_indices;           // ctx->uv_cand_buff_indices
+    std::uint8_t angular_pred_level;               // ctx->intra_ctrls.angular_pred_level
+    std::uint8_t uv_nic_scaling_num;               // ctx->uv_ctrls.uv_nic_scaling_num
+    std::uint8_t allintra;                         // pcs->scs->allintra
+    std::uint8_t is_highest_layer;                 // ppcs->is_highest_layer
+    std::uint8_t is_i_slice;                       // pcs->slice_type == I_SLICE
     // The two dispatch tables (product_coding_loop.c:53-:62) - the callees
     // are the threaded prediction/fast-cost walls.
     PredictionFn predTable[2];
@@ -1057,6 +1072,23 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
 
 // product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
 void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf);
+
+// ---------------------------------------------------------------------------
+// The uv-mode search spans (product_coding_loop.c:7248-:7734).
+// ---------------------------------------------------------------------------
+
+// product_coding_loop.c:7248-:7430 search_best_mds3_uv_mode. The injected
+// candidates live at ctx->fast_cand_array[ppcs->max_can_count + i]; the
+// full-loop buffers at ctx->cand_bf_ptr_array[ctx->max_nics + i].
+void searchBestMds3UvMode(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_cb_origin_in_index,
+                          std::uint32_t input_cr_origin_in_index, std::uint32_t cu_chroma_origin_index,
+                          std::uint32_t full_cand_count, const MdLosslessSeg& lossless);
+
+// product_coding_loop.c:7466-:7734 search_best_independent_uv_mode. The fast
+// loop + sort + nfl-count + DC-injection + full loop + best-mode selection.
+void searchBestIndependentUvMode(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_cb_origin_in_index,
+                                 std::uint32_t input_cr_origin_in_index, std::uint32_t cu_chroma_origin_index,
+                                 const MdLosslessSeg& lossless);
 
 // ---------------------------------------------------------------------------
 // The move_blk_data pair (product_coding_loop.c:7131-:7236).
