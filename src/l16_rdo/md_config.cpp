@@ -545,4 +545,43 @@ void mdcInitQpUpdate(int& intraCodedArea, int& skipCodedArea, int& hpCodedArea, 
     initFrameRateTables();                                                        // :345
 }
 
+// set_cdef_recon_controls (enc_mode_config.c:1208-:1238, verbatim).
+// The reference's default arm is assert(0) (debug guard) - dropped here,
+// named deviation. The struct is lean-carried; the reference fields are
+// not declared on the reference struct.
+void setCdefReconCtrls(CdefReconCtrlsMd& ctrls, std::uint8_t cdefReconLevel) {
+    switch (cdefReconLevel) {
+    case 0:  // OFF
+        ctrls.zeroFsCostBias = 0;
+        ctrls.zeroFilterStrengthLvl = 0;
+        ctrls.prevCdefDistTh = 0;
+        break;
+    case 1:
+        ctrls.zeroFsCostBias = 61;
+        ctrls.zeroFilterStrengthLvl = 2;
+        ctrls.prevCdefDistTh = 10;
+        break;
+    case 2:
+        ctrls.zeroFsCostBias = 61;
+        ctrls.zeroFilterStrengthLvl = 3;
+        ctrls.prevCdefDistTh = 10;
+        break;
+    case 3:  // old level 4
+        ctrls.zeroFsCostBias = 60;
+        ctrls.zeroFilterStrengthLvl = 3;
+        ctrls.prevCdefDistTh = 10;
+        break;
+    case 4:  // old level 5
+        ctrls.zeroFsCostBias = 58;
+        ctrls.zeroFilterStrengthLvl = 3;
+        ctrls.prevCdefDistTh = 10;
+        break;
+    default:
+        // The reference asserts (debug guard); the port keeps the
+        // historical semantics of a no-op on unsupported levels (the
+        // caller is expected to gate on 0..4). Named deviation.
+        break;
+    }
+}
+
 }  // namespace l16_rdo

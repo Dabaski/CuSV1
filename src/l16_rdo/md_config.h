@@ -334,6 +334,10 @@ struct CdefReconCtrlsMd {
     std::uint16_t prevCdefDistTh;
 };
 
+// set_cdef_recon_controls (enc_mode_config.c:1208-:1238, 33 nb). The
+// reference's assert(0) on the default arm is dropped (named deviation).
+void setCdefReconCtrls(CdefReconCtrlsMd& ctrls, std::uint8_t cdefReconLevel);
+
 // The ref_pic_ptr_array wall: a resolver from (list_idx, ref_idx) -> the
 // reference object (the caller owns the array; the reference indexes it by
 // get_list_idx(rf[0]) / get_ref_frame_idx(rf[0])).
