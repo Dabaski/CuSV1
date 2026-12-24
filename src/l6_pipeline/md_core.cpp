@@ -354,7 +354,11 @@ void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_o
     ctx->mds_do_rdoq = true;
     ctx->mds_fast_coeff_est_level = 1;
     ctx->mds_subres_step = 0;
-    ctx->fullLoopLightPd1Fn(ctx, cand_bf, input_pic, input_origin_index);
+    // The light-PD1 full loop: the test seam (fullLoopLightPd1Fn) is honored
+    // when set; the default binds the real fullLoopCoreLightPd1 (the lpd1
+    // TX-skip decision family wired in the function body).
+    (ctx->fullLoopLightPd1Fn ? ctx->fullLoopLightPd1Fn : &fullLoopCoreLightPd1)(ctx, cand_bf, input_pic,
+                                                                              input_origin_index);
 }
 
 // product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
@@ -4708,6 +4712,7 @@ inline std::uint64_t rightSignedShift(std::uint64_t value, int shift) {
     return shift < 0 ? (value << (-shift)) : (value >> shift);
 }
 // definitions.h:674-681 COMPONENT_TYPE.
+constexpr int kFlComponentLuma = 0;
 constexpr int kFlComponentChroma = 1;
 constexpr int kFlComponentChromaCb = 2;
 constexpr int kFlComponentChromaCr = 3;
@@ -6233,6 +6238,371 @@ void chromaComplexityCheckPred(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& inpu
     }
 }
 
+// -------------------------------------------------------------------------------
+// product_coding_loop.c:6260-:6468 lpd1 TX-skip decision family (the LPD1
+// perform_tx / luma-RD / chroma-energy-skip gates). 1:1 ports. The reference
+// passes cand == cand_bf->cand (the full_loop_core_light_pd1 entry), so the
+// lean ports take cand_bf only. INIT_BIT_EST = 6000 (product_coding_loop.c:46).
+// -------------------------------------------------------------------------------
+
+namespace {
+constexpr std::uint64_t kInitBitEst = 6000;
+}
+
+// product_coding_loop.c:6260-:6341 lpd1_should_perform_tx: the perform_tx
+// decision (skip TX vs run it). Returns true when TX should be performed.
+bool lpd1ShouldPerformTx(FlCtx* ctx, MdCandBf* cand_bf) {
+    MdCand* cand = cand_bf->cand;
+    if (!isInterMode(cand->mode)) {
+        return true;
+    }
+    if (!ctx->lpd1_skip_tx_score_th) {
+        return true;
+    }
+
+    std::int32_t score = 0;
+
+    const MdGeom& blk_geom  = ctx->geom;
+    const std::uint64_t best_md_stage_dist = cand_bf->luma_fast_dist;
+    const std::uint64_t th_normalizer      =
+        static_cast<std::uint64_t>(blk_geom.bheight) * blk_geom.bwidth * ctx->qp_index;
+
+    // Fast dist/energy-based skip signal
+    const bool dist_skip_cond =
+        (100 * best_md_stage_dist) <
+        (static_cast<std::uint64_t>(ctx->lpd1_dist_energy_th) * th_normalizer);
+
+    if (dist_skip_cond) {
+        score += 50;
+
+        if (ctx->xdLeftAvailable && ctx->xdUpAvailable) {
+            const bool left_is_nrst = (ctx->xdLeftMode == l16_rdo::NEARESTMV ||
+                                       ctx->xdLeftMode == l16_rdo::NEAREST_NEARESTMV);
+            const bool above_is_nrst = (ctx->xdAboveMode == l16_rdo::NEARESTMV ||
+                                        ctx->xdAboveMode == l16_rdo::NEAREST_NEARESTMV);
+            const bool both_neighbors_skip = (ctx->xdLeftSkip != 0 && ctx->xdAboveSkip != 0);
+            const bool both_neighbors_nrst = (left_is_nrst && above_is_nrst);
+
+            // Increase score using neighbor skip/nearest-mode information
+            if (both_neighbors_skip) {
+                score += 20;
+            }
+            if (both_neighbors_nrst) {
+                score += 15;
+            }
+            if (both_neighbors_skip && both_neighbors_nrst) {
+                score += 15;
+            }
+        }
+    }
+
+    // Increase score when the estimated skip RD-cost satisfies the configured RD threshold
+    if (ctx->lpd1_rd_skip_th) {
+        const std::uint32_t full_lambda = ctx->full_lambda_md[0];
+
+        const std::uint64_t est_skip_cost = rdCost(
+            full_lambda,
+            cand_bf->fast_luma_rate +
+                static_cast<std::uint64_t>(ctx->mdRateEstCtx->skipFacBits[ctx->skipCoeffCtx][1]),
+            cand_bf->full_dist << 4);
+
+        const std::uint64_t th = rdCost(
+            full_lambda,
+            cand_bf->fast_luma_rate +
+                static_cast<std::uint64_t>(ctx->mdRateEstCtx->skipFacBits[ctx->skipCoeffCtx][0]) +
+                kInitBitEst,
+            static_cast<std::uint64_t>(blk_geom.bheight) * blk_geom.bwidth << 4);
+
+        const bool rd_skip_cond = (est_skip_cost * 100) <
+                                  (static_cast<std::uint64_t>(ctx->lpd1_rd_skip_th) * th);
+
+        if (rd_skip_cond) {
+            score += 150;
+        }
+    }
+
+    // At low QP, reduce the skip score more aggressively, especially for luma-dominant input.
+    std::uint8_t qp_bias = 20;
+
+    if (ctx->qp_index < 32) {
+        score -= (qp_bias * (ctx->is_luma_dominant_input ? 10 : 1));
+    } else if (ctx->qp_index < 64) {
+        score -= (qp_bias * (ctx->is_luma_dominant_input ? 5 : 0));
+    } else if (ctx->qp_index < 128) {
+        score -= (qp_bias * (ctx->is_luma_dominant_input ? 3 : 0));
+    }
+    // Skip TX once the accumulated skip evidence reaches the configured threshold
+    return score < ctx->lpd1_skip_tx_score_th;
+}
+
+// product_coding_loop.c:6348-:6373 lpd1_blk_skip_luma_rd: the luma-cost-vs-SKIP
+// decision. Returns true when SKIP was committed (caller should set
+// perform_chroma = false).
+bool lpd1BlkSkipLumaRd(FlCtx* ctx, MdCandBf* cand_bf, std::uint64_t y_coeff_bits, std::uint64_t* y_dist) {
+    const std::uint64_t lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+    const std::uint8_t  skip_ctx = ctx->skipCoeffCtx;
+    const std::uint64_t non_skip_cost = rdCost(
+        lambda, y_coeff_bits + static_cast<std::uint64_t>(ctx->mdRateEstCtx->skipFacBits[skip_ctx][0]),
+        y_dist[0]);
+    const std::uint64_t skip_cost = rdCost(
+        lambda, static_cast<std::uint64_t>(ctx->mdRateEstCtx->skipFacBits[skip_ctx][1]), y_dist[1]);
+
+    if (skip_cost * ctx->lpd1_blk_skip_luma_rd_pct < non_skip_cost * 100) {
+        cand_bf->y_has_coeff     = 0;
+        cand_bf->eob_y[0]        = 0;
+        cand_bf->quant_dc_y[0]   = 0;
+        cand_bf->block_has_coeff = 0;
+        cand_bf->cnt_nz_coeff    = 0;
+        // Treat residual SSD as prediction SSD so svt_aom_full_cost is consistent if reached later.
+        y_dist[0]                     = y_dist[1];
+        cand_bf->transform_type[0]    = 0;  // DCT_DCT
+        if (isInterMode(cand_bf->cand->mode)) {
+            cand_bf->transform_type_uv = 0;  // DCT_DCT
+            cand_bf->cand->transform_type_uv = 0;
+        }
+        return true;
+    }
+    return false;
+}
+
+// product_coding_loop.c:6385-:6468 lpd1_chroma_energy_skip: the chroma-energy-
+// skip decision. The outcome is encoded in *chroma_component; returns true
+// when the caller should return immediately (full block SKIP committed).
+bool lpd1ChromaEnergySkip(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t cb_origin_in_index,
+                          std::uint8_t* chroma_component, std::uint64_t* cb_dist, std::uint64_t* cr_dist,
+                          std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits) {
+    const bool     cb_in_tx    = (*chroma_component == kFlComponentChroma ||
+                                  *chroma_component == kFlComponentChromaCb);
+    const bool     cr_in_tx    = (*chroma_component == kFlComponentChroma ||
+                                  *chroma_component == kFlComponentChromaCr);
+    const std::uint32_t blk_area_uv = static_cast<std::uint32_t>(ctx->geom.bwidth_uv * ctx->geom.bheight_uv);
+    const std::uint32_t th_total    = (std::uint32_t)(ctx->lpd1_chroma_skip_energy_th * blk_area_uv) >> 3;
+    std::uint32_t       cb_sad      = 0;
+    std::uint32_t       cr_sad      = 0;
+    if (cb_in_tx) {
+        cb_sad = motion::nxmSadKernelHelper(input_pic.u_buf + cb_origin_in_index,
+                                            input_pic.u_stride << 1,
+                                            cand_bf->pred.u_buf,
+                                            cand_bf->pred.u_stride << 1,
+                                            ctx->geom.bheight_uv >> 1,
+                                            ctx->geom.bwidth_uv);
+    }
+    if (cr_in_tx) {
+        cr_sad = motion::nxmSadKernelHelper(input_pic.v_buf + cb_origin_in_index,
+                                            input_pic.v_stride << 1,
+                                            cand_bf->pred.v_buf,
+                                            cand_bf->pred.v_stride << 1,
+                                            ctx->geom.bheight_uv >> 1,
+                                            ctx->geom.bwidth_uv);
+    }
+    // A plane "passes" (-> gets skipped) only when it was in TX and below threshold.
+    // Planes already dropped by chroma_complexity_check are treated as passed so branch logic collapses cleanly.
+    const bool cb_pass = cb_in_tx ? (cb_sad < th_total) : true;
+    const bool cr_pass = cr_in_tx ? (cr_sad < th_total) : true;
+
+    if (cb_pass && cr_pass) {
+        if (!cand_bf->y_has_coeff) {
+            cand_bf->u_has_coeff = cand_bf->v_has_coeff = 0;
+            if (cand_bf->cand->skip_mode_allowed) {
+                cand_bf->cand->skip_mode = 1;
+            }
+            return true;  // caller should return: full SKIP committed
+        }
+        // Luma has coeffs -> bypass chroma TX only; skip_mode stays false.
+        if (cb_in_tx) {
+            cand_bf->u_has_coeff          = 0;
+            cand_bf->eob_u[0]             = 0;
+            cand_bf->quant_dc_u[0]        = 0;
+            cb_dist[0]                    = 0;
+            cb_dist[1]                    = 0;
+            *cb_coeff_bits                = 0;
+        }
+        if (cr_in_tx) {
+            cand_bf->v_has_coeff          = 0;
+            cand_bf->eob_v[0]             = 0;
+            cand_bf->quant_dc_v[0]        = 0;
+            cr_dist[0]                    = 0;
+            cr_dist[1]                    = 0;
+            *cr_coeff_bits                = 0;
+        }
+        if (isInterMode(cand_bf->cand->mode)) {
+            cand_bf->transform_type_uv = 0;  // DCT_DCT
+            cand_bf->cand->transform_type_uv = 0;
+        }
+        *chroma_component      = kFlComponentLuma;
+        ctx->chromaComplexity = kFlComponentLuma;
+    } else if (cb_pass && cb_in_tx) {
+        // Cb clears threshold -> skip Cb TX, run Cr only.
+        cand_bf->u_has_coeff          = 0;
+        cand_bf->eob_u[0]             = 0;
+        cand_bf->quant_dc_u[0]        = 0;
+        cb_dist[0]                    = 0;
+        cb_dist[1]                    = 0;
+        *cb_coeff_bits                = 0;
+        *chroma_component             = kFlComponentChromaCr;
+        ctx->chromaComplexity         = kFlComponentChromaCr;
+    } else if (cr_pass && cr_in_tx) {
+        // Cr clears threshold -> skip Cr TX, run Cb only.
+        cand_bf->v_has_coeff          = 0;
+        cand_bf->eob_v[0]             = 0;
+        cand_bf->quant_dc_v[0]        = 0;
+        cr_dist[0]                    = 0;
+        cr_dist[1]                    = 0;
+        *cr_coeff_bits                = 0;
+        *chroma_component             = kFlComponentChromaCb;
+        ctx->chromaComplexity         = kFlComponentChromaCb;
+    }
+    return false;
+}
+
+// product_coding_loop.c:6473-:6632 full_loop_core_light_pd1 (the light-PD1 full
+// loop). The three lpd1 TX-skip decision spans above are real 1:1 ports wired
+// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517), the
+// !perform_chroma chroma_complexity_check (:6071-:6260) and the chroma execution
+// (svt_aom_full_loop_chroma_light_pd1 :2033-:2497) thread through named walls
+// (not landed). The hbd luma-compensation arm and the pred / fullCost / skip-arm
+// pieces are real.
+void fullLoopCoreLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index) {
+    MdCand* cand = cand_bf->cand;
+    const std::uint32_t input_cb_origin_in_index =
+        (static_cast<std::uint32_t>(ctx->blk_org_x) >> 1) +
+        (static_cast<std::uint32_t>(ctx->blk_org_y) >> 1) * input_pic.u_stride;
+    std::uint64_t y_full_distortion[2][2] = {};
+    std::uint64_t cb_full_distortion[2][2] = {};
+    std::uint64_t cr_full_distortion[2][2] = {};
+    std::uint64_t y_coeff_bits = 0;
+    std::uint64_t cb_coeff_bits = 0;
+    std::uint64_t cr_coeff_bits = 0;
+    const bool is_inter = (isInterMode(cand->mode) || cand->use_intrabc) ? true : false;
+    cand->skip_mode = 0;
+    const bool perform_tx = lpd1ShouldPerformTx(ctx, cand_bf);
+    const std::uint8_t recon_needed = ctx->do_md_recon;
+
+    // If need 10bit prediction, perform luma compensation before TX
+    if ((perform_tx || recon_needed) && ctx->hbd_md != 0) {
+        ctx->mdStage = 0;  // MD_STAGE_0
+        ctx->mds_do_chroma = false;
+        ctx->uv_intra_comp_only = false;
+        ctx->predTable[is_inter ? 1 : 0](*ctx, *cand_bf);
+        ctx->mdStage = 3;  // MD_STAGE_3
+        ctx->uv_intra_comp_only = true;
+        ctx->mds_do_chroma = true;
+    }
+
+    if (perform_tx) {
+        if (ctx->fullLoopLightPd1TxFn) {
+            ctx->fullLoopLightPd1TxFn(ctx->fullLoopLightPd1TxFnUser, ctx, cand_bf, input_origin_index,
+                                      &y_coeff_bits, y_full_distortion[0]);
+        } else {
+            assert(false && "P3-11 named gate: perform_dct_dct_tx_light_pd1 not ported");
+        }
+    } else {
+        // TX-skip arm (the reference's else arm)
+        cand_bf->eob_y[0]                     = 0;
+        cand_bf->quant_dc_y[0]                = 0;
+        cand_bf->y_has_coeff                  = 0;
+        y_full_distortion[0][0]               = 0;
+        y_full_distortion[0][1]               = 0;
+        y_coeff_bits                          = 6000;
+        cand_bf->transform_type[0]            = 0;  // DCT_DCT
+        if (is_inter) {
+            cand_bf->transform_type_uv = 0;  // DCT_DCT
+            cand_bf->cand->transform_type_uv = 0;
+        }
+    }
+
+    // Update coeff info based on luma TX so that chroma can take advantage of most accurate info
+    cand_bf->block_has_coeff = (cand_bf->y_has_coeff) ? 1 : 0;
+    cand_bf->cnt_nz_coeff    = cand_bf->eob_y[0];
+
+    // Skip-prediction (luma-only RD). See lpd1_blk_skip_luma_rd().
+    std::uint8_t perform_chroma = cand_bf->block_has_coeff || !(ctx->lpd1_zero_y_coeff_exit);
+    if (ctx->lpd1_blk_skip_luma_rd_pct && perform_tx && cand_bf->block_has_coeff &&
+        isInterMode(cand->mode)) {
+        if (lpd1BlkSkipLumaRd(ctx, cand_bf, y_coeff_bits, y_full_distortion[0])) {
+            perform_chroma = false;
+        }
+    }
+    std::uint8_t chroma_component = kFlComponentChroma;
+    ctx->chromaComplexity = kFlComponentLuma;
+
+    // If going to skip chroma TX, detect if block is complex in chroma, and if so, force chroma to be performed.
+    if (!perform_chroma) {
+        if (ctx->lpd1_chroma_detector_level) {
+            // chroma_complexity_check (:6071-:6260): not landed -> named gate
+            assert(false && "P3-11 named gate: chroma_complexity_check not ported");
+        } else {
+            chroma_component = kFlComponentLuma;
+        }
+
+        perform_chroma = chroma_component > kFlComponentLuma;
+        if (chroma_component == kFlComponentChromaCb || chroma_component == kFlComponentLuma) {
+            cr_full_distortion[0][0]   = 0;
+            cr_full_distortion[0][1]   = 0;
+            cr_coeff_bits              = 0;
+            cand_bf->v_has_coeff       = 0;
+            cand_bf->eob_v[0]          = 0;
+        }
+        if (chroma_component == kFlComponentChromaCr || chroma_component == kFlComponentLuma) {
+            cb_full_distortion[0][0]   = 0;
+            cb_full_distortion[0][1]   = 0;
+            cb_coeff_bits              = 0;
+            cand_bf->u_has_coeff       = 0;
+            cand_bf->eob_u[0]          = 0;
+        }
+    }
+    ctx->lpd1_chroma_comp = recon_needed ? kFlComponentChroma : chroma_component;
+
+    // If no luma coeffs, may skip chroma TX and full cost calc (skip chroma compensation
+    // if not needed for recon)
+    if (perform_chroma) {
+        // If using chroma pred samples in the next chroma complexity detector, need to generate pred samples for all components
+        if (!recon_needed) {
+            ctx->lpd1_chroma_comp = (ctx->lpd1_chroma_detector_level <= 3) ? kFlComponentChroma : chroma_component;
+        }
+        // Chroma Prediction
+        ctx->predTable[is_inter ? 1 : 0](*ctx, *cand_bf);
+        // Per-plane absolute chroma-residual SAD gate (decision encoded in chroma_component; strictly additive towards skip)
+        if (ctx->lpd1_chroma_skip_energy_th && ctx->hbd_md == 0 && isInterMode(cand->mode)) {
+            if (lpd1ChromaEnergySkip(ctx, cand_bf, input_pic, input_cb_origin_in_index, &chroma_component,
+                                     cb_full_distortion[0], cr_full_distortion[0], &cb_coeff_bits,
+                                     &cr_coeff_bits)) {
+                return;
+            }
+        }
+        if (chroma_component > kFlComponentLuma) {
+            // Relative chroma complexity (BD-rate oriented). Skipped when lpd1_chroma_energy_skip() fully bypassed chroma
+            if (ctx->lpd1_chroma_detector_level && ctx->lpd1_chroma_detector_level <= 3 &&
+                ctx->chromaComplexity != kFlComponentChroma &&
+                (ctx->useTxShortcutsMds3 || ctx->lpd1_use_uv_shortcuts_on_y_coeffs)) {
+                chromaComplexityCheckPred(ctx, cand_bf, input_pic, input_cb_origin_in_index, 0 /*use_var*/);
+            }
+            // CHROMA (svt_aom_full_loop_chroma_light_pd1): not landed -> named gate
+            assert(false && "P3-11 named gate: svt_aom_full_loop_chroma_light_pd1 not ported");
+        } // chroma_component > COMPONENT_LUMA
+        cand_bf->block_has_coeff = (cand_bf->y_has_coeff || cand_bf->u_has_coeff || cand_bf->v_has_coeff) ? 1 : 0;
+        const l16_rdo::FullCostCtx fc = flFullCostCtx(ctx);
+        l16_rdo::FullCostCand fcc = flFullCostCand(cand_bf);
+        l16_rdo::FullCostOut out{};
+        l16_rdo::fullCost(fc, &fcc, ctx->full_lambda_md[0], y_full_distortion, cb_full_distortion,
+                          cr_full_distortion, y_coeff_bits, cb_coeff_bits, cr_coeff_bits, &out);
+        flWriteBackCostCand(cand_bf, fcc);
+        if (cand_bf->full_cost) *cand_bf->full_cost = out.fullCost;
+        if (cand_bf->full_cost_ssim) *cand_bf->full_cost_ssim = out.fullCostSsim;
+        cand_bf->total_rate = out.totalRate;
+        cand_bf->full_dist = out.fullDist;
+    } else {
+        // Only need chroma pred if generating recon
+        if (ctx->lpd1_chroma_comp > kFlComponentLuma) {
+            ctx->predTable[is_inter ? 1 : 0](*ctx, *cand_bf);
+        }
+        cand_bf->u_has_coeff = cand_bf->v_has_coeff = 0;
+        if (cand->skip_mode_allowed) {
+            cand->skip_mode = 1;
+        }
+    }
+}
+
 // product_coding_loop.c:6772-:6962 full_loop_core (single-DCT arm).
 void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index) {
     if (!ctx->fullLoopLeaves.estimateTransformFn || !ctx->fullLoopLeaves.quantizeInvQuantizeFn ||
@@ -6696,6 +7066,10 @@ void mdEncodeBlockLightPd1(FlCtx* ctx, const EncodeBlockWalls& walls, const PicB
     }
 
     const std::uint8_t perform_md_recon = walls.doMdRecon ? walls.doMdRecon(walls.user, ctx) : 0;
+    // Thread the do_md_recon result into the full loop (the reference's
+    // full_loop_core_light_pd1 computes recon_needed internally via
+    // svt_aom_do_md_recon - the same value the driver already computed).
+    ctx->do_md_recon = perform_md_recon;
     if (!(walls.lpd1TryMds0Bypass ? walls.lpd1TryMds0Bypass(walls.user, ctx, input_pic_local, &fast_candidate_total_count) : false)) {
         if (!ctx->shut_fast_rate && ctx->slice_type != 1 /* I_SLICE */) {
             if (walls.generateMvpTable) walls.generateMvpTable(walls.user, ctx, ctx->totRefFrameTypes);
@@ -7176,5 +7550,4 @@ void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockM
 
 }  // namespace mdc
 }  // namespace pipeline
-
 

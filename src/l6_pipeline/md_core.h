@@ -395,6 +395,12 @@ struct EncodeBlockWalls {
 using PredictionFn = void (*)(FlCtx& ctx, MdCandBf& cand_bf);
 using FastCostFn = std::uint64_t (*)(FlCtx& ctx, MdCandBf& cand_bf, std::uint64_t full_lambda,
                                      std::uint64_t luma_fast_dist);
+// The light-PD1 TX-execution seam (perform_dct_dct_tx_light_pd1,
+// product_coding_loop.c:5376-:5517): the residual -> transform -> quantize ->
+// recon-coeff -> distortion -> coefficient-bit chain for the light-PD1 TX path.
+// Null = the unported named gate (assert(0)); tests inject the fixture.
+using LightPd1TxFn = void (*)(void* user, FlCtx* ctx, MdCandBf* cand_bf, std::uint32_t input_origin_index,
+                             std::uint64_t* y_coeff_bits, std::uint64_t* y_dist_ssd);
 
 // The ModeDecisionContext window the fast loops read/write (md_process.h
 // :1127-:1193 + the ctrl structs).
@@ -553,6 +559,10 @@ struct FlCtx {
     // are the threaded prediction/fast-cost walls.
     PredictionFn predTable[2];
     FastCostFn fastCostTable[2];
+    // The light-PD1 TX-execution seam (perform_dct_dct_tx_light_pd1). Null =
+    // the unported named gate (assert(0)).
+    LightPd1TxFn fullLoopLightPd1TxFn;
+    void* fullLoopLightPd1TxFnUser;
     // The obmc_trans_face_off wall set: svt_aom_obmc_motion_mode_allowed
     // (mode_decision.c:228-:270) + svt_aom_inter_pu_prediction_av1_obmc
     // thread as callables; svt_aom_motion_mode_allowed (:1159-:1195) is the
@@ -779,6 +789,23 @@ struct FlCtx {
     std::uint8_t lpd1_globalmv_bypass_th;      // ctx->lpd1_globalmv_bypass_th
     std::int32_t lpd1_skip_tx_score_th;        // ctx->lpd1_tx_skip_decision_ctrls.skip_tx_score_th
     std::uint32_t lpd1_use_mds3_shortcuts_th;  // ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th
+    // Light-PD1 TX-skip decision window (product_coding_loop.c:6260-:6468).
+    std::uint8_t do_md_recon;              // svt_aom_do_md_recon result (caller-threaded)
+    std::uint16_t lpd1_dist_energy_th;         // ctx->lpd1_tx_skip_decision_ctrls.dist_energy_th
+    std::uint16_t lpd1_rd_skip_th;             // ctx->lpd1_tx_skip_decision_ctrls.rd_skip_th
+    std::uint16_t lpd1_blk_skip_luma_rd_pct;   // ctx->lpd1_blk_skip_luma_rd_pct
+    std::uint16_t lpd1_chroma_skip_energy_th;  // ctx->lpd1_chroma_skip_energy_th
+    std::uint8_t lpd1_zero_y_coeff_exit;       // ctx->lpd1_tx_ctrls.zero_y_coeff_exit
+    std::uint8_t lpd1_chroma_detector_level;   // ctx->lpd1_tx_ctrls.chroma_detector_level
+    std::uint8_t lpd1_use_uv_shortcuts_on_y_coeffs;  // ctx->lpd1_tx_ctrls.use_uv_shortcuts_on_y_coeffs
+    std::uint8_t lpd1_chroma_comp;             // ctx->lpd1_chroma_comp (written by fullLoopCoreLightPd1)
+    std::uint8_t is_luma_dominant_input;       // pcs->ppcs->is_luma_dominant_input
+    // The xd neighbor-mode window the lpd1_should_perform_tx dist-skip arm reads
+    // (xd->left_mbmi->block_mi / xd->above_mbmi->block_mi: mode + skip).
+    l16_rdo::PredictionMode xdLeftMode;        // xd->left_mbmi->block_mi.mode
+    l16_rdo::PredictionMode xdAboveMode;       // xd->above_mbmi->block_mi.mode
+    std::uint8_t xdLeftSkip;                   // xd->left_mbmi->block_mi.skip
+    std::uint8_t xdAboveSkip;                  // xd->above_mbmi->block_mi.skip
     std::uint8_t unipred_bias;           // pcs->scs->vq_ctrls.sharpness_ctrls.unipred_bias && pcs->ppcs->is_noise_level
     std::uint8_t picture_qp;               // pcs->ppcs->picture_qp
     std::uint32_t frame_interp_filter;     // pcs->ppcs->frm_hdr.interpolation_filter
@@ -1351,6 +1378,33 @@ void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin
 // product_coding_loop.c:7066-:7082 md_stage_3_light_pd1. The
 // full_loop_core_light_pd1 (:6473) entry threads as ctx->fullLoopLightPd1Fn.
 void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:6260-:6341 lpd1_should_perform_tx (the lpd1 perform_tx
+// decision: the skip-vs-TX gate for the light-PD1 TX path; the reference passes
+// cand == cand_bf->cand, so the lean port passes only cand_bf).
+bool lpd1ShouldPerformTx(FlCtx* ctx, MdCandBf* cand_bf);
+
+// product_coding_loop.c:6348-:6373 lpd1_blk_skip_luma_rd (the luma-cost-vs-SKIP
+// decision: commits to SKIP when skip wins by lpd1_blk_skip_luma_rd_pct; the
+// reference passes y_dist == y_full_distortion[DIST_SSD]).
+bool lpd1BlkSkipLumaRd(FlCtx* ctx, MdCandBf* cand_bf, std::uint64_t y_coeff_bits, std::uint64_t* y_dist);
+
+// product_coding_loop.c:6385-:6468 lpd1_chroma_energy_skip (the chroma-energy-
+// skip decision: per-plane absolute chroma-residual SAD gate; the outcome is
+// encoded in *chroma_component; returns true when the caller should return
+// immediately (full block SKIP committed)).
+bool lpd1ChromaEnergySkip(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t cb_origin_in_index,
+                          std::uint8_t* chroma_component, std::uint64_t* cb_dist, std::uint64_t* cr_dist,
+                          std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits);
+
+// product_coding_loop.c:6473-:6632 full_loop_core_light_pd1 (the light-PD1 full
+// loop). The three lpd1 TX-skip decision spans above are real 1:1 ports wired
+// here; the TX execution (perform_dct_dct_tx_light_pd1 :5376-:5517), the
+// !perform_chroma chroma_complexity_check (:6071-:6260) and the chroma execution
+// (svt_aom_full_loop_chroma_light_pd1 :2033-:2497) thread through named walls
+// (not landed). The hbd luma-compensation arm and the pred / fullCost / skip-arm
+// pieces are real. The test seam (ctx->fullLoopLightPd1Fn) is honored when set.
+void fullLoopCoreLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index);
 
 // product_coding_loop.c:7084-:7129 md_stage_3.
 void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, std::uint32_t cand_total_cnt,
