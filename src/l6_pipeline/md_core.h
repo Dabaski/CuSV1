@@ -17,6 +17,7 @@
 #pragma warning(push)
 #pragma warning(disable : 4005)
 #include <md_slices.h>
+#include <md_slices2.h>
 #include <mode_config.h>
 #pragma warning(pop)
 
@@ -282,6 +283,7 @@ struct TxsPcsNas {
 // (coding_unit.h:159-:223, the consumed fields).
 struct FlCtx;
 struct NicPruningCtrls;
+struct MdMeSbResults;   // the me_results window (forward decl; defined below)
 
 // P3-6b: the intra sub-TU prediction seam (svt_av1_predict_intra_block).
 // The reference passes the corner-removed arrays (the first (1 << is_16bit)
@@ -320,6 +322,7 @@ struct EncodeBlockBlk {
     std::uint32_t mv_as_int[2];             // blk_ptr->block_mi.mv[0/1].as_int
     std::uint16_t cnt_nz_coeff;             // blk_ptr->cnt_nz_coeff
     std::uint16_t y_has_coeff;              // blk_ptr->y_has_coeff
+    std::uint32_t qindex;                    // blk_ptr->qindex (the lpd0/non-normative-txs qindex)
     std::uint8_t block_has_coeff;           // blk_ptr->block_has_coeff
     std::uint8_t* neigh_top_recon;          // blk_ptr->neigh_top_recon[0]
     std::uint8_t* neigh_left_recon;         // blk_ptr->neigh_left_recon[0]
@@ -553,6 +556,21 @@ struct FlCtx {
     std::uint8_t angular_pred_level;               // ctx->intra_ctrls.angular_pred_level
     std::uint8_t uv_nic_scaling_num;               // ctx->uv_ctrls.uv_nic_scaling_num
     std::uint8_t allintra;                         // pcs->scs->allintra
+    // compute_lpd0_cost_allintra (product_coding_loop.c:8107-8158): the
+    // variance window. sbVar points at the current SB's variance row
+    // (pcs->ppcs->variance[sb_index]); sbIndex is the SB index (documentation).
+    // staticConfigQp is scs->static_config.qp; lpd0QpBasedThScaling is the
+    // qp_based_th_scaling_ctrls.lpd0_qp_based_th_scaling enable flag.
+    const std::uint16_t* sbVar;
+    std::uint32_t sbIndex;
+    std::uint32_t staticConfigQp;
+    std::uint8_t lpd0QpBasedThScaling;
+    // compute_lpd0_cost_inter (product_coding_loop.c:8183-8256): the me window.
+    // meResults is the current SB's me_results (pa_me_data->me_results[me_sb_addr]);
+    // maxRefs / maxL0 are pa_me_data->max_refs / max_l0 (the strides).
+    const MdMeSbResults* meResults;
+    std::uint8_t maxRefs;
+    std::uint8_t maxL0;
     std::uint8_t is_highest_layer;                 // ppcs->is_highest_layer
     std::uint8_t is_i_slice;                       // pcs->slice_type == I_SLICE
     // The two dispatch tables (product_coding_loop.c:53-:62) - the callees
@@ -687,6 +705,12 @@ struct FlCtx {
     std::uint8_t tx_depth;
     std::uint32_t txb_itr;
     std::uint32_t txb_1d_offset;
+    // non_normative_txs (product_coding_loop.c:9099-9227): the min eob over
+    // each half-Tx (h = tx_size_high / 2, v = tx_size_wide / 2). The sentinel
+    // is (uint16)~0 (the reference initialises to ~0 and never reads it
+    // before non_normative_txs runs).
+    std::uint16_t min_nz_h;
+    std::uint16_t min_nz_v;
     // P3-6b: the TXS neighbor-array window (the reference ctx->tx_search_luma_recon_na /
     // tx_search_luma_recon_na_16bit / full_loop_luma_dc_sign_level_coeff_na).
     // txSearchReconNa is set only for intra (the reference sets it under
@@ -1815,6 +1839,32 @@ void constructBestSortedArraysMdStage3(FlCtx* ctx, std::uint32_t* best_candidate
 // product_coding_loop.c:1413-:1446 perform_ind_uv_search_last_mds: the
 // intra-count / cost-deviation gate for the last-MD-stage independent-uv search.
 bool performIndUvSearchLastMds(FlCtx* ctx, MdCandBf** buffer_ptr_array, std::uint32_t* best_cand_idx_array);
+
+// product_coding_loop.c:9099-:9227 non_normative_txs (the non-conformant
+// 2x2 half-Tx path): the h_part/v_part loops over tx_depth_to_tx_size[0][bsize]
+// (single TU), each part calling estimateTransformFn + quantizeInvQuantizeFn,
+// updating min_nz_h / min_nz_v and advancing txb_1d_offset. Reuses the
+// full-loop leaf seams (estimate_transform / quantize_inv_quantize); the wall
+// (walls.nonNormativeTxs) stays an opt-in test seam. The block_has_coeff == 0
+// gate is a no-op. The 8/10-bit bit_depth fold follows the reference's
+// SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT.
+void nonNormativeTxs(FlCtx* ctx, const MdCandBf* cand_bf);
+
+// product_coding_loop.c:8163-:8175 compute_lpd0_cost_from_variance: the
+// variance -> RD-cost fold (the VLPD0/allintra path's cost). Pure: reads the
+// carrier (geom + mdRateEstCtx + full_sb_lambda_md).
+std::uint64_t computeLpd0CostFromVariance(FlCtx* ctx, std::uint32_t variance);
+
+// product_coding_loop.c:8107-:8158 compute_lpd0_cost_allintra: the QP-adaptive
+// absolute-variance + sub-block spread bias fold, normalized by block area.
+// Reads the variance window (sbVar / sbIndex / staticConfigQp / lpd0QpBasedThScaling).
+std::uint32_t computeLpd0CostAllintra(FlCtx* ctx);
+
+// product_coding_loop.c:8183-:8256 compute_lpd0_cost_inter: the per-candidate
+// ME-variance fold over the current SB's me_results (the zero-MV LAST fallback
+// when no candidate is found). The scaling no-op (width-match arm) is the
+// pinned build's behavior.
+void computeLpd0CostInter(FlCtx* ctx, const PicBuf& input_pic);
 
 // product_coding_loop.c:8261-:8372 md_encode_block_pd0. The blk_ptr / cand_bf_ptr_array / fast_cand_array / max_nics /
 // pd0_mds0_best_cost / lpd1 detector gates travel on the carrier (ctx->blk_ptr etc.).

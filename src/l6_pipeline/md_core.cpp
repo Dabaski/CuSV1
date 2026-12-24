@@ -4,6 +4,7 @@
 #include "md_cfl.h"
 
 #include <algorithm>
+#include <limits>
 #include <cassert>
 #include <cstring>
 
@@ -7380,16 +7381,278 @@ bool performIndUvSearchLastMds(FlCtx* ctx, MdCandBf** buffer_ptr_array, std::uin
     return (mds3_intra_count > 0);
 }
 
+// product_coding_loop.c:8107-:8158 compute_lpd0_cost_allintra.
+std::uint32_t computeLpd0CostAllintra(FlCtx* ctx) {
+    const std::uint32_t qp = ctx->staticConfigQp;
+    std::uint32_t q_weight = 0, q_weight_denom = 0;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->lpd0QpBasedThScaling != 0, &q_weight,
+                                                   &q_weight_denom, qp);
+    const std::int32_t blk_org_x = ctx->blk_org_x - ctx->sb_origin_x;
+    const std::int32_t blk_org_y = ctx->blk_org_y - ctx->sb_origin_y;
+    int blk_idx = 0, sub_idx[4] = {0, 0, 0, 0};
+    l16_rdo::getBlkVarMap(ctx->geom.sq_size, blk_org_x, blk_org_y, &blk_idx, sub_idx);
+    const std::uint16_t* sb_var = ctx->sbVar;
+    const std::uint32_t blk_var = sb_var[blk_idx];
+    const std::uint32_t blk_size = ctx->geom.sq_size;
+    const std::uint32_t area = blk_size * blk_size;
+    std::uint32_t bias = 1000;
+    if (blk_size == 64) {
+        const std::uint32_t abs_th = (100 * q_weight + (q_weight_denom >> 1)) / q_weight_denom;
+        bias += 50 * std::min<std::uint32_t>(blk_var / abs_th, 10);
+    } else if (blk_size >= 16) {
+        std::uint32_t min_var = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t max_var = 0;
+        for (int i = 0; i < 4; ++i) {
+            const std::uint32_t v = sb_var[sub_idx[i]];
+            min_var = std::min(min_var, v);
+            max_var = std::max(max_var, v);
+        }
+        const std::uint32_t spread_var = max_var - min_var;
+        const std::uint32_t abs_th = (400 * q_weight + (q_weight_denom >> 1)) / q_weight_denom;
+        bias += 25 * std::min<std::uint32_t>(blk_var / abs_th, 10);
+        const std::uint32_t peak_th = (25 * q_weight + (q_weight_denom >> 1)) / q_weight_denom;
+        bias += 10 * std::min<std::uint32_t>(spread_var / peak_th, 10);
+    } else {
+        const std::uint32_t abs_th = (25 * q_weight + (q_weight_denom >> 1)) / q_weight_denom;
+        bias += 40 * std::min<std::uint32_t>(blk_var / abs_th, 10);
+    }
+    return (area * bias) / 1000;
+}
+
+// product_coding_loop.c:8183-:8256 compute_lpd0_cost_inter: the per-candidate
+// ME-variance fold over the current SB's me_results (the zero-MV LAST fallback
+// when no candidate is found). The scaling no-op (width-match arm) is the
+// pinned build's behavior: ref_pic is pre-resolved via ctx->refPicArr.
+void computeLpd0CostInter(FlCtx* ctx, const PicBuf& input_pic) {
+    // The me_block_offset (the 32x32-grid PU index) drives the me_cand / mv
+    // lookup; the me_sb_addr is the current SB (pre-resolved meResults).
+    ctx->meBlockOffset = l16_rdo::getMeBlockOffset(
+        ctx->blk_org_x, ctx->blk_org_y, static_cast<l16_rdo::BlockSize>(ctx->geom.bsize),
+        ctx->enableMe8x8 != 0, ctx->enableMe16x16 != 0);
+    ctx->meCandOffset = ctx->meBlockOffset * ctx->max_cand;
+
+    const std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic.stride + static_cast<std::uint32_t>(ctx->blk_org_x);
+    std::uint8_t* const src_y = input_pic.buf + input_origin_index;
+
+    const MdMeSbResults* me_results = ctx->meResults;
+    const std::uint8_t total_me_cnt = me_results->total_me_candidate_index[ctx->meBlockOffset];
+    const l16_rdo::MeCandidate* me_block_results = &me_results->me_candidate_array[ctx->meCandOffset];
+    const std::uint8_t max_refs = ctx->maxRefs;
+    const std::uint8_t max_l0 = ctx->maxL0;
+    const VarianceFn fn_vf = mefnVf(ctx->geom.bsize);
+
+    std::uint64_t best_cost = static_cast<std::uint64_t>(~0);
+    std::uint8_t cand_count = 0;
+
+    for (std::uint8_t me_idx = 0; me_idx < total_me_cnt; ++me_idx) {
+        const l16_rdo::MeCandidate* me_cand = &me_block_results[me_idx];
+        const std::uint8_t direction = me_cand->direction;
+        if (direction == 2 /* BI_PRED */) {
+            continue;
+        }
+        const std::uint8_t list_idx = direction;
+        const std::uint8_t ref_idx = direction ? me_cand->refIdxL1 : me_cand->refIdxL0;
+
+        const std::uint32_t mv_arr_idx = ctx->meBlockOffset * max_refs + (direction ? max_l0 : 0) + ref_idx;
+        std::int16_t mv_x = me_results->me_mv_array[mv_arr_idx].x * 8;
+        std::int16_t mv_y = me_results->me_mv_array[mv_arr_idx].y * 8;
+
+        // get_ref_frame_type + get_ref_pic_buffer + the scaling no-op: the
+        // port resolves the ref via the pre-resolved ctx->refPicArr[list][ref]
+        // (the S4/S5 park convention). The reference's scaling no-op is the
+        // pinned build's width-match arm (no down-scaling in this build).
+        const PicBuf& ref_pic = *ctx->refPicArr[list_idx][ref_idx];
+
+        clipMvOnPicBoundary(ctx->blk_org_x, ctx->blk_org_y, static_cast<std::int32_t>(ctx->geom.bwidth),
+                            static_cast<std::int32_t>(ctx->geom.bheight),
+                            static_cast<std::int32_t>(ref_pic.max_width),
+                            static_cast<std::int32_t>(ref_pic.max_height), ref_pic.border,
+                            &mv_x, &mv_y);
+
+        const std::int32_t ref_origin_index = (ctx->blk_org_x + (mv_x >> 3)) +
+                                             (ctx->blk_org_y + (mv_y >> 3)) * ref_pic.stride;
+
+        std::uint32_t sse = 0;
+        const std::uint64_t cost = fn_vf(ref_pic.buf + ref_origin_index, ref_pic.stride,
+                                         src_y, input_pic.stride, &sse);
+
+        if (cost < best_cost) {
+            best_cost = cost;
+        }
+
+        // Mirror the candidate cap in inject_new_candidates_light_pd0
+        if (++cand_count > 2) {
+            break;
+        }
+    }
+
+    // Fallback: zero-MV on LAST (mirrors inject_zz_backup_candidate) when no candidate found
+    if (best_cost == static_cast<std::uint64_t>(~0)) {
+        const PicBuf& ref_pic = *ctx->refPicArr[0][0];   // REF_LIST_0 / 0
+
+        const std::int32_t ref_origin_index =
+            ctx->blk_org_x + ctx->blk_org_y * ref_pic.stride;
+        std::uint32_t sse = 0;
+        best_cost = fn_vf(ref_pic.buf + ref_origin_index, ref_pic.stride,
+                           src_y, input_pic.stride, &sse);
+    }
+
+    // Compute block cost from best variance (same formula as original VLPD0 path)
+    ctx->blk_ptr->cost = computeLpd0CostFromVariance(ctx, static_cast<std::uint32_t>(best_cost));
+    ctx->pd0_mds0_best_cost[ctx->blk_ptr->mds_idx] = static_cast<std::uint32_t>(best_cost);
+}
+
+// product_coding_loop.c:8163-:8175 compute_lpd0_cost_from_variance (VLPD0/allintra).
+// The variance -> cost fold: lambda / area / partition_rate / noise floor.
+std::uint64_t computeLpd0CostFromVariance(FlCtx* ctx, std::uint32_t variance) {
+    constexpr std::uint32_t kVlpd0NoiseShift = 10;  // product_coding_loop.c:8161
+    const std::uint32_t lambda = ctx->full_sb_lambda_md[0 /* EB_8_BIT_MD */];
+    const std::uint32_t area = static_cast<std::uint32_t>(ctx->geom.bwidth) *
+                               static_cast<std::uint32_t>(ctx->geom.bheight);
+    const std::uint32_t partition_rate =
+        static_cast<std::uint32_t>(ctx->mdRateEstCtx->partitionFacBits[0][l16_rdo::PARTITION_NONE]);
+    const std::uint32_t noise = lambda >> kVlpd0NoiseShift;
+    const std::uint32_t var_pp = variance / area;
+    const std::uint64_t dist = static_cast<std::uint64_t>(var_pp < noise ? var_pp : noise) * area;
+    return static_cast<std::uint64_t>(rdCost(lambda, partition_rate, dist));
+}
+
+// product_coding_loop.c:9099-:9227 non_normative_txs (the non-conformant
+// 2x2 half-Tx path). The two half-Tx loops (h = tx_size_high / 2 over
+// tx_size_wide, v = tx_size_wide / 2 over tx_size_high) reuse the full-loop
+// leaf seams (estimateTransformFn / quantizeInvQuantizeFn). The reference
+// initialises min_nz_h / min_nz_v to (uint16)~0, then takes the MIN of the
+// quantized eob per half-Tx. The residual is read straight through the
+// int16/int32-through-byte-pointer convention; tx_coeffs / quant / rec_coeff
+// follow the same convention. The block_has_coeff == 0 gate is a no-op.
+void nonNormativeTxs(FlCtx* ctx, const MdCandBf* cand_bf) {
+    const MdCand* cand = cand_bf->cand;
+    const bool is_inter = (isInterMode(cand->mode) || cand->use_intrabc) ? true : false;
+    ctx->min_nz_h = static_cast<std::uint16_t>(~0);
+    ctx->min_nz_v = static_cast<std::uint16_t>(~0);
+
+    if (!cand_bf->block_has_coeff) {
+        return;
+    }
+
+    const int bsize = static_cast<int>(ctx->geom.bsize);
+    const std::uint8_t bit_depth = ctx->hbd_md ? 10 : 8;
+
+    {
+        // 2 * Tx-2NxN (h-parts): tx_size_high / 2 over tx_size_wide.
+        ctx->txb_1d_offset = 0;
+        entropy::TxSize tx_size = entropy::txDepthToTxSize[0][bsize];
+        const int txbwidth  = entropy::txSizeWide[tx_size];
+        const int txbheight = entropy::txSizeHigh[tx_size] >> 1;
+        if (tx_size == entropy::TX_64X64) {
+            tx_size = entropy::TX_64X32;
+        } else if (tx_size == entropy::TX_32X32) {
+            tx_size = entropy::TX_32X16;
+        } else if (tx_size == entropy::TX_16X16) {
+            tx_size = entropy::TX_16X8;
+        } else if (tx_size == entropy::TX_8X8) {
+            tx_size = entropy::TX_8X4;
+        } else {
+            assert(0);
+        }
+
+        const auto& tx_org = txOrg[bsize][is_inter ? 1 : 0][0][0];
+
+        for (int h_part = 0; h_part < 2; h_part++) {
+            const std::uint16_t txb_origin_x = static_cast<std::uint16_t>(tx_org.x);
+            const std::uint16_t txb_origin_y = static_cast<std::uint16_t>(tx_org.y + txbheight * h_part);
+            const std::uint32_t txb_origin_index = txb_origin_x + (txb_origin_y * cand_bf->residual.stride);
+
+            ctx->threeQuadEnergy = 0;
+            ctx->fullLoopLeaves.estimateTransformFn(
+                ctx->fullLoopLeafUser,
+                reinterpret_cast<const std::int16_t*>(cand_bf->residual.buf) + txb_origin_index,
+                cand_bf->residual.stride,
+                reinterpret_cast<std::int32_t*>(ctx->txCoeffs.buf) + ctx->txb_1d_offset,
+                static_cast<int>(tx_size), bit_depth, 0 /* DCT_DCT */, 0 /* PLANE_TYPE_Y */,
+                ctx->pfShape, &ctx->threeQuadEnergy);
+
+            std::uint16_t eob_txt = 0;
+            ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+                ctx->fullLoopLeafUser,
+                reinterpret_cast<const std::int32_t*>(ctx->txCoeffs.buf) + ctx->txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(cand_bf->quant.buf) + ctx->txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf) + ctx->txb_1d_offset,
+                ctx->blk_ptr->qindex, 0 /* seg_qp */, static_cast<int>(tx_size), &eob_txt,
+                0 /* COMPONENT_LUMA */, bit_depth, 0 /* DCT_DCT */,
+                0 /* txb_skip_context */, 0 /* dc_sign_context */,
+                static_cast<int>(cand->mode), 0 /* lambda */, false);
+
+            ctx->txb_1d_offset += static_cast<std::uint32_t>(txbwidth * txbheight);
+            ctx->min_nz_h = static_cast<std::uint16_t>(std::min<std::uint32_t>(eob_txt, ctx->min_nz_h));
+        }
+    }
+
+    {
+        // 2 * Tx-2NxN (v-parts): tx_size_wide / 2 over tx_size_high.
+        ctx->txb_1d_offset = 0;
+        entropy::TxSize tx_size = entropy::txDepthToTxSize[0][bsize];
+        const int txbwidth  = entropy::txSizeWide[tx_size] >> 1;
+        const int txbheight = entropy::txSizeHigh[tx_size];
+        if (tx_size == entropy::TX_64X64) {
+            tx_size = entropy::TX_32X64;
+        } else if (tx_size == entropy::TX_32X32) {
+            tx_size = entropy::TX_16X32;
+        } else if (tx_size == entropy::TX_16X16) {
+            tx_size = entropy::TX_8X16;
+        } else if (tx_size == entropy::TX_8X8) {
+            tx_size = entropy::TX_4X8;
+        } else {
+            assert(0);
+        }
+
+        const auto& tx_org = txOrg[bsize][is_inter ? 1 : 0][0][0];
+
+        for (int v_part = 0; v_part < 2; v_part++) {
+            const std::uint16_t txb_origin_x = static_cast<std::uint16_t>(tx_org.x + txbwidth * v_part);
+            const std::uint16_t txb_origin_y = static_cast<std::uint16_t>(tx_org.y);
+            const std::uint32_t txb_origin_index = txb_origin_x + (txb_origin_y * cand_bf->residual.stride);
+
+            ctx->threeQuadEnergy = 0;
+            ctx->fullLoopLeaves.estimateTransformFn(
+                ctx->fullLoopLeafUser,
+                reinterpret_cast<const std::int16_t*>(cand_bf->residual.buf) + txb_origin_index,
+                cand_bf->residual.stride,
+                reinterpret_cast<std::int32_t*>(ctx->txCoeffs.buf) + ctx->txb_1d_offset,
+                static_cast<int>(tx_size), bit_depth, 0 /* DCT_DCT */, 0 /* PLANE_TYPE_Y */,
+                ctx->pfShape, &ctx->threeQuadEnergy);
+
+            std::uint16_t eob_txt = 0;
+            ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+                ctx->fullLoopLeafUser,
+                reinterpret_cast<const std::int32_t*>(ctx->txCoeffs.buf) + ctx->txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(cand_bf->quant.buf) + ctx->txb_1d_offset,
+                reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf) + ctx->txb_1d_offset,
+                ctx->blk_ptr->qindex, 0 /* seg_qp */, static_cast<int>(tx_size), &eob_txt,
+                0 /* COMPONENT_LUMA */, bit_depth, 0 /* DCT_DCT */,
+                0 /* txb_skip_context */, 0 /* dc_sign_context */,
+                static_cast<int>(cand->mode), 0 /* lambda */, false);
+
+            ctx->txb_1d_offset += static_cast<std::uint32_t>(txbwidth * txbheight);
+            ctx->min_nz_v = static_cast<std::uint16_t>(std::min<std::uint32_t>(eob_txt, ctx->min_nz_v));
+        }
+    }
+}
+
 // product_coding_loop.c:8261-:8372 md_encode_block_pd0.
 void mdEncodeBlockPd0(FlCtx* ctx, const EncodeBlockWalls& walls, const PicBuf& input_pic) {
     const MdGeom& blk_geom = ctx->geom;
     EncodeBlockBlk* blk_ptr = ctx->blk_ptr;
     if (ctx->allintra && ctx->pd0_level == kPd0Lvl6) {
-        blk_ptr->cost = walls.computeLpd0CostAllintra(walls.user, ctx);
+        blk_ptr->cost = walls.computeLpd0CostAllintra
+                            ? walls.computeLpd0CostAllintra(walls.user, ctx)
+                            : computeLpd0CostAllintra(ctx);
         return;
     }
     if (ctx->pd0_level == kPd0Lvl6) {
-        walls.computeLpd0CostInter(walls.user, ctx, input_pic);
+        if (walls.computeLpd0CostInter) walls.computeLpd0CostInter(walls.user, ctx, input_pic);
+        else computeLpd0CostInter(ctx, input_pic);
         return;
     }
     const std::uint32_t input_origin_index =
@@ -8003,6 +8266,7 @@ void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockM
     if (!ctx->md_disallow_nsq_search && ctx->nsq_psq_txs_enabled && ctx->shape == pipeline::PART_N &&
         ctx->geom.bsize >= entropy::BLOCK_8X8 && ctx->geom.sq_size > ctx->nsq_min_nsq_block_size) {
         if (walls.nonNormativeTxs) walls.nonNormativeTxs(walls.user, ctx, cand_bf);
+        else nonNormativeTxs(ctx, cand_bf);
     }
 }
 
