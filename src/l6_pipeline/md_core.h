@@ -1302,6 +1302,20 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
                       std::uint64_t cb_full_distortion[2][2], std::uint64_t cr_full_distortion[2][2],
                       std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits, bool is_full_loop);
 
+// full_loop.c:1825-:2028 svt_aom_full_loop_chroma_light_pd1 (the light-PD1
+// chroma full-loop arm: single-TU residual -> estimate_transform ->
+// quantize_inv_quantize -> full-distortion -> distortion shift -> has-coeff
+// write-back, then the chroma-only rate-est gate / coefficient-bit estimate).
+// The single TU has no depth/TU loop; blk_chroma_origin_index is the residual
+// origin (the reference passes 0, the light-PD1 single TU).
+void svtAomFullLoopChromaLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                  std::uint32_t input_cb_origin_in_index,
+                                  std::uint32_t blk_chroma_origin_index,
+                                  std::uint8_t component_type, std::uint32_t chroma_qindex,
+                                  std::uint64_t cb_full_distortion[2][2],
+                                  std::uint64_t cr_full_distortion[2][2],
+                                  std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits);
+
 // product_coding_loop.c:6772-:6962 full_loop_core (the single-DCT arm: TXS/TXT
 // off, no CFL, no chroma detector, no WM/OBMC refinement; the prediction
 // callables are ctx->predTable[0/1]).

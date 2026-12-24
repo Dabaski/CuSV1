@@ -6107,6 +6107,161 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
     } while (txb_itr < tu_count);
 }
 
+// full_loop.c:1825-:2028 svt_aom_full_loop_chroma_light_pd1 (the light-PD1
+// chroma full-loop arm). Single TU (no depth/TU loop): the Cb and Cr residual /
+// transform / quantize / distortion / has-coeff write-back arms selected by
+// component_type, then the chroma-only rate-est gate. The port mirrors the
+// reference 1:1: the residual_kernel / estimate_transform /
+// quantize_inv_quantize / picture_full_distortion32_bits_single / distortion
+// shift / has-coeff write-back, then skip_chroma_rate_est else the coefficient
+// bits estimate. No recon (no inv_transform), no spatial distortion, no
+// update_best_tx_type.
+void svtAomFullLoopChromaLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                  std::uint32_t input_cb_origin_in_index,
+                                  std::uint32_t blk_chroma_origin_index,
+                                  std::uint8_t component_type, std::uint32_t chroma_qindex,
+                                  std::uint64_t cb_full_distortion[2][2],
+                                  std::uint64_t cr_full_distortion[2][2],
+                                  std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits) {
+    MdCand* cand = cand_bf->cand;
+    const bool is_inter = (isInterMode(cand->mode) || cand->use_intrabc) ? true : false;
+    (void)is_inter;
+    const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+    const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+    const int tx_width_uv = entropy::txSizeWide[tx_size_uv];
+    const int tx_height_uv = entropy::txSizeHigh[tx_size_uv];
+
+    int pf_shape = ctx->pfShape;
+    // If Cb component not detected as complex, can use TX shortcuts.
+    if (ctx->useTxShortcutsMds3 &&
+        (ctx->chromaComplexity == kFlComponentLuma || ctx->chromaComplexity == kFlComponentChromaCr)) {
+        pf_shape = kN4Shape;
+    } else {
+        std::uint8_t use_pfn4_cond = 0;
+        if (ctx->lpd1_use_uv_shortcuts_on_y_coeffs &&
+            (ctx->chromaComplexity == kFlComponentLuma || ctx->chromaComplexity == kFlComponentChromaCr)) {
+            const std::uint16_t th = static_cast<std::uint16_t>((tx_width_uv >> 4) * (tx_height_uv >> 4));
+            use_pfn4_cond = (cand_bf->cnt_nz_coeff < th) || !cand_bf->block_has_coeff ? 1 : 0;
+        }
+        if (use_pfn4_cond) {
+            pf_shape = kN4Shape;
+        }
+    }
+    assert(static_cast<int>(tx_size_uv) < 19 /* TX_SIZES_ALL */);
+    const std::int32_t chroma_shift = (kFlMaxTxScale - l16_rdo::av1GetTxScaleTab[static_cast<int>(tx_size_uv)]) * 2;
+    std::uint32_t bwidth = static_cast<std::uint32_t>(tx_width_uv);
+    std::uint32_t bheight = static_cast<std::uint32_t>(tx_height_uv);
+    if (pf_shape) {
+        bwidth = std::max<std::uint32_t>((bwidth >> pf_shape), 4);
+        bheight = (bheight >> pf_shape);
+    }
+
+    std::int32_t* tx_coeff_u = reinterpret_cast<std::int32_t*>(ctx->txCoeffs.u_buf);
+    std::int32_t* tx_coeff_v = reinterpret_cast<std::int32_t*>(ctx->txCoeffs.v_buf);
+    std::int32_t* quant_u = reinterpret_cast<std::int32_t*>(cand_bf->quant.u_buf);
+    std::int32_t* quant_v = reinterpret_cast<std::int32_t*>(cand_bf->quant.v_buf);
+    std::int32_t* rec_coeff_u = reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.u_buf);
+    std::int32_t* rec_coeff_v = reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.v_buf);
+
+    if (component_type == kFlComponentChroma || component_type == kFlComponentChromaCb) {
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride,
+                       cand_bf->pred.u_buf, blk_chroma_origin_index, cand_bf->pred.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), blk_chroma_origin_index,
+                       cand_bf->residual.u_stride, ctx->hbd_md != 0,
+                       ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        // Cb Transform
+        ctx->fullLoopLeaves.estimateTransformFn(
+            ctx->fullLoopLeafUser,
+            reinterpret_cast<const std::int16_t*>(cand_bf->residual.u_buf) + blk_chroma_origin_index,
+            cand_bf->residual.u_stride, tx_coeff_u, static_cast<int>(tx_size_uv),
+            ctx->hbd_md ? 10 : 8, cand->transform_type_uv, 1 /* PLANE_TYPE_UV */, pf_shape,
+            &ctx->threeQuadEnergy);
+        cand_bf->quant_dc_u[0] = ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+            ctx->fullLoopLeafUser, tx_coeff_u, quant_u, rec_coeff_u, chroma_qindex, 0,
+            static_cast<int>(tx_size_uv), &cand_bf->eob_u[0], kFlComponentChromaCb,
+            ctx->hbd_md ? 10 : 8, cand->transform_type_uv, 0, 0,
+            static_cast<int>(cand->mode), full_lambda, false);
+        picops::pictureFullDistortion32Single(tx_coeff_u, rec_coeff_u, static_cast<std::uint32_t>(tx_width_uv),
+                                              bwidth, bheight, cb_full_distortion[0], cand_bf->eob_u[0]);
+        cb_full_distortion[0][0] = rightSignedShift(cb_full_distortion[0][0], chroma_shift);
+        cb_full_distortion[0][1] = rightSignedShift(cb_full_distortion[0][1], chroma_shift);
+        cand_bf->u_has_coeff = static_cast<std::uint8_t>(cand_bf->eob_u[0] > 0);
+    }
+
+    pf_shape = ctx->pfShape;
+    // If Cr component not detected as complex, can use TX shortcuts.
+    if (ctx->useTxShortcutsMds3 &&
+        (ctx->chromaComplexity == kFlComponentLuma || ctx->chromaComplexity == kFlComponentChromaCb)) {
+        pf_shape = kN4Shape;
+    } else {
+        std::uint8_t use_pfn4_cond = 0;
+        if (ctx->lpd1_use_uv_shortcuts_on_y_coeffs &&
+            (ctx->chromaComplexity == kFlComponentLuma || ctx->chromaComplexity == kFlComponentChromaCb)) {
+            const std::uint16_t th = static_cast<std::uint16_t>((tx_width_uv >> 4) * (tx_height_uv >> 4));
+            use_pfn4_cond = (cand_bf->cnt_nz_coeff < th) || !cand_bf->block_has_coeff ? 1 : 0;
+        }
+        if (use_pfn4_cond) {
+            pf_shape = kN4Shape;
+        }
+    }
+    bwidth = static_cast<std::uint32_t>(tx_width_uv);
+    bheight = static_cast<std::uint32_t>(tx_height_uv);
+    if (pf_shape) {
+        bwidth = std::max<std::uint32_t>((bwidth >> pf_shape), 4);
+        bheight = (bheight >> pf_shape);
+    }
+
+    if (component_type == kFlComponentChroma || component_type == kFlComponentChromaCr) {
+        // Cr Residual
+        residualKernel(input_pic.v_buf, input_cb_origin_in_index, input_pic.v_stride,
+                       cand_bf->pred.v_buf, blk_chroma_origin_index, cand_bf->pred.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), blk_chroma_origin_index,
+                       cand_bf->residual.v_stride, ctx->hbd_md != 0,
+                       ctx->geom.bwidth_uv, ctx->geom.bheight_uv);
+        // Cr Transform
+        ctx->fullLoopLeaves.estimateTransformFn(
+            ctx->fullLoopLeafUser,
+            reinterpret_cast<const std::int16_t*>(cand_bf->residual.v_buf) + blk_chroma_origin_index,
+            cand_bf->residual.v_stride, tx_coeff_v, static_cast<int>(tx_size_uv),
+            ctx->hbd_md ? 10 : 8, cand->transform_type_uv, 1 /* PLANE_TYPE_UV */, pf_shape,
+            &ctx->threeQuadEnergy);
+        cand_bf->quant_dc_v[0] = ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+            ctx->fullLoopLeafUser, tx_coeff_v, quant_v, rec_coeff_v, chroma_qindex, 0,
+            static_cast<int>(tx_size_uv), &cand_bf->eob_v[0], kFlComponentChromaCr,
+            ctx->hbd_md ? 10 : 8, cand->transform_type_uv, 0, 0,
+            static_cast<int>(cand->mode), full_lambda, false);
+        picops::pictureFullDistortion32Single(tx_coeff_v, rec_coeff_v, static_cast<std::uint32_t>(tx_width_uv),
+                                              bwidth, bheight, cr_full_distortion[0], cand_bf->eob_v[0]);
+        cr_full_distortion[0][0] = rightSignedShift(cr_full_distortion[0][0], chroma_shift);
+        cr_full_distortion[0][1] = rightSignedShift(cr_full_distortion[0][1], chroma_shift);
+        cand_bf->v_has_coeff = static_cast<std::uint8_t>(cand_bf->eob_v[0] > 0);
+    }
+
+    // CHROMA-ONLY
+    if (!skipChromaRateEst(ctx, cand_bf, component_type, static_cast<std::uint32_t>(tx_width_uv),
+                           static_cast<std::uint32_t>(tx_height_uv), cb_coeff_bits, cr_coeff_bits)) {
+        const l16_rdo::TxbEstimateCtx tc = flTxbEstimateCtx(ctx, cand_bf);
+        const l16_rdo::TxbCoeffBufs bufs{cand_bf->quant.buf, cand_bf->quant.u_buf, cand_bf->quant.v_buf};
+        l16_rdo::TxbEstimateIn in{};
+        l16_rdo::TxbEstimateOut out{};
+        in.ctx = &tc;
+        in.bufs = &bufs;
+        in.yOrigin = 0;
+        in.cbOrigin = 0;
+        in.yEob = 0;
+        in.cbEob = cand_bf->eob_u[0];
+        in.crEob = cand_bf->eob_v[0];
+        in.txSize = 0;
+        in.txSizeUv = static_cast<std::int32_t>(tx_size_uv);
+        in.txType = 0;
+        in.txTypeUv = cand_bf->transform_type_uv;
+        in.componentType = component_type;
+        l16_rdo::txbEstimateCoeffBits(in, &out);
+        *cb_coeff_bits += out.cb;
+        *cr_coeff_bits += out.cr;
+    }
+}
+
 // product_coding_loop.c:5931-:5937 eb_av1_var_offs_hbd (512-filled uint16,
 // MAX_SB_SIZE entries).
 static const std::uint16_t kVarOffsHbd[128] = {
@@ -6871,8 +7026,17 @@ void fullLoopCoreLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
                 (ctx->useTxShortcutsMds3 || ctx->lpd1_use_uv_shortcuts_on_y_coeffs)) {
                 chromaComplexityCheckPred(ctx, cand_bf, input_pic, input_cb_origin_in_index, 0 /*use_var*/);
             }
-            // CHROMA (svt_aom_full_loop_chroma_light_pd1): not landed -> named gate
-            assert(false && "P3-11 named gate: svt_aom_full_loop_chroma_light_pd1 not ported");
+            // CHROMA (svt_aom_full_loop_chroma_light_pd1): the real port.
+            if (!ctx->fullLoopLeaves.estimateTransformFn || !ctx->fullLoopLeaves.quantizeInvQuantizeFn) {
+                assert(ctx->fullLoopLeafUser != nullptr &&
+                       "P3-11: bindRealFullLoopLeaves(ctx, &quantCarrier) or bind fixture leaves first");
+                bindRealFullLoopLeaves(ctx, ctx->fullLoopLeafUser);
+            }
+            svtAomFullLoopChromaLightPd1(ctx, cand_bf, input_pic, input_cb_origin_in_index,
+                                         0 /* blk_chroma_origin_index */,
+                                         chroma_component, ctx->qp_index,
+                                         cb_full_distortion, cr_full_distortion,
+                                         &cb_coeff_bits, &cr_coeff_bits);
         } // chroma_component > COMPONENT_LUMA
         cand_bf->block_has_coeff = (cand_bf->y_has_coeff || cand_bf->u_has_coeff || cand_bf->v_has_coeff) ? 1 : 0;
         const l16_rdo::FullCostCtx fc = flFullCostCtx(ctx);
