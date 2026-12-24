@@ -99,6 +99,14 @@ The areas file (`tools/coverage_areas.txt`) is the parallel judgement layer
 metric (`tools/coverage.ps1`, 74.4% = 111,418 / 149,812, measured 2026-12-17)
 stays as-is. CuPort consumes these as inputs; it never edits them.
 
+**2026-12-23 re-measurement (same command, this tree):** 2,642 reference
+functions / 124 files / 250 surface files; **1,578 name-matched (59.7%)**;
+**1,064 unmatched** (18 content-evidenced, 176 documented-parked, 870
+unclassified); src index 459 files / 4,615 function-like identifiers / 5,374
+constant literals; elapsed 46.2 s; areas file 102,812 B sha256:9CA03F18E4D42961.
+The 1,551 / 58.7% / 1,091 figures above are the 2026-12-22 record and are
+superseded (the tree gained src files since).
+
 Dependency graph: the call graph is built from the extracted functions
 plus their identifiers. It is a candidate for the ledger, not a proof of
 correctness.

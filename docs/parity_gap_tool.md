@@ -175,6 +175,14 @@ depth and blinding the detector for the rest of each affected file, hiding 146
 functions (baseline 2,496 -> 2,642). The result is 58.7% - still a lower bound,
 because renamed and composed ports do not name-match.
 
+**2026-12-23 re-measurement (same command, this tree):** 2,642 reference
+functions / 124 files / 250 surface files; **1,578 name-matched (59.7%)**;
+**1,064 unmatched** (18 content-evidenced, 176 documented-parked, 870 unclassified);
+src index 459 files / 4,615 function-like identifiers / 5,374 constant literals;
+elapsed 46.2 s; areas file 102,812 B sha256:9CA03F18E4D42961. The 1,551 /
+58.7% / 1,091 figures above are the 2026-12-22 record and are now superseded
+(the tree gained src files since, e.g. sig_deriv + emission_atomic).
+
 Spot-checks done the same day: `full_loop_core` is matched, because the port
 does carry `fullLoopCore` - the older record that called it unported is the
 judgement layer being stale, not the tool being wrong. `write_modes_b`
