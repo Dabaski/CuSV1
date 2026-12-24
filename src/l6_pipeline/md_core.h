@@ -21,6 +21,9 @@
 #pragma warning(pop)
 
 namespace pipeline {
+// P3-10: the full-mode-decision window forward declarations (full_mode_decision.h owns the definitions).
+struct FullMdEnv;
+struct FullMdBlk;
 namespace mdc {
 
 // ---------------------------------------------------------------------------
@@ -63,6 +66,15 @@ constexpr std::uint32_t kSquarePuCount = 85;
 extern const std::uint32_t partitionWidth[kSquarePuCount];
 extern const std::uint32_t partitionHeight[kSquarePuCount];
 extern const std::uint32_t puSearchIndexMap[kSquarePuCount][2];
+
+// definitions.h:1419 MODE_CTX_REF_FRAMES = TOTAL_REFS_PER_FRAME (8) + TOTAL_COMP_REFS (21) = 29.
+constexpr int MODE_CTX_REF_FRAMES = 29;
+
+// definitions.h:748-:762: the PD0/LPD1 level tables (PD0_LEVELS = 7, REGULAR_PD1 = -1, LPD1_LEVELS = 7).
+constexpr int kPd0Levels = 7;
+constexpr int kLpd1Levels = 7;
+constexpr int kRegularPd1 = -1;
+constexpr int kPd0Lvl6 = 6;  // PD0_LVL_6 = lightest PD0 path, no TX
 
 // ---------------------------------------------------------------------------
 // Carriers (the RE8A DeblockContext / A6C MdCtx precedent)
@@ -242,7 +254,100 @@ struct MdCandBf {
 // The prediction / fast-cost callables: the landed-prediction walls
 // threaded (the rate_est choose_best_av1_mv_pred precedent). The body
 // keeps the WHICH-slot selection 1:1 (the two-entry tables).
+// P3-10: the md_encode_block wall table + the block/scan windows.
+// The heavy walls the three spans call that are not yet landed thread through
+// EncodeBlockWalls; the landed A4 functions (stage functions, inverse recon,
+// recon-copy, pruning, uv-search, product_full_mode_decision) are called
+// directly. A null callback is the no-op.
+// ---------------------------------------------------------------------------
+
+// The BlkStruct window the three encode-block spans read/write
+// (coding_unit.h:159-:223, the consumed fields).
 struct FlCtx;
+struct NicPruningCtrls;
+
+struct EncodeBlockBlk {
+    std::uint64_t cost;                     // blk_ptr->cost
+    std::uint64_t total_rate;               // blk_ptr->total_rate
+    std::uint64_t full_dist;                // blk_ptr->full_dist
+    std::uint16_t mds_idx;                  // blk_ptr->mds_idx
+    l16_rdo::PredictionMode mode;            // blk_ptr->block_mi.mode
+    std::int32_t ref_frame[2];              // blk_ptr->block_mi.ref_frame[0/1]
+    std::uint32_t mv_as_int[2];             // blk_ptr->block_mi.mv[0/1].as_int
+    std::uint16_t cnt_nz_coeff;             // blk_ptr->cnt_nz_coeff
+    std::uint16_t y_has_coeff;              // blk_ptr->y_has_coeff
+    std::uint8_t block_has_coeff;           // blk_ptr->block_has_coeff
+    std::uint8_t* neigh_top_recon;          // blk_ptr->neigh_top_recon[0]
+    std::uint8_t* neigh_left_recon;         // blk_ptr->neigh_left_recon[0]
+};
+
+// The MdScan window the md_encode_block body reads (md_process.h:857-:873):
+// the shape-scan flag the NSQ-skip arm reads.
+struct EncodeBlockMds {
+    std::uint8_t split_flag;                // mds->split_flag
+};
+
+struct EncodeBlockWalls {
+    void* user;
+    // svt_aom_apply_segmentation_based_quantization (product_coding_loop.c:9278-:9281)
+    void (*applySegQuant)(void* user, FlCtx* ctx);
+    // svt_aom_set_tuned_blk_lambda (:9284-:9285)
+    void (*setTunedBlkLambda)(void* user, FlCtx* ctx);
+    // aom_av1_set_ssim_rdmult (:9286-:9290)
+    void (*setSsimRdmult)(void* user, FlCtx* ctx, int mi_row, int mi_col);
+    // derive_me_offsets (:9295): writes geom_offset_x/y, me_sb_addr, me_block_offset, me_cand_offset
+    void (*deriveMeOffsets)(void* user, FlCtx* ctx);
+    // get_enable_use_best_me (:9300)
+    bool (*getEnableUseBestMe)(void* user, const FlCtx* ctx);
+    // determine_best_references (:9301): writes ref_frame_type_arr + tot_ref_frame_types
+    void (*determineBestReferences)(void* user, FlCtx* ctx);
+    // svt_aom_init_xd (:9303)
+    void (*initXd)(void* user, FlCtx* ctx);
+    // svt_aom_generate_av1_mvp_table (:9309/:9312) - ref_count: 1 entry (intrabc) or tot_ref_frame_types
+    void (*generateMvpTable)(void* user, FlCtx* ctx, std::uint8_t ref_count);
+    // product_coding_loop_init_fast_loop (:9322)
+    void (*initFastLoop)(void* user, FlCtx* ctx);
+    // is_intra_bordered (:9339)
+    std::uint8_t (*isIntraBordered)(void* user, const FlCtx* ctx);
+    // svt_aom_precompute_intra_pred_for_inter_intra (:9370-:9371)
+    void (*precomputeInterIntra)(void* user, FlCtx* ctx);
+    // build_single_ref_mvp_array (:9351) - wraps the landed buildSingleRefMvpArray
+    void (*buildSingleRefMvpArray)(void* user, FlCtx* ctx);
+    // read_refine_me_mvs (:9354) - wraps the landed readRefineMeMvs / readRefineMeMvsLightPd1
+    void (*readRefineMeMvs)(void* user, FlCtx* ctx, const PicBuf& input_pic);
+    // perform_md_reference_pruning (:9364) - wraps the landed performMdReferencePruning
+    void (*performMdReferencePruning)(void* user, FlCtx* ctx);
+    // pme_search (:9368) - wraps the landed pmeSearch
+    void (*pmeSearch)(void* user, FlCtx* ctx, const PicBuf& input_pic);
+    // generate_md_stage_0_cand (:9376): injects fast candidates + md_stage_0_count; returns the count
+    std::uint32_t (*generateStage0Cand)(void* user, FlCtx* ctx);
+    // estimate_ref_frames_num_bits (:9379)
+    void (*estimateRefFramesNumBits)(void* user, FlCtx* ctx);
+    // set_md_stage_counts (:9390): writes md_stage_{1,2,3}_count + bypass_md_stage_{1,2}
+    void (*setMdStageCounts)(void* user, FlCtx* ctx);
+    // non_normative_txs (:9628)
+    void (*nonNormativeTxs)(void* user, FlCtx* ctx, const MdCandBf* cand_bf);
+    // lpd1_try_mds0_bypass (:8998): injects the synthetic GLOBALMV candidate; returns true to skip the full path
+    bool (*lpd1TryMds0Bypass)(void* user, FlCtx* ctx, const PicBuf& input_pic, std::uint32_t* fast_candidate_total_count);
+    // svt_aom_product_full_mode_decision_light_pd1 (:9080)
+    void (*productFullModeDecisionLightPd1)(void* user, FlCtx* ctx, MdCandBf* cand_bf);
+    // compute_lpd0_cost_allintra (:8265): returns the cost
+    std::uint64_t (*computeLpd0CostAllintra)(void* user, FlCtx* ctx);
+    // compute_lpd0_cost_inter (:8269)
+    void (*computeLpd0CostInter)(void* user, FlCtx* ctx, const PicBuf& input_pic);
+    // generate_md_stage_0_cand_pd0 (:8284) / generate_md_stage_0_cand_light_pd1 (:9019)
+    std::uint32_t (*generateStage0CandPd0)(void* user, FlCtx* ctx);
+    std::uint32_t (*generateStage0CandLightPd1)(void* user, FlCtx* ctx);
+    // svt_aom_get_me_block_offset (:8978): writes ctx->me_block_offset
+    void (*getMeBlockOffset)(void* user, FlCtx* ctx);
+    // svt_aom_do_md_recon (:8997/:9568): returns the do_md_recon flag
+    std::uint8_t (*doMdRecon)(void* user, const FlCtx* ctx);
+    // copy_recon_md (:9624): the 8/10-bit recon copy to the neighbour arrays
+    void (*copyReconMd)(void* user, FlCtx* ctx, MdCandBf* cand_bf);
+    // convert_md_recon_16bit_to_8bit (:9617/:9090): the 16bit -> 8bit recon conversion
+    void (*convertMdRecon16bitTo8bit)(void* user, FlCtx* ctx);
+};
+
 using PredictionFn = void (*)(FlCtx& ctx, MdCandBf& cand_bf);
 using FastCostFn = std::uint64_t (*)(FlCtx& ctx, MdCandBf& cand_bf, std::uint64_t full_lambda,
                                      std::uint64_t luma_fast_dist);
@@ -294,7 +399,7 @@ struct FlCtx {
     Mv2 sqSbMeMv[2][4];                            // ctx->sq_sb_me_mv
     std::int32_t postSubpelMeMvCost[2][4];         // ctx->post_subpel_me_mv_cost
     std::uint32_t fpMeDist[2][4];                  // ctx->fp_me_dist
-    std::int32_t refFrameTypeArr[8];               // ctx->ref_frame_type_arr
+    std::int32_t refFrameTypeArr[29];         // ctx->ref_frame_type_arr (MODE_CTX_REF_FRAMES = TOTAL_REFS_PER_FRAME + TOTAL_COMP_REFS = 29)
     std::uint8_t totRefFrameTypes;                 // ctx->tot_ref_frame_types
     std::uint8_t isIntraBordered;                  // ctx->is_intra_bordered
     std::uint8_t useNeighboringModeEnabled;        // cand_reduction_ctrls.use_neighbouring_mode_ctrls.enabled
@@ -387,11 +492,14 @@ struct FlCtx {
     // fast_cand_array + max_can_count (ppcs->max_can_count) + max_nics (ctx->max_nics)
     // back the injected candidates and the full-loop buffers.
     MdCand* fast_cand_array;                       // ctx->fast_cand_array
+    std::uint32_t max_cand;              // ppcs->pa_me_data->max_cand
     std::uint32_t max_can_count;                   // ppcs->max_can_count
     std::uint32_t max_nics;                        // ctx->max_nics
     // The independent-uv search window (search_best_independent_uv_mode).
     std::uint32_t max_nics_uv;                     // ctx->max_nics_uv
     std::uint32_t* uv_cand_buff_indices;           // ctx->uv_cand_buff_indices
+    std::uint8_t skip_ind_uv_if_only_dc;  // uv_ctrls.skip_ind_uv_if_only_dc
+    std::uint8_t inter_vs_intra_cost_th;  // uv_ctrls.inter_vs_intra_cost_th
     std::uint8_t angular_pred_level;               // ctx->intra_ctrls.angular_pred_level
     std::uint8_t uv_nic_scaling_num;               // ctx->uv_ctrls.uv_nic_scaling_num
     std::uint8_t allintra;                         // pcs->scs->allintra
@@ -569,6 +677,64 @@ struct FlCtx {
     // P2-10: opaque driver state for the predTable / fastCostTable callables
     // (the l6 inter decision driver binds its predicate/cost carriers here).
     void* driverCtx;
+    // ---------------------------------------------------------------------------
+    // P3-10: the md_encode_block driver window (product_coding_loop.c:8261-:9630).
+    // The fields the three encode-block spans read/write beyond the stage-walk
+    // window above.
+    // ---------------------------------------------------------------------------
+    std::uint8_t segmentation_enabled;         // frm_hdr.segmentation_params.segmentation_enabled
+    std::uint8_t blk_lambda_tuning;            // ppcs->blk_lambda_tuning
+    std::uint8_t tune;                         // scs->static_config.tune (TUNE_SSIM / TUNE_IQ / TUNE_MS_SSIM)
+    std::uint8_t sframe_ref_pruned;            // ppcs->sframe_ref_pruned
+    std::uint8_t md_pme_enabled;               // ctx->md_pme_ctrls.enabled
+    std::int32_t approx_inter_rate;            // ctx->approx_inter_rate
+    std::uint8_t mds0_use_hadamard_sb;         // ctx->mds0_use_hadamard_sb
+    std::uint32_t tx_shortcut_use_mds3_shortcuts_th;  // ctx->tx_shortcut_ctrls.use_mds3_shortcuts_th
+    std::uint8_t inter_intra_comp_enabled;     // ctx->inter_intra_comp_ctrls.enabled
+    std::uint8_t slice_type;                   // pcs->slice_type (B_SLICE 0 / I_SLICE 1)
+    std::uint8_t md_subpel_mvp_th;             // ctx->md_subpel_me_ctrls.mvp_th
+    std::uint8_t md_sq_me_enabled;             // ctx->md_sq_me_ctrls.enabled
+    std::uint8_t md_disallow_nsq_search;       // ctx->md_disallow_nsq_search
+    std::uint32_t nsq_max_part0_to_part1_dev;  // ctx->nsq_search_ctrls.max_part0_to_part1_dev
+    std::uint8_t nsq_min_nsq_block_size;       // ctx->nsq_geom_ctrls.min_nsq_block_size
+    std::uint8_t skip_sub_depth_enabled;       // ctx->skip_sub_depth_ctrls.enabled
+    std::uint8_t skip_sub_depth_max_size;      // ctx->skip_sub_depth_ctrls.max_size
+    std::uint8_t disallow_4x4;                 // ctx->disallow_4x4
+    std::uint8_t nsq_psq_txs_enabled;          // ctx->nsq_psq_txs_ctrls.enabled
+    std::uint32_t md_stage_0_count[kCandClassTotal];  // ctx->md_stage_0_count (set by generate_md_stage_0_cand)
+    std::uint32_t md_stage_1_total_count;      // ctx->md_stage_1_total_count (written by post_mds0_nic_pruning)
+    std::uint32_t md_stage_2_total_count;      // ctx->md_stage_2_total_count (written by post_mds1_nic_pruning)
+    std::uint32_t md_stage_3_total_count;      // ctx->md_stage_3_total_count (written by post_mds2_nic_pruning)
+    std::uint8_t mds0_best_class_it;           // ctx->mds0_best_class_it
+    std::uint8_t mds1_best_idx;                // ctx->mds1_best_idx
+    std::uint8_t mds1_best_class_it;           // ctx->mds1_best_class_it
+    // PD0 window (product_coding_loop.c:8261-:8372).
+    std::uint8_t pd0_level;                    // ctx->pd0_ctrls.pd0_level (PD0_LVL_6 = lightest)
+    std::uint8_t pd0_use_src_samples;          // ctx->pd0_use_src_samples
+    std::uint32_t* pd0_mds0_best_cost;          // ctx->pd0_mds0_best_cost[mds_idx] (caller-owned)
+    std::uint8_t use_lpd1_detector[kLpd1Levels];      // ctx->lpd1_ctrls.use_lpd1_detector
+    // Light-PD1 window (product_coding_loop.c:8945-:9099).
+    std::uint8_t lpd1_globalmv_bypass_th;      // ctx->lpd1_globalmv_bypass_th
+    std::int32_t lpd1_skip_tx_score_th;        // ctx->lpd1_tx_skip_decision_ctrls.skip_tx_score_th
+    std::uint32_t lpd1_use_mds3_shortcuts_th;  // ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th
+    std::uint8_t unipred_bias;           // pcs->scs->vq_ctrls.sharpness_ctrls.unipred_bias && pcs->ppcs->is_noise_level
+    std::uint8_t picture_qp;               // pcs->ppcs->picture_qp
+    std::uint32_t frame_interp_filter;     // pcs->ppcs->frm_hdr.interpolation_filter
+    std::uint8_t pcs_tot_ref_frame_types;        // pcs->ppcs->tot_ref_frame_types
+    std::uint8_t use_best_references;      // pcs->ppcs->scs->mrp_ctrls.use_best_references
+    std::uint8_t temporal_layer_index;       // pcs->temporal_layer_index
+    PicBuf input_frame16bit;                 // pcs->input_frame16bit (the 10-bit input pic)
+    PicBuf recon_8bit_pic;                   // the 8-bit recon pic (the convert wall's source)
+    const std::int32_t* pcs_ref_frame_type_arr;  // the pcs->ref_frame_type_arr source (memcpy'd into refFrameTypeArr)
+    NicPruningCtrls* pruning_ctrls;          // the pruning ctrls the post_mds*_nic_pruning walls read
+    std::uint32_t qp_config;                      // scs->static_config.qp (the nic-pruning qp-fold)
+    std::uint8_t qp_scaling_enable;               // the qp-fold enable
+    std::uint64_t rec_dist_per_quadrant[4];  // ctx->rec_dist_per_quadrant (the quadrant walk writes it)
+    std::uint8_t obmc_weighted_pred_ready;
+    std::uint8_t obmc_neighbor_luma_pred_ready;
+    std::uint8_t obmc_neighbor_chroma_pred_ready;
+    std::uint8_t obmc_is_luma_neigh_10bit;
+    EncodeBlockBlk* blk_ptr;             // ctx->blk_ptr (the BlkStruct window the pd0/light_pd1 bodies write)
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =
@@ -576,6 +742,8 @@ struct FlCtx {
 // svt_aom_mefn_ptr table (av1me.h:69) folded to a function - the C kernels
 // are the landed analysis:: VAR instances (the fn_ptr-dispatch-as-direct-
 // calls deviation, MC1's convention).
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 using VarianceFn = std::uint32_t (*)(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
                                      std::uint32_t* sse);
 
@@ -1414,6 +1582,41 @@ bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const Ski
 // thread as scalars/outs; the NsqSearchCtrls folds run in place.
 void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
                          std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection);
+
+// ---------------------------------------------------------------------------
+// P3-10: the md_encode_block family (product_coding_loop.c:8261-:9632).
+// The three spans are 1:1 ports; the heavy walls they call thread through
+// the EncodeBlockWalls table. The stage functions / inverse recon / recon-copy
+// / move_blk_data walls are the landed A4 functions (called directly).
+// ---------------------------------------------------------------------------
+
+// product_coding_loop.c:1356-:1377 sort_fast_cost_based_candidates:
+// bubble-sort the [start, start + count) candidate-buffer indices by fast_cost
+// (ascending). The caller keeps the original index values in cand_buff_indices.
+void sortFastCostBasedCandidates(FlCtx* ctx, std::uint32_t start_idx, std::uint32_t count, std::uint32_t* cand_buff_indices);
+
+// product_coding_loop.c:1379-:1393 sort_full_cost_based_candidates.
+void sortFullCostBasedCandidates(FlCtx* ctx, std::uint32_t num_of_cand_to_sort, std::uint32_t* cand_buff_indices);
+
+// product_coding_loop.c:1395-:1407 construct_best_sorted_arrays_md_stage_3.
+void constructBestSortedArraysMdStage3(FlCtx* ctx, std::uint32_t* best_candidate_index_array);
+
+// product_coding_loop.c:1413-:1446 perform_ind_uv_search_last_mds: the
+// intra-count / cost-deviation gate for the last-MD-stage independent-uv search.
+bool performIndUvSearchLastMds(FlCtx* ctx, MdCandBf** buffer_ptr_array, std::uint32_t* best_cand_idx_array);
+
+// product_coding_loop.c:8261-:8372 md_encode_block_pd0. The blk_ptr / cand_bf_ptr_array / fast_cand_array / max_nics /
+// pd0_mds0_best_cost / lpd1 detector gates travel on the carrier (ctx->blk_ptr etc.).
+void mdEncodeBlockPd0(FlCtx* ctx, const EncodeBlockWalls& walls, const PicBuf& input_pic);
+
+// product_coding_loop.c:8945-:9099 md_encode_block_light_pd1.
+void mdEncodeBlockLightPd1(FlCtx* ctx, const EncodeBlockWalls& walls, const PicBuf& input_pic);
+
+// product_coding_loop.c:9262-:9632 md_encode_block. blk_avail_sqi / parent_tested_n0 / mds->split_flag are
+// the pc_tree/mds reads the span performs (the generate_md_stage_0_cand wall carries the rest).
+void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockMds* mds, const PicBuf& input_pic,
+                   std::uint8_t blk_avail_sqi, std::uint8_t parent_tested_n0, const FullMdEnv& full_md_env,
+                   FullMdBlk* full_md_out, const MdLosslessSeg& lossless, std::int8_t segment_id);
 
 }  // namespace mdc
 }  // namespace pipeline

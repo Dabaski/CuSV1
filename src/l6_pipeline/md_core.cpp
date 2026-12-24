@@ -20,6 +20,8 @@
 #pragma warning(push)
 #pragma warning(disable : 4005)
 #include <rd_cost.h>
+#include "rd_dist.h"
+#include "full_mode_decision.h"
 #pragma warning(pop)
 
 namespace pipeline {
@@ -6024,6 +6026,713 @@ void modeDecisionConfigureSb(FlCtx* ctx, std::uint8_t sb_qp, std::uint8_t me_sb_
     ctx->full_sb_lambda_md[1] = lam.full_sb_lambda_md[1];
 
     ctx->hbd_pack_done = 0;
+}
+
+// ---------------------------------------------------------------------------
+// P3-10: the md_encode_block family (product_coding_loop.c:8261-:9632).
+// 1:1 port; the heavy walls thread through EncodeBlockWalls.
+// ---------------------------------------------------------------------------
+
+// product_coding_loop.c:1356-:1377 sort_fast_cost_based_candidates.
+void sortFastCostBasedCandidates(FlCtx* ctx, std::uint32_t start_idx, std::uint32_t count,
+                                 std::uint32_t* cand_buff_indices) {
+    MdCandBf** buffer_ptr_array = ctx->cand_bf_ptr_array;
+    const std::uint32_t input_buffer_end_idx = start_idx + count - 1;
+    for (std::uint32_t i = 0; i < count; ++i) cand_buff_indices[i] = start_idx + i;
+    for (std::uint32_t i = 0; i < count - 1; ++i) {
+        for (std::uint32_t j = i + 1; j < count; ++j) {
+            if (*(buffer_ptr_array[cand_buff_indices[j]]->fast_cost) <
+                *(buffer_ptr_array[cand_buff_indices[i]]->fast_cost)) {
+                const std::uint32_t tmp = cand_buff_indices[i];
+                cand_buff_indices[i] = cand_buff_indices[j];
+                cand_buff_indices[j] = tmp;
+            }
+        }
+    }
+    (void)input_buffer_end_idx;
+}
+
+// product_coding_loop.c:1379-:1393 sort_full_cost_based_candidates.
+void sortFullCostBasedCandidates(FlCtx* ctx, std::uint32_t num_of_cand_to_sort,
+                                 std::uint32_t* cand_buff_indices) {
+    MdCandBf** buffer_ptr_array = ctx->cand_bf_ptr_array;
+    for (std::uint32_t i = 0; i < num_of_cand_to_sort - 1; ++i) {
+        for (std::uint32_t j = i + 1; j < num_of_cand_to_sort; ++j) {
+            if (*(buffer_ptr_array[cand_buff_indices[j]]->full_cost) <
+                *(buffer_ptr_array[cand_buff_indices[i]]->full_cost)) {
+                const std::uint32_t tmp = cand_buff_indices[i];
+                cand_buff_indices[i] = cand_buff_indices[j];
+                cand_buff_indices[j] = tmp;
+            }
+        }
+    }
+}
+
+// product_coding_loop.c:1395-:1407 construct_best_sorted_arrays_md_stage_3.
+void constructBestSortedArraysMdStage3(FlCtx* ctx, std::uint32_t* best_candidate_index_array) {
+    std::uint32_t best_candi = 0;
+    for (std::uint8_t class_i = 0; class_i < kCandClassTotal; ++class_i) {
+        for (std::uint32_t candi = 0; candi < ctx->mdStage3Count[class_i]; ++candi) {
+            best_candidate_index_array[best_candi++] = ctx->candBuffIndices[class_i][candi];
+        }
+    }
+    assert(best_candi == ctx->md_stage_3_total_count);
+}
+
+// product_coding_loop.c:1413-:1446 perform_ind_uv_search_last_mds.
+bool performIndUvSearchLastMds(FlCtx* ctx, MdCandBf** buffer_ptr_array, std::uint32_t* best_cand_idx_array) {
+    const std::uint32_t mds3_cand_count = ctx->md_stage_3_total_count;
+    std::uint16_t mds3_intra_count = 0;
+    std::uint64_t best_intra_cost = kMaxModeCost;
+    std::uint64_t best_inter_cost = kMaxModeCost;
+    for (std::uint32_t i = 0; i < mds3_cand_count; ++i) {
+        const std::uint32_t id = best_cand_idx_array[i];
+        const bool is_inter = (isInterMode(buffer_ptr_array[id]->cand->mode) ||
+                               buffer_ptr_array[id]->cand->use_intrabc);
+        // If independent chroma search is to be skipped when there is only UV_DC_PRED modes, don't count UV_DC_PRED
+        mds3_intra_count += (!is_inter &&
+                            (!ctx->skip_ind_uv_if_only_dc ||
+                             buffer_ptr_array[id]->cand->uv_mode != l16_rdo::UV_DC_PRED))
+                               ? 1
+                               : 0;
+        if (is_inter) {
+            if (*buffer_ptr_array[id]->full_cost < best_inter_cost) {
+                best_inter_cost = *buffer_ptr_array[id]->full_cost;
+            }
+        } else {
+            if (*buffer_ptr_array[id]->full_cost < best_intra_cost) {
+                best_intra_cost = *buffer_ptr_array[id]->full_cost;
+            }
+        }
+    }
+    // Update md_stage_3_total_intra_count based on inter/intra cost deviation
+    if (ctx->inter_vs_intra_cost_th &&
+        (best_inter_cost * ctx->inter_vs_intra_cost_th) < (best_intra_cost * 100)) {
+        mds3_intra_count = 0;
+    }
+    return (mds3_intra_count > 0);
+}
+
+// product_coding_loop.c:8261-:8372 md_encode_block_pd0.
+void mdEncodeBlockPd0(FlCtx* ctx, const EncodeBlockWalls& walls, const PicBuf& input_pic) {
+    const MdGeom& blk_geom = ctx->geom;
+    EncodeBlockBlk* blk_ptr = ctx->blk_ptr;
+    if (ctx->allintra && ctx->pd0_level == kPd0Lvl6) {
+        blk_ptr->cost = walls.computeLpd0CostAllintra(walls.user, ctx);
+        return;
+    }
+    if (ctx->pd0_level == kPd0Lvl6) {
+        walls.computeLpd0CostInter(walls.user, ctx, input_pic);
+        return;
+    }
+    const std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic.stride + static_cast<std::uint32_t>(ctx->blk_org_x);
+    const std::uint32_t blk_origin_index = 0;
+    if (!ctx->skip_intra) {
+        if (walls.initXd) walls.initXd(walls.user, ctx);
+        ctx->mds_do_chroma = false;
+        ctx->uv_intra_comp_only = false;
+    }
+    if (ctx->slice_type != 1 /* I_SLICE */) {
+        if (walls.deriveMeOffsets) walls.deriveMeOffsets(walls.user, ctx);
+    }
+    const std::uint32_t fast_candidate_total_count =
+        walls.generateStage0CandPd0 ? walls.generateStage0CandPd0(walls.user, ctx) : 0;
+
+    if (ctx->pd0_use_src_samples) {
+        std::uint8_t* src_y = input_pic.buf + input_origin_index;
+        std::memcpy(naTopPtr(ctx->reconNeighY, ctx->blk_org_x), src_y - input_pic.stride, blk_geom.bwidth);
+        std::uint8_t* left_ptr = naLeftPtr(ctx->reconNeighY, ctx->blk_org_y);
+        for (std::uint32_t row_idx = 0; row_idx < blk_geom.bheight; ++row_idx) {
+            left_ptr[row_idx] = *(src_y + row_idx * input_pic.stride - 1);
+        }
+        *naTopleftPtr(ctx->reconNeighY, ctx->blk_org_x, ctx->blk_org_y) = *(src_y - input_pic.stride - 1);
+    }
+    ctx->mdStage = 0 /* MD_STAGE_0 */;
+    ctx->mds0_best_idx = 0;
+    ctx->mds0_best_cost = static_cast<std::uint64_t>(~0ull);
+    assert(fast_candidate_total_count <= ctx->max_nics && "not enough cand buffers");
+    if (fast_candidate_total_count == 1 && ctx->pd0_level < kPd0Lvl6) {
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[0];
+        cand_bf->cand = &ctx->fast_cand_array[0];
+        cand_bf->cand->tx_depth = 0;
+        ctx->predTable[isInterMode(cand_bf->cand->mode) ? 1 : 0](*ctx, *cand_bf);
+    } else {
+        mdStage0Pd0(ctx, input_pic, input_origin_index, blk_origin_index, ctx->fast_cand_array,
+                    fast_candidate_total_count);
+    }
+    // Store PD0 MDS0 best cost (residual variance) for use by the LPD1 MDS0-bypass classifier.
+    if (ctx->pd0_mds0_best_cost != nullptr) {
+        ctx->pd0_mds0_best_cost[blk_ptr->mds_idx] = static_cast<std::uint32_t>(ctx->mds0_best_cost);
+    }
+
+    ctx->mdStage = 3 /* MD_STAGE_3 */;
+    mdStage3Pd0(ctx, input_pic, input_origin_index, blk_origin_index);
+    // Update the cost
+    blk_ptr->cost = *(ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->full_cost);
+    assert(ctx->lpd1_pd1_level < kLpd1Levels && "not enough cand buffers");
+
+    // Save info needed for depth refinement and/or LPD1
+    blk_ptr->mode = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cand->mode;
+
+    // Save info used by depth refinement and the light-PD1 detector (detector uses 64x64 block info only)
+    if (ctx->lpd1_pd1_level > kRegularPd1 && ctx->use_lpd1_detector[ctx->lpd1_pd1_level] && blk_geom.sq_size == 64) {
+        MdCand* cand = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cand;
+        if (isInterMode(cand->mode)) {
+            blk_ptr->ref_frame[0] = cand->ref_frame[0];
+            blk_ptr->ref_frame[1] = cand->ref_frame[1];
+            // Set MVs
+            blk_ptr->mv_as_int[0] = cand->mv_as_int[0];
+            if (blk_ptr->ref_frame[1] > 0 /* kIntraFrame (has_second_ref) */) {
+                blk_ptr->mv_as_int[1] = cand->mv_as_int[1];
+            }
+        }
+    }
+
+    // Save info needed for depth refinement
+    blk_ptr->cnt_nz_coeff = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cnt_nz_coeff;
+    // If intra is used, generate recon and copy to necessary buffers
+    if (!ctx->skip_intra && !ctx->pd0_use_src_samples) {
+        const std::uint32_t candidate_index = ctx->mds0_best_idx;
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[candidate_index];
+
+        // Update the variables needed for recon
+        cand_bf->transform_type[0] = static_cast<std::uint8_t>(entropy::DCT_DCT);
+        blk_ptr->y_has_coeff = cand_bf->y_has_coeff;
+        // generate recon
+        av1PerformInverseTransformRecon(ctx, cand_bf, blk_geom);
+
+        // copy neigh recon data in blk_ptr
+        const PicBuf& recon_ptr = cand_bf->recon;
+        std::memcpy(blk_ptr->neigh_top_recon,
+                    recon_ptr.buf + (blk_geom.bheight - 1) * recon_ptr.stride,
+                    blk_geom.bwidth);
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk_ptr->neigh_left_recon[j] = recon_ptr.buf[blk_geom.bwidth - 1 + j * recon_ptr.stride];
+        }
+    }
+}
+
+// product_coding_loop.c:8945-:9099 md_encode_block_light_pd1.
+void mdEncodeBlockLightPd1(FlCtx* ctx, const EncodeBlockWalls& walls, const PicBuf& input_pic) {
+    MdCandBf** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
+    MdCandBf** cand_bf_ptr_array = &(cand_bf_ptr_array_base[0]);
+    const MdGeom& blk_geom = ctx->geom;
+    MdCand* fast_cand_array = ctx->fast_cand_array;
+    std::uint32_t fast_candidate_total_count;
+
+    PicBuf input_pic_local = input_pic;
+    std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_x) + static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic_local.stride;
+    std::uint32_t input_cb_origin_in_index =
+        ((ctx->blk_org_x) >> 1) + ((ctx->blk_org_y) >> 1) * input_pic_local.u_stride;
+
+    if (ctx->segmentation_enabled) {
+        if (walls.applySegQuant) walls.applySegQuant(walls.user, ctx);
+    }
+    if (ctx->blk_lambda_tuning) {
+        if (walls.setTunedBlkLambda) walls.setTunedBlkLambda(walls.user, ctx);
+    } else if (ctx->tune == 1 || ctx->tune == 2 || ctx->tune == 3 /* TUNE_SSIM / TUNE_IQ / TUNE_MS_SSIM */) {
+        const int mi_row = ctx->blk_org_y / 4;
+        const int mi_col = ctx->blk_org_x / 4;
+        if (walls.setSsimRdmult) walls.setSsimRdmult(walls.user, ctx, mi_row, mi_col);
+    }
+
+    // need to init xd before product_coding_loop_init_fast_loop()
+    if (walls.initXd) walls.initXd(walls.user, ctx);
+    if (walls.getMeBlockOffset) walls.getMeBlockOffset(walls.user, ctx);
+
+    // derive me offsets
+    ctx->geom_offset_x = 0;
+    ctx->geom_offset_y = 0;
+    ctx->meCandOffset = ctx->meBlockOffset * ctx->max_cand;
+
+    ctx->totRefFrameTypes = ctx->pcs_tot_ref_frame_types;
+    std::memcpy(ctx->refFrameTypeArr, ctx->pcs_ref_frame_type_arr, sizeof(std::int32_t) * MODE_CTX_REF_FRAMES);
+
+    // ref_frame_type_arr is pruned in PD for S-Frame RA mode; determine_best_references() may add
+    // back some ref frame types; skip it to avoid pruned types
+    if (ctx->use_best_references == 3 && ctx->temporal_layer_index > 0 && !ctx->sframe_ref_pruned) {
+        if (walls.determineBestReferences) walls.determineBestReferences(walls.user, ctx);
+    }
+
+    const std::uint8_t perform_md_recon = walls.doMdRecon ? walls.doMdRecon(walls.user, ctx) : 0;
+    if (!(walls.lpd1TryMds0Bypass ? walls.lpd1TryMds0Bypass(walls.user, ctx, input_pic_local, &fast_candidate_total_count) : false)) {
+        if (!ctx->shut_fast_rate && ctx->slice_type != 1 /* I_SLICE */) {
+            if (walls.generateMvpTable) walls.generateMvpTable(walls.user, ctx, ctx->totRefFrameTypes);
+        }
+        if (walls.initFastLoop) walls.initFastLoop(walls.user, ctx);
+        ctx->isIntraBordered = (ctx->useNeighboringModeEnabled && walls.isIntraBordered)
+                                  ? walls.isIntraBordered(walls.user, ctx)
+                                  : 0;
+        // mvp array is not constructed in LPD1. reset to zero.
+        std::memset(ctx->mvpCnt, 0, sizeof(ctx->mvpCnt));
+        if (ctx->slice_type != 1 /* I_SLICE */) {
+            if (walls.readRefineMeMvs) walls.readRefineMeMvs(walls.user, ctx, input_pic_local);
+        }
+        fast_candidate_total_count = walls.generateStage0CandLightPd1 ? walls.generateStage0CandLightPd1(walls.user, ctx) : 0;
+        if (ctx->slice_type != 1 /* I_SLICE */ && ctx->approx_inter_rate < 2) {
+            if (!ctx->shut_fast_rate) {
+                if (walls.estimateRefFramesNumBits) walls.estimateRefFramesNumBits(walls.user, ctx);
+            }
+        }
+
+        ctx->mdStage = 0 /* MD_STAGE_0 */;
+        ctx->mds0_best_idx = 0;
+        ctx->mds0_best_cost = static_cast<std::uint64_t>(~0ull);
+        // If there is only a single candidate, skip compensation if transform will be skipped (unless compensation is needed for recon)
+        if (fast_candidate_total_count > 1 || perform_md_recon || ctx->lpd1_skip_tx_score_th ||
+            ctx->lpd1_use_mds3_shortcuts_th || isIntraMode(fast_cand_array[0].mode)) {
+            mdStage0LightPd1(ctx, cand_bf_ptr_array_base, fast_cand_array, fast_candidate_total_count, input_pic_local,
+                             input_origin_index, ctx->frame_interp_filter);
+            ctx->performMds1 = 0;
+        } else {
+            MdCandBf* cand_bf = cand_bf_ptr_array_base[0];
+            cand_bf->cand = &fast_cand_array[0];
+            *(cand_bf->fast_cost) = 0;
+            cand_bf->fast_luma_rate = 0;
+            cand_bf->fast_chroma_rate = 0;
+            cand_bf->cand->interp_filters = (ctx->frame_interp_filter == kSwitchable)
+                                                 ? 0
+                                                 : av1BroadcastInterpFilter(ctx->frame_interp_filter);
+            cand_bf->cand->tx_depth = 0;
+        }
+    }
+
+    ctx->useTxShortcutsMds3 = 0;
+    if (ctx->lpd1_use_mds3_shortcuts_th) {
+        const std::uint64_t best_md_stage_dist = cand_bf_ptr_array[ctx->mds0_best_idx]->luma_fast_dist;
+        const std::uint32_t th_normalizer = blk_geom.bheight * blk_geom.bwidth * ctx->qp_index;
+        ctx->useTxShortcutsMds3 = (100 * best_md_stage_dist) <
+                                 (ctx->lpd1_use_mds3_shortcuts_th * th_normalizer);
+    }
+    // For 10bit content, when recon is not needed, hbd_md can stay =0,
+    // and the 8bit prediction is used to produce the residual (with 8bit source).
+    // When recon is needed, the prediction must be re-done in 10bit.
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && perform_md_recon) {
+        ctx->hbd_md = 2;
+        input_pic_local = ctx->input_frame16bit;
+        input_origin_index = static_cast<std::uint32_t>(ctx->blk_org_x) +
+                             static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic_local.stride;
+        input_cb_origin_in_index = ((ctx->blk_org_x) >> 1) + ((ctx->blk_org_y) >> 1) * input_pic_local.u_stride;
+    }
+    ctx->mdStage = 3 /* MD_STAGE_3 */;
+    mdStage3LightPd1(ctx, input_pic_local, input_origin_index);
+    MdCandBf* cand_bf = cand_bf_ptr_array[ctx->mds0_best_idx];
+
+    // Full Mode Decision (choose the best mode)
+    if (walls.productFullModeDecisionLightPd1) walls.productFullModeDecisionLightPd1(walls.user, ctx, cand_bf);
+    // Perform inverse transform recon when needed
+    if (perform_md_recon) {
+        av1PerformInverseTransformRecon(ctx, cand_bf, blk_geom);
+    }
+
+    // Convert 10bit recon (used as final EncDec recon) to 8bit recon (used for MD intra pred)
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && ctx->hbd_md) {
+        if (!ctx->skip_intra) {
+            if (walls.convertMdRecon16bitTo8bit) walls.convertMdRecon16bitTo8bit(walls.user, ctx);
+        }
+        ctx->hbd_md = 0;
+    }
+    if (!ctx->skip_intra) {
+        copyReconLightPd1(ctx, cand_bf);
+    }
+}
+
+// product_coding_loop.c:9262-:9632 md_encode_block.
+void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockMds* mds, const PicBuf& input_pic,
+                   std::uint8_t blk_avail_sqi, std::uint8_t parent_tested_n0, const FullMdEnv& full_md_env,
+                   FullMdBlk* full_md_out, const MdLosslessSeg& lossless, std::int8_t segment_id) {
+    MdCandBf** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
+    MdCandBf** cand_bf_ptr_array = &(cand_bf_ptr_array_base[0]);
+    const MdGeom& blk_geom = ctx->geom;
+    PicBuf input_pic_local = input_pic;
+    std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic_local.stride + static_cast<std::uint32_t>(ctx->blk_org_x);
+    std::uint32_t input_cb_origin_in_index =
+        ((ctx->round_origin_y >> 1)) * input_pic_local.u_stride + ((ctx->round_origin_x >> 1));
+    (void)blk_avail_sqi;  // the pc_tree reads travel on the walls (generate_md_stage_0_cand / read_refine_me_mvs)
+    (void)parent_tested_n0;
+    ctx->blk_lambda_tuning = ctx->blk_lambda_tuning;
+    ctx->tuneSsimLevel = 0 /* SSIM_LVL_0 */;
+    ctx->obmc_weighted_pred_ready = false;
+    ctx->obmc_neighbor_luma_pred_ready = false;
+    ctx->obmc_neighbor_chroma_pred_ready = false;
+    ctx->obmc_is_luma_neigh_10bit = false;
+    if (ctx->segmentation_enabled) {
+        if (walls.applySegQuant) walls.applySegQuant(walls.user, ctx);
+    }
+    // Get the new lambda for current block
+    if (ctx->blk_lambda_tuning) {
+        if (walls.setTunedBlkLambda) walls.setTunedBlkLambda(walls.user, ctx);
+    } else if (ctx->tune == 1 || ctx->tune == 2 || ctx->tune == 3 /* TUNE_SSIM / TUNE_IQ / TUNE_MS_SSIM */) {
+        const int mi_row = ctx->blk_org_y / 4;
+        const int mi_col = ctx->blk_org_x / 4;
+        if (walls.setSsimRdmult) walls.setSsimRdmult(walls.user, ctx, mi_row, mi_col);
+    }
+    ctx->totRefFrameTypes = ctx->pcs_tot_ref_frame_types;
+    std::memcpy(ctx->refFrameTypeArr, ctx->pcs_ref_frame_type_arr, sizeof(std::int32_t) * MODE_CTX_REF_FRAMES);
+
+    if (walls.deriveMeOffsets) walls.deriveMeOffsets(walls.user, ctx);
+
+    // ref_frame_type_arr is pruned in PD for S-Frame RA mode, determine_best_references() may add back
+    // some ref frame types; skip it to avoid pruned types
+    if (walls.getEnableUseBestMe && walls.getEnableUseBestMe(walls.user, ctx) && !ctx->sframe_ref_pruned) {
+        if (walls.determineBestReferences) walls.determineBestReferences(walls.user, ctx);
+    }
+    if (walls.initXd) walls.initXd(walls.user, ctx);
+    if (!ctx->shut_fast_rate) {
+        // Generate MVP(s)
+        if (ctx->allowIntrabcFrame) {  // pcs->slice_type == I_SLICE
+            if (walls.generateMvpTable) walls.generateMvpTable(walls.user, ctx, 1);
+        } else if (ctx->slice_type != 1 /* I_SLICE */) {
+            if (walls.generateMvpTable) walls.generateMvpTable(walls.user, ctx, ctx->totRefFrameTypes);
+        }
+    }
+    if (walls.initFastLoop) walls.initFastLoop(walls.user, ctx);
+
+    ctx->indUvAvail = 0;
+    // Search for the best independent intra chroma mode if search is enabled to be done before MDS0
+    if (ctx->uv_mode == 0 /* CHROMA_MODE_0 */ && !ctx->indUvLastMds && ctx->geom.sq_size < 128 && ctx->has_uv) {
+        // Set MD stage to 0 to avoid using TX shortcuts in chroma transform path that are meant to be based on
+        // luma TX data, which is not available
+        ctx->mdStage = 0 /* MD_STAGE_0 */;
+        searchBestIndependentUvMode(ctx, input_pic_local, input_cb_origin_in_index, input_cb_origin_in_index, 0, lossless);
+    }
+    if (ctx->slice_type != 1 /* I_SLICE */) {
+        ctx->isIntraBordered = (ctx->useNeighboringModeEnabled && walls.isIntraBordered)
+                                  ? walls.isIntraBordered(walls.user, ctx)
+                                  : 0;
+        ctx->updatedEnablePme = ctx->md_pme_enabled;
+        ctx->updatedEnablePme = (ctx->isIntraBordered && ctx->useNeighboringModeEnabled) ? 0 : ctx->updatedEnablePme;
+
+        // Read MVPs (rounded-up to the closest integer) for use in md_sq_motion_search() and/or
+        // predictive_me_search() and/or perform_md_reference_pruning()
+        if ((ctx->mdSubpelEnabled && ctx->mdSubpelSearchMethod == 1 /* SUBPEL_TREE_PRUNED */ && ctx->md_subpel_mvp_th) ||
+            ctx->md_sq_me_enabled || ctx->updatedEnablePme || ctx->refPruningEnabled) {
+            if (walls.buildSingleRefMvpArray) walls.buildSingleRefMvpArray(walls.user, ctx);
+        }
+        // Read and (if needed) perform 1/8 Pel ME MVs refinement
+        if (walls.readRefineMeMvs) walls.readRefineMeMvs(walls.user, ctx, input_pic_local);
+
+        ctx->md_pme_dist = static_cast<std::uint32_t>(~0u);
+        for (std::uint8_t list_idx = 0; list_idx < 2; ++list_idx) {
+            for (std::uint8_t ref_idx = 0; ref_idx < 4; ++ref_idx) {
+                ctx->pmeResDist[list_idx][ref_idx] = static_cast<std::uint32_t>(~0u);
+            }
+        }
+        // Perform md reference pruning
+        if (ctx->refPruningEnabled) {
+            if (walls.performMdReferencePruning) walls.performMdReferencePruning(walls.user, ctx);
+        }
+        // Perform ME search around the best MVP
+        if (ctx->updatedEnablePme) {
+            if (walls.pmeSearch) walls.pmeSearch(walls.user, ctx, input_pic_local);
+        }
+        if (ctx->inter_intra_comp_enabled && ctx->geom.bsize >= entropy::BLOCK_8X8 &&
+            ctx->geom.bsize <= entropy::BLOCK_32X32) {
+            if (walls.precomputeInterIntra) walls.precomputeInterIntra(walls.user, ctx);
+        }
+    }
+    const std::uint32_t fast_candidate_total_count =
+        walls.generateStage0Cand ? walls.generateStage0Cand(walls.user, ctx) : 0;
+    if (ctx->slice_type != 1 /* I_SLICE */ && ctx->approx_inter_rate < 2) {
+        if (!ctx->shut_fast_rate) {
+            if (walls.estimateRefFramesNumBits) walls.estimateRefFramesNumBits(walls.user, ctx);
+        }
+    }
+    ctx->mdStage = 0 /* MD_STAGE_0 */;
+    ctx->md_stage_1_total_count = 0;
+    ctx->md_stage_2_total_count = 0;
+    ctx->md_stage_3_total_count = 0;
+    // Derive NIC(s)
+    if (walls.setMdStageCounts) walls.setMdStageCounts(walls.user, ctx);
+    std::uint64_t best_md_stage_cost = static_cast<std::uint64_t>(~0ull);
+    ctx->mds0_best_idx = 0;
+    ctx->mds0_best_class_it = 0;
+    // Enable Hadamard cost at block level only when enabled for the SB
+    // and when multiple fast candidates exist (no benefit for single candidate).
+    ctx->mds0_use_hadamard_blk = ctx->mds0_use_hadamard_sb && fast_candidate_total_count > 1;
+    ctx->mds1_best_idx = 0;
+    ctx->mds1_best_class_it = 0;
+    ctx->performMds1 = 1;
+    for (std::uint8_t cand_class_it = 0; cand_class_it < kCandClassTotal; ++cand_class_it) {
+        ctx->mds0_best_cost_per_class[cand_class_it] = static_cast<std::uint64_t>(~0ull);
+    }
+    ctx->mds0_best_cost = static_cast<std::uint64_t>(~0ull);
+    ctx->mds0_best_class = 0;
+    ctx->mds0_best_class0_cost = static_cast<std::uint64_t>(~0ull);
+    std::uint32_t buffer_start_idx = 0;
+    std::uint32_t buffer_total_count = 0;
+    for (std::uint8_t cand_class_it = 0; cand_class_it < kCandClassTotal; ++cand_class_it) {
+        // number of next level candidates could not exceed number of curr level candidates
+        ctx->md_stage_1_count[cand_class_it] = std::min(ctx->md_stage_0_count[cand_class_it],
+                                                       ctx->md_stage_1_count[cand_class_it]);
+        if (ctx->md_stage_0_count[cand_class_it] > 0 && ctx->md_stage_1_count[cand_class_it] > 0) {
+            const std::uint32_t buffer_count_for_curr_class = ctx->md_stage_1_count[cand_class_it] + 1;
+            buffer_total_count += buffer_count_for_curr_class;
+            assert(buffer_total_count <= ctx->max_nics && "not enough cand buffers");
+            // Input: md_stage_0_count[cand_class_it]  Output: md_stage_1_count[cand_class_it]
+            ctx->target_class = cand_class_it;
+            mdStage0(ctx, cand_bf_ptr_array_base, ctx->fast_cand_array, fast_candidate_total_count, input_pic_local,
+                     input_origin_index, buffer_start_idx, buffer_count_for_curr_class, ctx->unipred_bias,
+                     ctx->picture_qp, ctx->frame_interp_filter);
+            // Sort: md_stage_1_count[cand_class_it]
+            std::uint32_t* cand_buff_indices = ctx->candBuffIndices[cand_class_it];
+            if (ctx->md_stage_1_count[cand_class_it] == 1) {
+                cand_buff_indices[0] = *(cand_bf_ptr_array[buffer_start_idx]->fast_cost) <
+                        *(cand_bf_ptr_array[buffer_start_idx + 1]->fast_cost)
+                    ? buffer_start_idx
+                    : buffer_start_idx + 1;
+            } else {
+                sortFastCostBasedCandidates(ctx, buffer_start_idx,
+                                            ctx->md_stage_1_count[cand_class_it] + 1,
+                                            ctx->candBuffIndices[cand_class_it]);
+            }
+            if (*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->fast_cost) < best_md_stage_cost) {
+                best_md_stage_cost = *(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->fast_cost);
+                ctx->mds0_best_idx = cand_buff_indices[0];
+                ctx->mds0_best_class_it = cand_class_it;
+            }
+            buffer_start_idx += buffer_count_for_curr_class;  // for next iteration
+        }
+    }
+    // post_mds0_nic_pruning
+    NicPruneCtx npc{};
+    npc.slice_type_is_i = (ctx->slice_type == 1 /* I_SLICE */) ? 1 : 0;
+    npc.qp_scaling_enable = ctx->qp_scaling_enable;
+    npc.qp = ctx->qp_config;
+    for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+        npc.md_stage_0_count[k] = ctx->md_stage_0_count[k];
+        npc.md_stage_1_count[k] = ctx->md_stage_1_count[k];
+        npc.md_stage_2_count[k] = ctx->mdStage2Count[k];
+        npc.md_stage_3_count[k] = ctx->mdStage3Count[k];
+        npc.cand_buff_indices[k] = ctx->candBuffIndices[k];
+    }
+    npc.md_stage_1_total_count = ctx->md_stage_1_total_count;
+    npc.md_stage_2_total_count = ctx->md_stage_2_total_count;
+    npc.md_stage_3_total_count = ctx->md_stage_3_total_count;
+    npc.perform_mds1 = ctx->performMds1;
+    npc.mds0_best_idx = static_cast<std::uint8_t>(ctx->mds0_best_idx);
+    npc.mds1_best_idx = static_cast<std::uint8_t>(ctx->mds1_best_idx);
+    npc.mds1_best_class_it = static_cast<std::uint8_t>(ctx->mds1_best_class_it);
+    npc.cand_bf_ptr_array = ctx->cand_bf_ptr_array;
+    if (ctx->pruning_ctrls != nullptr) {
+        postMds0NicPruning(&npc, *ctx->pruning_ctrls, best_md_stage_cost);
+    }
+    for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+        ctx->md_stage_1_count[k] = npc.md_stage_1_count[k];
+    }
+    ctx->md_stage_1_total_count = npc.md_stage_1_total_count;
+    ctx->performMds1 = npc.perform_mds1;
+
+    // Use detector for applying TX shortcuts at MDS3; if MDS1 is performed, use that info to apply
+    // shortcuts instead of MDS0 info
+    ctx->useTxShortcutsMds3 = 0;
+    if (ctx->performMds1 == 0 && ctx->tx_shortcut_use_mds3_shortcuts_th && !ctx->mds0_use_hadamard_blk) {
+        const std::uint64_t best_md_stage_dist = cand_bf_ptr_array[ctx->mds0_best_idx]->luma_fast_dist;
+        const std::uint32_t th_normalizer = blk_geom.bheight * blk_geom.bwidth * ctx->qp_index;
+        ctx->useTxShortcutsMds3 = (100 * best_md_stage_dist) <
+                                 (ctx->tx_shortcut_use_mds3_shortcuts_th * th_normalizer);
+    }
+    // 1st Full-Loop
+    assert(IMPLIES(!ctx->performMds1, ctx->md_stage_1_total_count == 1));
+    // If MDS1 is bypassed, don't update the best MD stage cost because the cost will be used in
+    // the post-mds1 pruning, which relies on the cost.
+    if (ctx->bypassMdStage1 == 0) {
+        best_md_stage_cost = static_cast<std::uint64_t>(~0ull);
+    }
+    ctx->mdStage = 1 /* MD_STAGE_1 */;
+    for (std::uint8_t cand_class_it = 0; cand_class_it < kCandClassTotal; ++cand_class_it) {
+        // number of next level candidates could not exceed number of curr level candidates
+        ctx->mdStage2Count[cand_class_it] = std::min(ctx->md_stage_1_count[cand_class_it],
+                                                     ctx->mdStage2Count[cand_class_it]);
+        if (ctx->performMds1) {
+            if (ctx->bypassMdStage1 == 0 && ctx->md_stage_1_count[cand_class_it] > 0 &&
+                ctx->mdStage2Count[cand_class_it] > 0) {
+                ctx->target_class = cand_class_it;
+                mdStage1(ctx, input_pic_local, input_origin_index);
+                // Sort the candidates of the target class based on the 1st full loop cost
+                if (ctx->md_stage_1_count[cand_class_it]) {
+                    sortFullCostBasedCandidates(ctx, ctx->md_stage_1_count[cand_class_it],
+                                                 ctx->candBuffIndices[cand_class_it]);
+                }
+                std::uint32_t* cand_buff_indices = ctx->candBuffIndices[cand_class_it];
+                if (*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost) < best_md_stage_cost) {
+                    best_md_stage_cost = *(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost);
+                    ctx->mds1_best_idx = static_cast<std::uint8_t>(cand_buff_indices[0]);
+                    ctx->mds1_best_class_it = cand_class_it;
+                }
+            }
+        } else {
+            ctx->mds1_best_idx = static_cast<std::uint8_t>(ctx->mds0_best_idx);
+            ctx->mds1_best_class_it = ctx->mds0_best_class_it;
+        }
+    }
+    if (ctx->performMds1) {
+        // post_mds1_nic_pruning
+        npc.md_stage_1_total_count = ctx->md_stage_1_total_count;
+        npc.perform_mds1 = ctx->performMds1;
+        npc.mds0_best_idx = static_cast<std::uint8_t>(ctx->mds0_best_idx);
+        npc.mds1_best_idx = static_cast<std::uint8_t>(ctx->mds1_best_idx);
+        npc.mds1_best_class_it = static_cast<std::uint8_t>(ctx->mds1_best_class_it);
+        for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+            npc.md_stage_1_count[k] = ctx->md_stage_1_count[k];
+            npc.md_stage_2_count[k] = ctx->mdStage2Count[k];
+            npc.md_stage_3_count[k] = ctx->mdStage3Count[k];
+        }
+        if (ctx->pruning_ctrls != nullptr) {
+            postMds1NicPruning(&npc, *ctx->pruning_ctrls, best_md_stage_cost);
+        }
+        for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+            ctx->mdStage2Count[k] = npc.md_stage_2_count[k];
+        }
+        ctx->md_stage_2_total_count = npc.md_stage_2_total_count;
+        ctx->performMds1 = npc.perform_mds1;
+    }
+    // 2nd Full-Loop
+    if (ctx->bypassMdStage2 == 0) {
+        best_md_stage_cost = static_cast<std::uint64_t>(~0ull);
+    }
+    ctx->mdStage = 2 /* MD_STAGE_2 */;
+    for (std::uint8_t cand_class_it = 0; cand_class_it < kCandClassTotal; ++cand_class_it) {
+        // number of next level candidates could not exceed number of curr level candidates
+        ctx->mdStage3Count[cand_class_it] = std::min(ctx->mdStage2Count[cand_class_it],
+                                                     ctx->mdStage3Count[cand_class_it]);
+        // Perform mds1 may be true when there is one candidate after MDS0, in which case, we should skip directly
+        // to the final MD stage.
+        if (ctx->performMds1) {
+            if (ctx->bypassMdStage2 == 0 && ctx->mdStage2Count[cand_class_it] > 0 &&
+                ctx->mdStage3Count[cand_class_it] > 0) {
+                ctx->target_class = cand_class_it;
+                mdStage2(ctx, input_pic_local, input_origin_index, lossless, segment_id);
+                // Sort the candidates of the target class based on the 1st full loop cost
+                if (ctx->mdStage2Count[cand_class_it]) {
+                    sortFullCostBasedCandidates(ctx, ctx->mdStage2Count[cand_class_it],
+                                                 ctx->candBuffIndices[cand_class_it]);
+                }
+                std::uint32_t* cand_buff_indices = ctx->candBuffIndices[cand_class_it];
+                best_md_stage_cost = std::min(*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost),
+                                               best_md_stage_cost);
+            }
+        }
+    }
+
+    if (ctx->performMds1) {
+        // post_mds2_nic_pruning
+        npc.md_stage_2_total_count = ctx->md_stage_2_total_count;
+        npc.md_stage_3_total_count = ctx->md_stage_3_total_count;
+        npc.perform_mds1 = ctx->performMds1;
+        npc.mds0_best_idx = static_cast<std::uint8_t>(ctx->mds0_best_idx);
+        npc.mds1_best_idx = static_cast<std::uint8_t>(ctx->mds1_best_idx);
+        npc.mds1_best_class_it = static_cast<std::uint8_t>(ctx->mds1_best_class_it);
+        for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+            npc.md_stage_2_count[k] = ctx->mdStage2Count[k];
+            npc.md_stage_3_count[k] = ctx->mdStage3Count[k];
+        }
+        if (ctx->pruning_ctrls != nullptr) {
+            postMds2NicPruning(&npc, *ctx->pruning_ctrls, best_md_stage_cost);
+        }
+        for (std::uint8_t k = 0; k < kCandClassTotal; ++k) {
+            ctx->mdStage3Count[k] = npc.md_stage_3_count[k];
+        }
+        ctx->md_stage_3_total_count = npc.md_stage_3_total_count;
+        constructBestSortedArraysMdStage3(ctx, ctx->bestCandidateIndexArray);
+    } else {
+        ctx->md_stage_3_total_count = 1;
+        ctx->bestCandidateIndexArray[0] = ctx->candBuffIndices[ctx->mds1_best_class_it][0];
+    }
+    assert(ctx->md_stage_3_total_count > 0);
+    // Search the best independent intra chroma mode if search is to be performed before the last MD stage
+    // and if the search is allowed (if there are intra candidates remaining or based on speed features).
+    if (ctx->uv_mode == 0 /* CHROMA_MODE_0 */ && ctx->indUvLastMds && ctx->geom.sq_size < 128 && ctx->has_uv &&
+        performIndUvSearchLastMds(ctx, cand_bf_ptr_array, ctx->bestCandidateIndexArray)) {
+        if (ctx->indUvLastMds == 2) {
+            searchBestMds3UvMode(ctx, input_pic_local, input_cb_origin_in_index, input_cb_origin_in_index, 0,
+                                 ctx->md_stage_3_total_count, lossless);
+        } else {
+            searchBestIndependentUvMode(ctx, input_pic_local, input_cb_origin_in_index, input_cb_origin_in_index, 0, lossless);
+        }
+    }
+
+    const std::uint8_t org_hbd = ctx->hbd_md;
+    const std::uint8_t perform_md_recon = walls.doMdRecon ? walls.doMdRecon(walls.user, ctx) : 0;
+
+    // For 10bit content, when recon is not needed, hbd_md can stay =0,
+    // and the 8bit prediction is used to produce the residual (with 8bit source).
+    // When recon is needed, the prediction must be re-done in 10bit.
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1 && perform_md_recon) {
+        ctx->hbd_md = 2;
+        ctx->needHbdCompMds3 = 1;
+        ctx->scalePalette = 1;
+        // Set the new input picture and offsets
+        input_pic_local = ctx->input_frame16bit;
+        input_cb_origin_in_index = ((ctx->round_origin_y >> 1)) * input_pic_local.u_stride +
+            ((ctx->round_origin_x >> 1));
+        input_origin_index = static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic_local.stride +
+            static_cast<std::uint32_t>(ctx->blk_org_x);
+    }
+    // 3rd Full-Loop
+    ctx->mdStage = 3 /* MD_STAGE_3 */;
+    ctx->tuneSsimLevel = ((ctx->tune == 1 || ctx->tune == 2) && ctx->slice_type != 1 /* I_SLICE */ && ctx->pd_pass == 1)
+                             ? 3 /* SSIM_LVL_3 */
+                             : 0 /* SSIM_LVL_0 */;
+    mdStage3(ctx, input_pic_local, input_origin_index, ctx->md_stage_3_total_count, lossless, segment_id);
+
+    // Full Mode Decision (choose the best mode)
+    FullMdEnv env = full_md_env;
+    env.stage3TotalCount = ctx->md_stage_3_total_count;
+    const std::uint32_t candidate_index =
+        productFullModeDecision(ctx, cand_bf_ptr_array, ctx->md_stage_3_total_count, ctx->bestCandidateIndexArray,
+                                env, full_md_out);
+    MdCandBf* cand_bf = cand_bf_ptr_array[candidate_index];
+    // Perform inverse transform recon when needed
+    if (perform_md_recon) {
+        av1PerformInverseTransformRecon(ctx, cand_bf, blk_geom);
+    }
+    if (ctx->shape == pipeline::PART_N &&
+        ((!ctx->md_disallow_nsq_search && ctx->nsq_max_part0_to_part1_dev &&
+          ctx->geom.bsize >= entropy::BLOCK_8X8 && ctx->geom.sq_size > ctx->nsq_min_nsq_block_size) ||
+         (ctx->skip_sub_depth_enabled && ctx->geom.sq_size <= ctx->skip_sub_depth_max_size &&
+          mds->split_flag &&
+          (ctx->geom.bsize >= entropy::BLOCK_16X16 || (!ctx->disallow_4x4 && ctx->geom.bsize == entropy::BLOCK_8X8))))) {
+        pipeline::QuadDistInput quad_in{};
+        quad_in.srcY = input_pic_local.buf;
+        quad_in.srcU = input_pic_local.u_buf;
+        quad_in.srcV = input_pic_local.v_buf;
+        quad_in.srcYStride = input_pic_local.stride;
+        quad_in.srcUStride = input_pic_local.u_stride;
+        quad_in.srcVStride = input_pic_local.v_stride;
+        quad_in.recY = cand_bf->recon.buf;
+        quad_in.recU = cand_bf->recon.u_buf;
+        quad_in.recV = cand_bf->recon.v_buf;
+        quad_in.recYStride = cand_bf->recon.stride;
+        quad_in.recUStride = cand_bf->recon.u_stride;
+        quad_in.recVStride = cand_bf->recon.v_stride;
+        quad_in.inputOrigin = input_origin_index;
+        quad_in.inputCbOrigin = input_cb_origin_in_index;
+        quad_in.blkOrigin = 0;
+        quad_in.blkChromaOrigin = 0;
+        quad_in.sqSize = static_cast<std::int32_t>(blk_geom.sq_size);
+        quad_in.hasUv = ctx->has_uv != 0;
+        quad_in.uvMode = ctx->uv_mode;
+        pipeline::calcScrToReconDistPerQuadrant(quad_in, ctx->rec_dist_per_quadrant);
+    }
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !org_hbd && ctx->pd_pass == 1 && ctx->hbd_md) {
+        if (!ctx->skip_intra || ctx->inter_intra_comp_enabled) {
+            if (walls.convertMdRecon16bitTo8bit) walls.convertMdRecon16bitTo8bit(walls.user, ctx);
+        }
+        ctx->hbd_md = 0;
+        ctx->needHbdCompMds3 = 0;
+    }
+
+    if (!ctx->skip_intra || ctx->inter_intra_comp_enabled) {
+        if (walls.copyReconMd) walls.copyReconMd(walls.user, ctx, cand_bf);
+    }
+    if (!ctx->md_disallow_nsq_search && ctx->nsq_psq_txs_enabled && ctx->shape == pipeline::PART_N &&
+        ctx->geom.bsize >= entropy::BLOCK_8X8 && ctx->geom.sq_size > ctx->nsq_min_nsq_block_size) {
+        if (walls.nonNormativeTxs) walls.nonNormativeTxs(walls.user, ctx, cand_bf);
+    }
 }
 
 }  // namespace mdc
