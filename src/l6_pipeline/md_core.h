@@ -1317,6 +1317,16 @@ void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::u
 void chromaComplexityCheckPred(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
                                std::uint32_t input_cb_origin_in_index, std::uint8_t use_var);
 
+// product_coding_loop.c:6071-:6260 chroma_complexity_check (the LPD1 chroma
+// detector: returns COMPONENT_TYPE, SAD + variance arms; use_var is not a
+// parameter - the light_pd1 detector always computes both). The inter arm
+// needs a ref_pic pre-resolved in ctx->refPicArr[list][ref] (the same
+// scaled-refs convention as the full-loop spans). The BlockLocation's
+// input_origin_index (luma) folds to the same blk_org_x + blk_org_y * y_stride
+// derivation; input_cb_origin_in_index rides as the parameter.
+int chromaComplexityCheckLightPd1(FlCtx* ctx, MdCand* cand, const PicBuf& input_pic,
+                                  std::uint32_t input_cb_origin_in_index);
+
 // product_coding_loop.c:2021-:2190 md_nsq_motion_search. The pcs walls
 // thread: pa_me_data max_refs/max_l0/max_cand, enable_me_8x8/16x16,
 // max_number_of_pus_per_sb (= SQUARE_PU_COUNT, resource_coordination_

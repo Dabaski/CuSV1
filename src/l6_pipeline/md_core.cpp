@@ -6249,6 +6249,155 @@ void chromaComplexityCheckPred(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& inpu
     }
 }
 
+// product_coding_loop.c:6071-:6260 chroma_complexity_check (the LPD1 chroma
+// detector: SAD + variance arms, returns COMPONENT_TYPE). The BlockLocation's
+// input_origin_index (luma) folds to the same blk_org_x + blk_org_y * y_stride
+// derivation fullLoopCoreLightPd1 uses; input_cb_origin_in_index rides as the
+// parameter. The inter arm needs the ref_pic pre-resolved in
+// ctx->refPicArr[list][ref] (the same scaled-refs convention as the full-loop
+// spans).
+int chromaComplexityCheckLightPd1(FlCtx* ctx, MdCand* cand, const PicBuf& input_pic,
+                                  std::uint32_t input_cb_origin_in_index) {
+    // Early return: a plane already identified as complex stays complex.
+    if (ctx->chromaComplexity == kFlComponentChroma) {
+        return kFlComponentChroma;
+    }
+
+    const std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_x) + static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic.stride;
+
+    const bool is_inter = isInterMode(cand->mode);
+    const std::uint8_t shift = (ctx->lpd1_chroma_detector_level >= 2)
+                                   ? (ctx->geom.bheight_uv > 8 ? 2 : ctx->geom.bheight_uv > 4 ? 1 : 0)
+                                   : (ctx->geom.bheight_uv > 4 ? 1 : 0);  // no shift for 4x4
+
+    int chroma_component = kFlComponentLuma;
+
+    if (is_inter) {
+        // INTER blocks: compute the luma/chroma full-pel distortions; if
+        // chroma distortion is much higher, then block is complex in chroma.
+        const std::int32_t rf[2] = {cand->ref_frame[0], cand->ref_frame[1]};
+        const std::uint8_t ref_idx_first = motion::amvp::getRefFrameIdx(static_cast<std::uint8_t>(rf[0]));
+        const std::uint8_t list_idx      = motion::amvp::getListIdx(static_cast<std::uint8_t>(rf[0]));
+        const PicBuf& ref_pic = *ctx->refPicArr[list_idx][ref_idx_first];
+        const std::int16_t mv_x = static_cast<std::int16_t>(cand->mv_as_int[0] & 0xFFFFu) >> 3;
+        const std::int16_t mv_y = static_cast<std::int16_t>((cand->mv_as_int[0] >> 16) & 0xFFFFu) >> 3;
+
+        const std::int32_t src_y_offset =
+            ctx->blk_org_x + mv_x + (ctx->blk_org_y + mv_y) * ref_pic.stride;
+        const std::int32_t src_cb_offset =
+            ((ctx->blk_org_x + mv_x) >> 1) + (((ctx->blk_org_y + mv_y) >> 1)) * ref_pic.u_stride;
+        const std::int32_t src_cr_offset =
+            ((ctx->blk_org_x + mv_x) >> 1) + (((ctx->blk_org_y + mv_y) >> 1)) * ref_pic.v_stride;
+
+        std::uint32_t y_dist = 0, cb_dist = 0, cr_dist = 0;
+        if (!ctx->hbd_md) {
+            y_dist = motion::nxmSadKernelHelper(input_pic.buf + input_origin_index,
+                                                input_pic.stride << shift,
+                                                ref_pic.buf + src_y_offset,
+                                                ref_pic.stride << shift,
+                                                ctx->geom.bheight_uv >> shift,
+                                                ctx->geom.bwidth_uv);
+            cb_dist = motion::nxmSadKernelHelper(input_pic.u_buf + input_cb_origin_in_index,
+                                                 input_pic.u_stride << shift,
+                                                 ref_pic.u_buf + src_cb_offset,
+                                                 ref_pic.u_stride << shift,
+                                                 ctx->geom.bheight_uv >> shift,
+                                                 ctx->geom.bwidth_uv);
+            cr_dist = motion::nxmSadKernelHelper(input_pic.v_buf + input_cb_origin_in_index,
+                                                 input_pic.v_stride << shift,
+                                                 ref_pic.v_buf + src_cr_offset,
+                                                 ref_pic.v_stride << shift,
+                                                 ctx->geom.bheight_uv >> shift,
+                                                 ctx->geom.bwidth_uv);
+        } else {
+            y_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.buf) + input_origin_index,
+                                    input_pic.stride << shift,
+                                    reinterpret_cast<const std::uint16_t*>(ref_pic.buf) + src_y_offset,
+                                    ref_pic.stride << shift,
+                                    ctx->geom.bheight_uv >> shift,
+                                    ctx->geom.bwidth_uv);
+            cb_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.u_buf) + input_cb_origin_in_index,
+                                     input_pic.u_stride << shift,
+                                     reinterpret_cast<const std::uint16_t*>(ref_pic.u_buf) + src_cb_offset,
+                                     ref_pic.u_stride << shift,
+                                     ctx->geom.bheight_uv >> shift,
+                                     ctx->geom.bwidth_uv);
+            cr_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.v_buf) + input_cb_origin_in_index,
+                                     input_pic.v_stride << shift,
+                                     reinterpret_cast<const std::uint16_t*>(ref_pic.v_buf) + src_cr_offset,
+                                     ref_pic.v_stride << shift,
+                                     ctx->geom.bheight_uv >> shift,
+                                     ctx->geom.bwidth_uv);
+        }
+        // shift y_dist to ensure chroma is much higher than luma
+        if (ctx->lpd1_chroma_detector_level >= 2) {
+            y_dist <<= 2;
+        } else {
+            y_dist <<= 1;
+        }
+
+        if (cb_dist > y_dist && cr_dist > y_dist) {
+            chroma_component = kFlComponentChroma;
+        } else if (cb_dist > y_dist) {
+            chroma_component = kFlComponentChromaCb;
+        } else if (cr_dist > y_dist) {
+            chroma_component = kFlComponentChromaCr;
+        }
+    }
+
+    // For INTRA blocks, or when the chroma detector level is <= 2, also use
+    // the variance check as an additional detector.
+    if (isIntraMode(cand->mode) || ctx->lpd1_chroma_detector_level <= 2) {
+        const VarianceFn fn_ptr = mefnVf(ctx->geom.bsize_uv);
+        std::uint32_t sse;
+        std::uint32_t var_cb;
+        std::uint32_t var_cr;
+        if (ctx->hbd_md) {
+            var_cb = mefnVfHbd10(reinterpret_cast<const std::uint16_t*>(input_pic.u_buf) + input_cb_origin_in_index,
+                                 input_pic.u_stride,
+                                 kVarOffsHbd,
+                                 0,
+                                 ctx->geom.bwidth_uv,
+                                 ctx->geom.bheight_uv,
+                                 &sse);
+            var_cr = mefnVfHbd10(reinterpret_cast<const std::uint16_t*>(input_pic.v_buf) + input_cb_origin_in_index,
+                                 input_pic.v_stride,
+                                 kVarOffsHbd,
+                                 0,
+                                 ctx->geom.bwidth_uv,
+                                 ctx->geom.bheight_uv,
+                                 &sse);
+        } else {
+            var_cb = fn_ptr(input_pic.u_buf + input_cb_origin_in_index,
+                            input_pic.u_stride,
+                            kVarOffs,
+                            0,
+                            &sse);
+            var_cr = fn_ptr(input_pic.v_buf + input_cb_origin_in_index,
+                            input_pic.v_stride,
+                            kVarOffs,
+                            0,
+                            &sse);
+        }
+        const int block_var_cb = static_cast<int>(roundPowerOfTwo64(var_cb, entropy::ebNumPelsLog2Lookup[ctx->geom.bsize_uv]));
+        const int block_var_cr = static_cast<int>(roundPowerOfTwo64(var_cr, entropy::ebNumPelsLog2Lookup[ctx->geom.bsize_uv]));
+
+        // th controls how safe the detector is
+        const std::uint16_t th = ctx->lpd1_chroma_detector_level <= 1 ? 75 : 150;
+        if (block_var_cb > th && block_var_cr > th) {
+            chroma_component = kFlComponentChroma;
+        } else if (block_var_cb > th) {
+            chroma_component = kFlComponentChromaCb;
+        } else if (block_var_cr > th) {
+            chroma_component = kFlComponentChromaCr;
+        }
+    }
+
+    // At end, complex chroma was not detected -> only chroma path can be skipped
+    return chroma_component;
+}
+
 // -------------------------------------------------------------------------------
 // product_coding_loop.c:6260-:6468 lpd1 TX-skip decision family (the LPD1
 // perform_tx / luma-RD / chroma-energy-skip gates). 1:1 ports. The reference
@@ -6671,8 +6820,11 @@ void fullLoopCoreLightPd1(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic
     // If going to skip chroma TX, detect if block is complex in chroma, and if so, force chroma to be performed.
     if (!perform_chroma) {
         if (ctx->lpd1_chroma_detector_level) {
-            // chroma_complexity_check (:6071-:6260): not landed -> named gate
-            assert(false && "P3-11 named gate: chroma_complexity_check not ported");
+            chroma_component = static_cast<std::uint8_t>(
+                chromaComplexityCheckLightPd1(ctx, cand, input_pic, input_cb_origin_in_index));
+            if (ctx->lpd1_chroma_detector_level <= 3) {
+                ctx->chromaComplexity = chroma_component;
+            }
         } else {
             chroma_component = kFlComponentLuma;
         }
