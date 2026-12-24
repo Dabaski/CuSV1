@@ -5810,6 +5810,148 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
     } while (txb_itr < tu_count);
 }
 
+// product_coding_loop.c:5931-:5937 eb_av1_var_offs_hbd (512-filled uint16,
+// MAX_SB_SIZE entries).
+static const std::uint16_t kVarOffsHbd[128] = {
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512};
+
+// product_coding_loop.c:5941-:6260 chroma_complexity_check_pred (the chroma
+// detector: sets ctx->chroma_complexity / cfl_complexity from SAD+variance).
+void chromaComplexityCheckPred(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                               std::uint32_t input_cb_origin_in_index, std::uint8_t use_var) {
+    if (ctx->chromaComplexity == kFlComponentChroma) {
+        return;
+    }
+
+    const std::uint32_t input_origin_index =
+        static_cast<std::uint32_t>(ctx->blk_org_x) + static_cast<std::uint32_t>(ctx->blk_org_y) * input_pic.stride;
+
+    std::uint32_t y_dist = 0, cb_dist = 0, cr_dist = 0;
+    const std::uint8_t shift = ctx->geom.bheight_uv > 8 ? 2 : ctx->geom.bheight_uv > 4 ? 1 : 0;  // no shift for 4x4
+
+    if (!ctx->hbd_md) {
+        y_dist = motion::nxmSadKernelHelper(input_pic.buf + input_origin_index,
+                                            input_pic.stride << shift,
+                                            cand_bf->pred.buf,
+                                            cand_bf->pred.stride << shift,
+                                            ctx->geom.bheight_uv >> shift,
+                                            ctx->geom.bwidth_uv);
+        // Only need to check Cb component if not already identified as complex
+        if (ctx->chromaComplexity == 0 /* COMPONENT_LUMA */ || ctx->chromaComplexity == kFlComponentChromaCr) {
+            cb_dist = motion::nxmSadKernelHelper(input_pic.u_buf + input_cb_origin_in_index,
+                                                 input_pic.u_stride << shift,
+                                                 cand_bf->pred.u_buf,
+                                                 cand_bf->pred.u_stride << shift,
+                                                 ctx->geom.bheight_uv >> shift,
+                                                 ctx->geom.bwidth_uv);
+        }
+        // Only need to check Cr component if not already identified as complex
+        if (ctx->chromaComplexity == 0 /* COMPONENT_LUMA */ || ctx->chromaComplexity == kFlComponentChromaCb) {
+            cr_dist = motion::nxmSadKernelHelper(input_pic.v_buf + input_cb_origin_in_index,
+                                                 input_pic.v_stride << shift,
+                                                 cand_bf->pred.v_buf,
+                                                 cand_bf->pred.v_stride << shift,
+                                                 ctx->geom.bheight_uv >> shift,
+                                                 ctx->geom.bwidth_uv);
+        }
+    } else {
+        y_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.buf) + input_origin_index,
+                              input_pic.stride << shift,
+                              reinterpret_cast<const std::uint16_t*>(cand_bf->pred.buf),
+                              cand_bf->pred.stride << shift,
+                              ctx->geom.bheight_uv >> shift,
+                              ctx->geom.bwidth_uv);
+        if (ctx->chromaComplexity == 0 /* COMPONENT_LUMA */ || ctx->chromaComplexity == kFlComponentChromaCr) {
+            cb_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.u_buf) + input_cb_origin_in_index,
+                                     input_pic.u_stride << shift,
+                                     reinterpret_cast<const std::uint16_t*>(cand_bf->pred.u_buf),
+                                     cand_bf->pred.u_stride << shift,
+                                     ctx->geom.bheight_uv >> shift,
+                                     ctx->geom.bwidth_uv);
+        }
+        if (ctx->chromaComplexity == 0 /* COMPONENT_LUMA */ || ctx->chromaComplexity == kFlComponentChromaCb) {
+            cr_dist = motion::sad16b(reinterpret_cast<const std::uint16_t*>(input_pic.v_buf) + input_cb_origin_in_index,
+                                     input_pic.v_stride << shift,
+                                     reinterpret_cast<const std::uint16_t*>(cand_bf->pred.v_buf),
+                                     cand_bf->pred.v_stride << shift,
+                                     ctx->geom.bheight_uv >> shift,
+                                     ctx->geom.bwidth_uv);
+        }
+    }
+    y_dist <<= 1;
+
+    if (cb_dist > y_dist && cr_dist > y_dist) {
+        ctx->chromaComplexity = kFlComponentChroma;
+    } else if (cb_dist > y_dist) {
+        ctx->chromaComplexity = (ctx->chromaComplexity == kFlComponentChromaCr) ? kFlComponentChroma
+                                                                                : kFlComponentChromaCb;
+    } else if (cr_dist > y_dist) {
+        ctx->chromaComplexity = (ctx->chromaComplexity == kFlComponentChromaCb) ? kFlComponentChroma
+                                                                                : kFlComponentChromaCr;
+    }
+
+    if (cb_dist > y_dist || cr_dist > y_dist) {
+        ctx->cflComplexity = kFlComponentChroma;
+    }
+
+    if (use_var) {
+        const VarianceFn fn_ptr = mefnVf(ctx->geom.bsize_uv);
+        std::uint32_t sse;
+        std::uint32_t var_cb;
+        std::uint32_t var_cr;
+        if (ctx->hbd_md) {
+            var_cb = mefnVfHbd10(reinterpret_cast<const std::uint16_t*>(input_pic.u_buf) + input_cb_origin_in_index,
+                                 input_pic.u_stride,
+                                 kVarOffsHbd,
+                                 0,
+                                 ctx->geom.bwidth_uv,
+                                 ctx->geom.bheight_uv,
+                                 &sse);
+            var_cr = mefnVfHbd10(reinterpret_cast<const std::uint16_t*>(input_pic.v_buf) + input_cb_origin_in_index,
+                                 input_pic.v_stride,
+                                 kVarOffsHbd,
+                                 0,
+                                 ctx->geom.bwidth_uv,
+                                 ctx->geom.bheight_uv,
+                                 &sse);
+        } else {
+            var_cb = fn_ptr(input_pic.u_buf + input_cb_origin_in_index,
+                            input_pic.u_stride,
+                            kVarOffs,
+                            0,
+                            &sse);
+            var_cr = fn_ptr(input_pic.v_buf + input_cb_origin_in_index,
+                            input_pic.v_stride,
+                            kVarOffs,
+                            0,
+                            &sse);
+        }
+
+        const int block_var_cb = static_cast<int>(roundPowerOfTwo64(var_cb, entropy::ebNumPelsLog2Lookup[ctx->geom.bsize_uv]));
+        const int block_var_cr = static_cast<int>(roundPowerOfTwo64(var_cr, entropy::ebNumPelsLog2Lookup[ctx->geom.bsize_uv]));
+
+        // th controls how safe the detector is (can be changed in the future, or made a parameter)
+        const std::uint16_t th = 150;
+        if (block_var_cb > th && block_var_cr > th) {
+            ctx->chromaComplexity = kFlComponentChroma;
+        } else if (block_var_cb > th) {
+            ctx->chromaComplexity = (ctx->chromaComplexity == kFlComponentChromaCr) ? kFlComponentChroma
+                                                                                     : kFlComponentChromaCb;
+        } else if (block_var_cr > th) {
+            ctx->chromaComplexity = (ctx->chromaComplexity == kFlComponentChromaCb) ? kFlComponentChroma
+                                                                                     : kFlComponentChromaCr;
+        }
+        if (block_var_cb > ctx->cflCplxTh || block_var_cr > ctx->cflCplxTh) {
+            ctx->cflComplexity = kFlComponentChroma;
+        }
+    }
+}
+
 // product_coding_loop.c:6772-:6962 full_loop_core (single-DCT arm).
 void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index) {
     if (!ctx->fullLoopLeaves.estimateTransformFn || !ctx->fullLoopLeaves.quantizeInvQuantizeFn ||
@@ -5883,7 +6025,7 @@ void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::u
         if ((ctx->cflEnabled && ctx->cflCplxTh) ||
             (ctx->txShortcutChromaDetectorLevel && ctx->mdStage == kFlMdStage3 &&
              (ctx->txShortcutApplyPfOnCoeffs || ctx->useTxShortcutsMds3))) {
-            assert(0 && "P3-4 named gate: chroma_complexity_check_pred (chroma detector) is off");
+            chromaComplexityCheckPred(ctx, cand_bf, input_pic, input_cb_origin_in_index, 1 /*use_var*/);
         }
         const std::uint16_t cb_qindex = ctx->qp_index;
         bool cfl_performed = false;

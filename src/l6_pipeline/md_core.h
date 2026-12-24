@@ -1160,6 +1160,16 @@ void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, st
 // callables are ctx->predTable[0/1]).
 void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index);
 
+// product_coding_loop.c:5941-:6260 chroma_complexity_check_pred (the chroma
+// detector: sets ctx->chroma_complexity / cfl_complexity from SAD+variance).
+// The BlockLocation*'s input_origin_index (luma) folds to the same
+// blk_org_x + blk_org_y * y_stride derivation fullLoopCore uses for its
+// input_origin_index; the input_cb_origin_in_index rides as the parameter.
+// use_var == 1 selects the SAD+variance path (the full_loop_core call site);
+// use_var == 0 selects SAD only (the light_pd1 call site).
+void chromaComplexityCheckPred(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                               std::uint32_t input_cb_origin_in_index, std::uint8_t use_var);
+
 // product_coding_loop.c:2021-:2190 md_nsq_motion_search. The pcs walls
 // thread: pa_me_data max_refs/max_l0/max_cand, enable_me_8x8/16x16,
 // max_number_of_pus_per_sb (= SQUARE_PU_COUNT, resource_coordination_
