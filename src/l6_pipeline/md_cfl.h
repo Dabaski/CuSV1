@@ -14,8 +14,9 @@
 // l16_rdo/rate_est.{h,cpp} (getIntraUvFastRate); the Section 16 cfl_uvrate
 // rows replay against that landed function.
 //
-// The driver functions cfl_prediction / check_best_indepedant_cfl stay gated
-// in md_core.cpp fullLoopCore (P3-4 named gates) and are the P3-8b scope.
+// The driver functions cfl_prediction / check_best_indepedant_cfl are wired into
+// md_core.cpp fullLoopCore (the P3-4 named gates were replaced by the landed P3-8b
+// calls). The chroma_detector assert at the pre-CFL chromaComplexity block stays P3-4.
 // Named deviations: the hbd twins fold off (SVT_EFFECTIVE_HBD_MD == 0), and
 // the CFL alpha / intra-uv rate families are fixture fillers in the Section 16
 // oracle rows (the real default-derived tables are the l16_rdo bridge's).

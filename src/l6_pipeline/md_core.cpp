@@ -1,6 +1,7 @@
 // l6_pipeline::mdc - see md_core.h for the carrier conventions and the
 // park list.
 #include "md_core.h"
+#include "md_cfl.h"
 
 #include <algorithm>
 #include <cassert>
@@ -5889,7 +5890,12 @@ void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::u
         if (!ctx->cflCplxTh || ctx->chromaComplexity == kFlComponentChroma) {
             if (!is_inter && ctx->mdStage == kFlMdStage3 && ctx->cflEnabled &&
                 std::max<std::uint32_t>(ctx->geom.bheight, ctx->geom.bwidth) <= 32) {
-                assert(0 && "P3-4 named gate: cfl_prediction is P3-8");
+                // Test CFL: recon luma + form pred_buf_q3, loop over alphas and
+                // find the best CFL params, compare CFL cost to the best non-CFL
+                // chroma mode and select best.
+                cflPrediction(ctx, cand_bf, input_pic, input_cb_origin_in_index, 0);
+                cfl_performed = true;
+                ctx->cfl_prediction_fired = 1;
             }
         }
         if (!is_inter) {
@@ -5907,7 +5913,17 @@ void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::u
         svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, kFlComponentChroma, cb_qindex,
                          cb_full_distortion, cr_full_distortion, &cb_coeff_bits, &cr_coeff_bits, true);
         if (cfl_performed) {
-            assert(0 && "P3-4 named gate: check_best_indepedant_cfl is P3-8");
+            // If CFL is performed, check independent chroma vs. CFL. If independent
+            // chroma data is unavailable, update the chroma fast rate, since the rate
+            // computed at MDS0 assumes UV_DC_PRED is used.
+            if (ctx->indUvAvail) {
+                checkBestIndependentCfl(ctx, cand_bf, input_pic, input_cb_origin_in_index, 0,
+                                        static_cast<std::uint8_t>(cb_qindex),
+                                        cb_full_distortion, cr_full_distortion,
+                                        &cb_coeff_bits, &cr_coeff_bits);
+            } else {
+                cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
+            }
         }
     }
     cand_bf->block_has_coeff = (cand_bf->y_has_coeff || cand_bf->u_has_coeff || cand_bf->v_has_coeff) ? 1 : 0;

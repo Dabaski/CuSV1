@@ -634,6 +634,7 @@ struct FlCtx {
     std::uint32_t txb_itr;
     std::uint32_t txb_1d_offset;
     std::uint8_t cflCplxTh;                 // ctx->cfl_ctrls.cplx_th
+    std::uint8_t cfl_prediction_fired;      // P3-8b wiring sentinel: fullLoopCore sets true each time cfl_prediction is called
     std::uint8_t needHbdCompMds3;           // ctx->need_hbd_comp_mds3
     std::uint8_t isSubresSafe;              // ctx->is_subres_safe
     std::uint8_t mimicOnlyTx4x4;            // pcs->mimic_only_tx_4x4
