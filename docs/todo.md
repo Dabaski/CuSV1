@@ -3580,21 +3580,43 @@ shipped feature set (mono/color intra streams).
   slice (RED->GREEN) or the arm stays parked as a documented real gate.
   The pinned default forces TXT off / DCT-only (inter_decision.cpp:2199,
   :2202), so the arm never fires in the pinned build.
-- **cp5 ASan pass (PARTIAL, named finding).** The `AV1_ASAN` CMake option
-  (off by default; MSVC `/Zi /fsanitize=address` + the ASan runtime DLL copied
-  next to the binary; GCC/Clang `-fsanitize=address -g`) is wired (commit
-  7befca8). The ASan build caught a real OOB read in the super_res tests
-  (`convolveHorizRs` / `highbdConvolveHorizRs` both do `src -= 3` - the function
-  reads 3 elements left of the input, the reference's caller passes input - 1
-  and provides 5 border columns - but the tests passed `src.data()` with no
-  left slack). The tests were fixed (allocate the src buffer with 3 elements of
-  left slack; pass `src.data() + 3`). Verified: minimal doctest ASan test
-  passes (1/1); the l10_filters test passes 531/531 under the Release
-  (non-ASan) build. The l10_filters ASan binary STILL crashes in the doctest
-  internal code (`ConsoleReporter::file_line_to_stream`, heap-buffer-overflow)
-  when the full suite runs - a doctest-internal issue, not a port bug,
-  uninvestigated. The l10 ASan run (cd9e52b) was clean with a different setup.
-  The full ASan pass is NOT complete.
+- **cp5 ASan pass (l10_filters clean; full-repo ASan not yet run).** The
+  `AV1_ASAN` CMake option (off by default; MSVC `/Zi /fsanitize=address` + the
+  ASan runtime DLL copied next to the binary; GCC/Clang
+  `-fsanitize=address -g`) is wired (commit 7befca8). The ASan build caught a
+  real OOB read in the super_res tests (`convolveHorizRs` /
+  `highbdConvolveHorizRs` both do `src -= 3` - the function reads 3 elements
+  left of the input, the reference's caller passes input - 1 and provides 5
+  border columns - but the tests passed `src.data()` with no left slack). The
+  tests were fixed (allocate the src buffer with 3 elements of left slack;
+  pass `src.data() + 3`).
+  **CORRECTION 2026-12-25.** The earlier record called the remaining
+  l10_filters full-suite crash a doctest-internal issue. That was wrong: the
+  optimized Release-ASan stack was misattributed. Re-running the same suite
+  under the Debug ASan binary gave accurate symbols and exposed three
+  test-fixture defects, all fixed on 2026-12-25:
+  - `test_corner_match.cpp` "computeVariance: extremes 0/255": the loop
+    started x/y at 6 while matchSz 16 has by2 = 7, so `computeVariance` read
+    one row/column before the 32x32 buffer. The loop now starts at by2 + 1
+    and stays inside the right/bottom edge.
+  - `test_restoration_savers.cpp`: the searchWienerFinish and
+    searchRestTypeFinish fixtures left `rsc.cm` null; the Debug assert reads
+    `cm->wnFilterCtrls.filterTapLvl`. Both fixtures now set a `RestCm` with
+    `filterTapLvl = 1`.
+  - `test_super_res.cpp` multi-tile upscaleNormativeRows: the highbd path
+    reads uint16 elements over a tile x extent up to 128 pixels, but the
+    source buffer was only `rows * srcStride` bytes (208 B with slack); it is
+    now `rows * srcStride * 2 + 16 + 64`. Also, denom 17 with those grid
+    `miCols` produces a negative `dstWidth` for later tiles (invalid geometry;
+    the reference has the same precondition), so denom 17 is omitted from that
+    multi-tile enumeration.
+  **Verified 2026-12-25:** Debug ASan `av1_l10_filters_tests.exe` full suite:
+  531/531 test cases, 144,585 assertions, exit 0. Release non-ASan
+  l10_filters passes; full Release CTest 22/23 with only l19_encoder red
+  (the deliberate restoration-descope WIP in
+  `src/l19_encoder/forced_inter_driver.cpp`). No CuPort section was needed for
+  this fix. The full ASan pass is still not complete: only l10_filters has
+  been built and run with ASan.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

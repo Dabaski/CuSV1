@@ -253,8 +253,14 @@ TEST_CASE("computeVariance: extremes 0/255 and the flat window") {
     }
     const std::uint8_t matchSzs[] = {3, 5, 8, 16};
     for (std::uint8_t matchSz : matchSzs) {
-        for (int y = 6; y < 26; y += 4) {
-            for (int x = 6; x < 26; x += 4) {
+        const int by2 = (matchSz - 1) / 2;
+        // The computeVariance window reads [x-by2, x+by2] and the same in y.
+        // matchSz 16 has by2 = 7, so starting at 6 read one row/column before
+        // the 32x32 allocation (ASan heap-buffer-overflow, 2026-12-25). Start
+        // at by2+1 and stop before the right/bottom edge, as the other
+        // computeVariance range cases already do.
+        for (int y = by2 + 1; y + by2 < height - 1; y += 4) {
+            for (int x = by2 + 1; x + by2 < width - 1; x += 4) {
                 CHECK(cm::computeVariance(im.data(), stride, x, y, matchSz) ==
                       oracleComputeVariance(im.data(), stride, x, y, matchSz));
             }

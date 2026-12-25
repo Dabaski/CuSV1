@@ -1688,6 +1688,12 @@ TEST_CASE("searchWienerFinish three outcomes") {
     P::RestSearchCtxt rsc{};
     rsc.x = &mb;
     rsc.plane = 0;
+    // searchWienerFinish's debug assert reads cm->wnFilterCtrls.filterTapLvl.
+    // The fixture used to leave rsc.cm null: Release compiled the assert out
+    // and passed, while the Debug ASan build dereferenced null (2026-12-25).
+    P::RestCm cm{};
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    rsc.cm = &cm;
     P::RestUnitSearchInfo rusi[1];
     P::RestUnitSearchInfo rusiPic[1];
     rsc.rusi = rusi;
@@ -1822,6 +1828,7 @@ TEST_CASE("searchRestTypeFinish dispatches and costs") {
     mb.wienerRestoreCost[1] = 96;
 
     P::RestCm cm{};
+    cm.wnFilterCtrls.filterTapLvl = 1;  // searchWienerFinish debug assert
     cm.subsamplingX = 0;
     cm.subsamplingY = 0;
     cm.rstInfo[0].unitsPerTile = 1;

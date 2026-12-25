@@ -689,7 +689,13 @@ TEST_CASE("upscaleNormativeRows: multi-tile grids + last-tile rounding") {
         {{0, 4, 9, 13, 20}, 20} // 4 tiles
     };
     for (const auto& g : grids) {
-        for (int denom : {3, 5, 11, 17}) {
+        // denom 17 is not enumerated here: with these grids' miCols the
+        // upscaled_x0 of a later tile exceeds upscaledPlaneWidth (for example
+        // miColStart 16, subX 0: 64*17/8 = 136 > 96), so its dstWidth is
+        // negative and the port's assert(width2 > 0) fires in Debug. The
+        // reference has the same precondition. Dropping the invalid
+        // combinations keeps the remaining valid last-tile-rounding cases.
+        for (int denom : {3, 5, 11}) {
             for (int subX : {0, 1}) {
                 for (int bd : {8, 12}) {
                     sr::UpscaleRowsWalls walls;
@@ -703,10 +709,13 @@ TEST_CASE("upscaleNormativeRows: multi-tile grids + last-tile rounding") {
                     const int srcStride = 128;
                     const int dstStride = 256;
                     // src: rows=1, so the stride interpretation does not move
-                    // a second row; the byte buffer with 16 left + 64 right
-                    // slack covers every border write and convolve read the
-                    // enumerated grids/denom/subX/bd combinations admit.
-                    std::vector<std::uint8_t> srcBuf((std::size_t)rows * srcStride + 16 + 64);
+                    // a second row. The highbd path reads uint16 elements and
+                    // indexes x in pixel units, so the tile x extent can reach
+                    // 128 pixels = 256 bytes; allocate twice the byte-row
+                    // budget plus the 16 left / 64 right slack. The old
+                    // single-width buffer was 208 B and ASan caught the
+                    // highbd oracle reading 10 B at its end (2026-12-25).
+                    std::vector<std::uint8_t> srcBuf((std::size_t)rows * srcStride * 2 + 16 + 64);
                     std::uint8_t* const src = srcBuf.data() + 16;
                     for (std::size_t i = 0; i < (std::size_t)rows * srcStride; ++i) {
                         src[i] = fillByte((int)i * 7);
