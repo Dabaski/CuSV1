@@ -1943,5 +1943,115 @@ bool warpedMotionParameters(const WmSampleInfo* wmSampleInfo, const MacroBlockD&
     return apply_wm;
 }
 
+// --- A3 (mi-map mutation quartet): the walled two  -----------------------
+// adaptive_mv_pred.c:1459-1490 svt_aom_update_mi_map_enc_dec, verbatim (the
+// walls threaded: blk_ptr -> BlkStructWindow&, ctx -> MiMapCtx, pcs ->
+// PpcsWindow, the segmentation/palette deps -> dispatch params). Updates only the
+// top-left mi block of the partition. No interintra/palette/seg logic beyond
+// the two named branches. In the non-RTC default tree, the effective macros fold
+// to identity (EbConfigMacros.h:292-295 : CONFIG_ENABLE_HIGH_BIT_DEPTH=1), so
+// SVT_EFFECTIVE_BIT_DEPTH(ctx->encoder_bit_depth) == ctx->encoder_bit_depth and
+// SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == ctx->hbd_md.
+void updateMiMapEncDec(BlkStructWindow& blk, const MiMapCtx& ctx, const PpcsWindow& ppcs,
+                       GetSpatialSegPredictionFn getSpatialSegPrediction,
+                       UpdateSegmentationMapFn updateSegmentationMap) {
+    MbModeInfo* mbmi = blk.av1xd->mi[0];
+    mbmi->block_mi.skip      = blk.block_has_coeff ? 0 : 1;
+    mbmi->block_mi.skip_mode = blk.block_mi.skip_mode;
+
+    if (ppcs.frm_hdr.segmentation_enabled) {
+        const std::int32_t blk_org_x = ctx.blk_org_x;
+        const std::int32_t blk_org_y = ctx.blk_org_y;
+        if (!blk.block_has_coeff) {
+            int cdf_num;
+            blk.segment_id = static_cast<std::uint8_t>(
+                getSpatialSegPrediction(*blk.av1xd, static_cast<std::uint32_t>(blk_org_x),
+                                        static_cast<std::uint32_t>(blk_org_y), &cdf_num));
+        }
+        updateSegmentationMap(static_cast<BlockSize>(ctx.bsize), static_cast<std::uint32_t>(blk_org_x),
+                              static_cast<std::uint32_t>(blk_org_y), blk.segment_id);
+        mbmi->segment_id = blk.segment_id;
+    }
+
+    // The palette mi-map update is the only 10-bit / 8-bit-MD branch: it copies
+    // the Y-part colors (PALETTE_MAX_SIZE) into the mbmi for entropy coding
+    // (adaptive_mv_pred.c:1481-1489).
+    if (ctx.encoder_bit_depth > 8 && ctx.hbd_md == 0) {
+        if (mbmi->palette_mode_info.palette_size) {
+            memcpy(mbmi->palette_mode_info.palette_colors, blk.palette_info->palette_colors,
+                   sizeof(mbmi->palette_mode_info.palette_colors[0]) * kPaletteMaxSize);
+        }
+    }
+}
+
+// adaptive_mv_pred.c:1541-1592 svt_aom_update_mi_map, verbatim (the walls threaded:
+// pcs -> MiGrid + PpcsWindow, blk_ptr -> BlkStructWindow&, ctx -> MiMapCtx; the
+// segmentation/palette deps -> dispatch params). Composes the in-layer
+// copyMiMapGrid for the trailing grid write. The reference's
+// assert(IMPLIES(blk_ptr->block_mi.is_interintra_used, block_mi->ref_frame[1] ==
+// INTRA_FRAME)) at :1576 is a debug-only contract check; the port carries no live
+// asserts (the amvp.cpp convention), so it is a comment at the call site.
+void updateMiMap(const MiGrid& grid, const PpcsWindow& ppcs, BlkStructWindow& blk,
+                 const MiMapCtx& ctx, const PartitionType part, const BlockSize bsize,
+                 const int mi_row, const int mi_col,
+                 GetSpatialSegPredictionFn getSpatialSegPrediction,
+                 UpdateSegmentationMapFn updateSegmentationMap,
+                 AllowPaletteFn allowPalette) {
+    const std::uint32_t mi_stride = static_cast<std::uint32_t>(grid.mi_stride);
+    const int blk_org_y = mi_row << kMiSizeLog2;
+    const int blk_org_x = mi_col << kMiSizeLog2;
+    const int bwidth    = kBlockSizeWide[bsize];
+    const int bheight   = kBlockSizeHigh[bsize];
+
+    const std::int32_t offset = mi_row * static_cast<std::int32_t>(mi_stride) + mi_col;
+
+    // Reset the mi_grid (needs to be done here in case it was changed for NSQ blocks during MD
+    // - svt_aom_init_xd()); mip offset may differ from the grid offset when 4x4 blocks are disallowed
+    const std::int32_t mip_offset =
+        (mi_row >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) *
+            (static_cast<std::int32_t>(mi_stride) >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) +
+        (mi_col >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames));
+    grid.mi_grid_base[offset] = grid.mip + mip_offset;
+
+    MbModeInfo* mbmi = *(grid.mi_grid_base + offset);
+    BlockModeInfo* block_mi = &(mbmi->block_mi);
+
+    // copy mbmi data
+    memcpy(block_mi, &blk.block_mi, sizeof(BlockModeInfo));
+
+    if (allowPalette(ppcs.palette_level, bsize)) {
+        mbmi->palette_mode_info.palette_size = blk.palette_size[0];
+        memcpy(mbmi->palette_mode_info.palette_colors, blk.palette_info->palette_colors,
+               sizeof(mbmi->palette_mode_info.palette_colors[0]) * kPaletteMaxSize);
+    } else {
+        mbmi->palette_mode_info.palette_size = 0;
+    }
+
+    mbmi->bsize     = bsize;
+    mbmi->partition = part;
+    // assert(IMPLIES(blk.block_mi.is_interintra_used, block_mi->ref_frame[1] == kIntraFrame))
+    //   - debug-only; the port carries no live asserts (the amvp.cpp convention).
+
+    if (ctx.bypass_encdec && ppcs.frm_hdr.segmentation_enabled) {
+        if (!blk.block_has_coeff) {
+            // predict and update segment id if current coding block has no coeff
+            int cdf_num;
+            blk.segment_id = static_cast<std::uint8_t>(
+                getSpatialSegPrediction(*blk.av1xd, static_cast<std::uint32_t>(blk_org_x),
+                                        static_cast<std::uint32_t>(blk_org_y), &cdf_num));
+        }
+        // update segment id map so svt_av1_get_spatial_seg_prediction() can use the map to predict segment id.
+        updateSegmentationMap(bsize, static_cast<std::uint32_t>(blk_org_x),
+                              static_cast<std::uint32_t>(blk_org_y), blk.segment_id);
+        mbmi->segment_id = blk.segment_id;
+    }
+
+    // The data copied into each mi block is the same; copy the data from the blk_ptr
+    // only for the first block_mi then point the remaining blocks at the first block_mi.
+    copyMiMapGrid(grid.mi_grid_base + offset, mi_stride,
+                  static_cast<std::uint8_t>(bheight >> kMiSizeLog2),
+                  static_cast<std::uint8_t>(bwidth >> kMiSizeLog2));
+}
+
 }  // namespace amvp
 }  // namespace motion

@@ -33,12 +33,17 @@
 //   :1908-:2000 svt_aom_is_dv_valid                       85 nb
 //   :2002-:2038 ref-mv-from-stack + find-best             35 nb
 //   (= 1,523 nb ported)
-// PARKED (named, spans + nb + reason) - the W24 remainder:
-//   :1459-:1490 svt_aom_update_mi_map_enc_dec         29 nb - BlkStruct /
-//     segmentation (l7 entropy.cpp:1113/:1130) / palette mi-map mutation
-//     walls; l5 cannot link l7/l9 (grep-verified 2026-12-08).
-//   :1541-:1592 svt_aom_update_mi_map                 46 nb - same walls.
-//   (= 75 nb parked.)
+// RESOLVED in A3 (the mi-map mutation quartet): the two walled functions of the
+// quartet, threaded as lean carriers + dispatch function pointers (the S4b
+// precedent - l5 cannot link l7/l9 for the segmentation/palette deps):
+//   :1459-:1490 svt_aom_update_mi_map_enc_dec         29 nb - A3 (the
+//     BlkStruct/MiMapCtx/PpcsWindow carriers; segmentation via GetSpatial
+//     *SegPredictionFn + UpdateSegmentationMapFn dispatch).
+//   :1541-:1592 svt_aom_update_mi_map                 46 nb - A3 (the MiGrid /
+//     PpcsWindow / BlkStructWindow / MiMapCtx carriers; palette allow via
+//     AllowPaletteFn dispatch; the grid write composed via copyMiMapGrid).
+//   (= 75 nb landed; the two clean utilities copy_mi_map_grid_c / get_mbmi
+//   landed in W24 as copyMiMapGrid / getMbmi and are not re-ported.)
 // RESOLVED in W24 (was AMVP1-parked, now landed):
 //   :1038-:1123 svt_aom_init_xd                       74 nb - S2 (W24), the
 //     MiGrid carrier: the port writes through the caller-owned grid, does not
@@ -268,20 +273,39 @@ struct TileInfo {
 };
 
 // BlockModeInfo (block_structures.h:36-95): the consumed surface - mode,
-// mv[2], ref_frame[2] and the use_intrabc bit is_inter_block reads
-// (CONFIG_ENABLE_INTRA_BC=1 in the default tree, block_structures.h:118-122).
+// mv[2], ref_frame[2], use_intrabc and the skip/skip_mode bits the mi-map
+// mutation quartet (A3) reads/writes (:1462-1464/:1575-1592).
 struct BlockModeInfo {
     int mode;
     Mv mv[2];
     int ref_frame[2];
     unsigned use_intrabc : 1;
+    std::uint8_t skip;      // block_structures.h:87 (1-bit in the reference; plain byte here)
+    std::uint8_t skip_mode; // block_structures.h:92
 };
 
-// MbModeInfo (block_structures.h:97-104): block_mi + bsize + partition.
+// definitions.h:380: PALETTE_MAX_SIZE = 8.
+constexpr std::int32_t kPaletteMaxSize = 8;
+
+// definitions.h:1898-1903 PaletteLumaModeInfo (Y only): the Y-part palette_colors
+// (PALETTE_MAX_SIZE) + the palette_size. The port consumes exactly this window.
+struct PaletteLumaModeInfo {
+    std::uint16_t palette_colors[kPaletteMaxSize];
+    std::uint8_t  palette_size;
+};
+
+// MbModeInfo (block_structures.h:97-104): block_mi + bsize + partition +
+// segment_id + palette_mode_info. The segment_id / palette_mode_info fields are
+// the A3 (mi-map mutation quartet) additions - appended after the landed
+// block_mi/bsize/partition (append-only; the warped_motion append precedent), so
+// the existing consumers (initXd / copyMiMapGrid / getMbmi / warped_motion) are
+// unaffected. cdef_strength is NOT consumed by the quartet and stays out.
 struct MbModeInfo {
     BlockModeInfo block_mi;
     int bsize;
     int partition;
+    std::uint8_t segment_id;
+    PaletteLumaModeInfo palette_mode_info;
 };
 
 // MacroBlockD (coding_unit.h:61-106 window): every field a ported span reads.
@@ -402,6 +426,62 @@ struct MiGrid {
     std::int32_t mi_stride;     // pcs.h:307
     std::uint8_t disallow_4x4_all_frames;  // pcs.h:310
     std::uint8_t disallow_8x8_all_frames;  // pcs.h:311
+};
+
+// ---------------------------------------------------------------------------
+// A3 (mi-map mutation quartet): the lean walls threaded for the two
+// non-clean functions (the "walled two" of the quartet) -
+//   svt_aom_update_mi_map_enc_dec (:1459-1490)  - BlkStruct window + MiMapCtx + PpcsWindow
+//   svt_aom_update_mi_map          (:1541-1592)  - MiGrid + PpcsWindow + BlkStruct window + MiMapCtx
+// No full struct ports: each wall carries only the fields the quartet consumes
+// (the RE8A DeblockContext precedent). The cross-layer deps (segmentation +
+// palette allow) are threaded as caller-supplied dispatch function pointers
+// (the S4b precedent - the l7/l13 impl lives in another layer; the production
+// caller supplies an adapter, the integration follow-up the lead owns).
+// ---------------------------------------------------------------------------
+
+// PaletteInfo (coding_unit.h:182 / definitions.h:1911-1914): the Y-part colors
+// the quartet reads (PALETTE_MAX_SIZE) + the palette_size. The reference struct
+// carries 3*PALETTE_MAX_SIZE colors (Y+UV) but the quartet only ever copies the
+// Y part, so the carrier stays lean (Y part only).
+struct PaletteInfo {
+    std::uint16_t palette_colors[kPaletteMaxSize];
+};
+
+// The FrameHeader window (ppcs->frm_hdr.segmentation_params.segmentation_enabled).
+struct FrameHeaderWindow {
+    bool segmentation_enabled;  // pcs.h:751 FrameHeader -> segmentation_params.h
+};
+
+// The PictureParentControlSet window the quartet reads: palette_level + the
+// segmentation_enabled flag. Flattened from ppcs (the L5 PSC precedent).
+struct PpcsWindow {
+    FrameHeaderWindow frm_hdr;
+    int palette_level;          // pcs.h:970 (uint8_t in the reference)
+};
+
+// The BlockStruct window the quartet reads/writes (blk_ptr). The port does not
+// own it; the caller threads it by reference and the enc_dec path writes
+// segment_id through it. av1xd is the MacroBlockD the reference reads
+// blk_ptr->av1xd->mi[0] from.
+struct BlkStructWindow {
+    MacroBlockD* av1xd;                // blk_ptr->av1xd
+    bool block_has_coeff;              // blk_ptr->block_has_coeff (1 bit)
+    BlockModeInfo block_mi;            // blk_ptr->block_mi
+    std::uint8_t segment_id;           // blk_ptr->segment_id (written by the two quartet fns)
+    std::uint8_t palette_size[2];      // blk_ptr->palette_size[2] (only [0] is consumed)
+    const PaletteInfo* palette_info;   // blk_ptr->palette_info (caller-owned; read when palette_size>0)
+};
+
+// The ModeDecisionContext window the quartet reads (blk_org_x/y, blk_geom->bsize,
+// encoder_bit_depth, hbd_md, bypass_encdec).
+struct MiMapCtx {
+    std::uint16_t blk_org_x;        // ctx->blk_org_x
+    std::uint16_t blk_org_y;        // ctx->blk_org_y
+    std::int32_t bsize;             // ctx->blk_geom->bsize (BlockSize index)
+    std::uint8_t encoder_bit_depth; // ctx->encoder_bit_depth
+    std::uint8_t hbd_md;            // ctx->hbd_md
+    bool bypass_encdec;             // ctx->bypass_encdec
 };
 
 // ---------------------------------------------------------------------------
@@ -717,6 +797,49 @@ bool warpedMotionParameters(const WmSampleInfo* wmSampleInfo, const MacroBlockD&
                             int bwidth, int bheight, int refFrame, WarpedMotionParams* wmParams,
                             std::uint8_t* numSamples, std::uint16_t lowerBandTh, std::uint16_t upperBandTh,
                             bool shutApprox, SelectSamplesFn selectSamples, FindProjectionFn findProjection);
+
+// ---------------------------------------------------------------------------
+// A3 (mi-map mutation quartet): the two walled functions of the quartet
+// (svt_copy_mi_map_grid_c + get_mbmi landed in W24 as copyMiMapGrid / getMbmi
+// and are NOT re-ported here). The cross-layer deps (segmentation + palette allow)
+// are threaded as dispatch function pointers (the S4b precedent).
+// ---------------------------------------------------------------------------
+
+// The segmentation dispatch seam (adaptive_mv_pred.c:25 / :4843). The reference
+// takes (pcs, xd, x, y, &cdf_num); the lean port threads the xd + origin + cdf_num
+// (the pcs-dependence stays in the caller-side adapter that bridges to l7).
+using GetSpatialSegPredictionFn = int (*)(const MacroBlockD& xd, std::uint32_t blk_org_x,
+                                         std::uint32_t blk_org_y, int* cdf_num);
+
+// The segmentation map-update dispatch seam (adaptive_mv_pred.c:27 / :4843).
+using UpdateSegmentationMapFn = void (*)(BlockSize bsize, std::uint32_t blk_org_x,
+                                         std::uint32_t blk_org_y, std::uint8_t segment_id);
+
+// The palette-allow dispatch seam (mode_decision.c:3384; the port threads the
+// flattened palette_level + the BlockSize the reference reads).
+using AllowPaletteFn = int (*)(int allow_palette, BlockSize bsize);
+
+// adaptive_mv_pred.c:1459-1490 svt_aom_update_mi_map_enc_dec, verbatim (the walls
+// threaded: blk_ptr -> BlkStructWindow&, ctx -> MiMapCtx, pcs -> PpcsWindow, the
+// segmentation deps -> dispatch params). Updates only the top-left mi block of the
+// partition. The palette-colors memcpy is the only 10-bit/8-bit-MD branch.
+void updateMiMapEncDec(BlkStructWindow& blk, const MiMapCtx& ctx, const PpcsWindow& ppcs,
+                       GetSpatialSegPredictionFn getSpatialSegPrediction,
+                       UpdateSegmentationMapFn updateSegmentationMap);
+
+// adaptive_mv_pred.c:1541-1592 svt_aom_update_mi_map, verbatim (the walls threaded:
+// pcs -> MiGrid + PpcsWindow, blk_ptr -> BlkStructWindow&, ctx -> MiMapCtx; the
+// segmentation/palette deps -> dispatch params). Composes the in-layer
+// copyMiMapGrid for the trailing grid write (:1591). The reference's
+// assert(IMPLIES(blk_ptr->block_mi.is_interintra_used, block_mi->ref_frame[1] ==
+// INTRA_FRAME)) at :1576 is a debug-only contract check (the amvp.cpp convention:
+// no live asserts); it is carried as a comment at the call site.
+void updateMiMap(const MiGrid& grid, const PpcsWindow& ppcs, BlkStructWindow& blk,
+                 const MiMapCtx& ctx, const PartitionType part, const BlockSize bsize,
+                 const int mi_row, const int mi_col,
+                 GetSpatialSegPredictionFn getSpatialSegPrediction,
+                 UpdateSegmentationMapFn updateSegmentationMap,
+                 AllowPaletteFn allowPalette);
 
 }  // namespace amvp
 }  // namespace motion
