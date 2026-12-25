@@ -27,8 +27,11 @@ using Fast9DetectFn = Xy* (*)(const std::uint8_t* im, int xsize, int ysize, int 
 using FreeFn = void (*)(void*);
 
 // svt_av1_fast_corner_detect (corner_detect.c:20-:31).
+// The wall (Fast9DetectFn) is kept as opt-in for tests; when it is unset
+// (detect == nullptr) the real port (fast9_detect::svtAomFast9DetectNonmax)
+// is used, and std::free is used for the returned buffer.
 int fastCornerDetect(const std::uint8_t* buf, int width, int height, int stride, int* points, int maxPoints,
-                     Fast9DetectFn detect, FreeFn freeFn);
+                     Fast9DetectFn detect = nullptr, FreeFn freeFn = nullptr);
 
 } // namespace corner_detect
 } // namespace l10_filters
