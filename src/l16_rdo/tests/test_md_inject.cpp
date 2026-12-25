@@ -567,7 +567,11 @@ TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
     ctrls.allowWarpedMotion = true;
     ctrls.wmEnabled = 1;
 
-    l16_rdo::InjNsWalls walls;
+    // Value-initialize: the driver function pointers are null (the test
+    // exercises the injected-write stand-ins) and flags are set below. An
+    // uninitialized walls struct passed garbage callbacks; Release happened
+    // to see zero, Debug ASan jumped to 0xffffcfc7ffffcfc7 (md_inject.cpp:80).
+    l16_rdo::InjNsWalls walls{};
     walls.iiSearchCalled = true;
     walls.wmRefineValid = 1;
     walls.wmParamsValid = 1;
@@ -4462,12 +4466,16 @@ namespace {
 
 using namespace l16_rdo;
 
-// Valid uniform icdf fixture: nsymbs symbols, terminator 0.
+// Valid uniform icdf fixture: nsymbs symbols, terminal 0 in the last of the
+// nsymbs row slots (the row has no extra trailing slot). The old loop wrote
+// nsymbs probabilities and put 0 at cdf[nsymbs], so getSyntaxRateFromCdf ran
+// one symbol past arithmetic CDF rows and indexed invMap[16] on the 16-symbol
+// ext-tx table (ASan global-buffer-overflow rate_est.cpp:805, 2026-12-25).
 void fillUniformCdf(l16_rdo::AomCdfProb* cdf, int nsymbs) {
-    for (int i = 0; i < nsymbs; ++i) {
-        cdf[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / (nsymbs + 1));
+    for (int i = 0; i < nsymbs - 1; ++i) {
+        cdf[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / nsymbs);
     }
-    cdf[nsymbs] = AOM_ICDF(CDF_PROB_TOP);
+    cdf[nsymbs - 1] = AOM_ICDF(CDF_PROB_TOP);
 }
 
 // Fill every cdf family of the syntax/token carries (uniform rows) so the
@@ -4585,26 +4593,31 @@ void fillAllNmvCtx(l16_rdo::NmvContext& c) {
 }  // namespace
 
 TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables with the slice and gate flags") {
-    l16_rdo::FcSyntaxCdfs syn;
+    // These CDF/table structs are hundreds of KB; as ASan-instrumented stack
+    // locals they exhausted the 1 MB Windows stack (ASan stack-overflow,
+    // 2026-12-25). Keep the same objects in static storage; each block memsets
+    // or fills them before use.
+    static l16_rdo::FcSyntaxCdfs syn;
     fillAllSyntaxCdfs(syn);
-    l16_rdo::FcTokenCdfs tok;
+    static l16_rdo::FcTokenCdfs tok;
     fillAllTokenCdfs(tok);
-    l16_rdo::NmvContext nmvc, ndvc;
+    static l16_rdo::NmvContext nmvc, ndvc;
     fillAllNmvCtx(nmvc);
     fillAllNmvCtx(ndvc);
-    // Uniform 2-symbol cdf: cuts 10922 / 21845 -> symbol-0 cost = costSymbol(10922),
-    // terminator = costSymbol(10923). Uniform 16-symbol: first cut 32768/17 = 1927.
-    const std::int32_t cost2 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)10922);
-    const std::int32_t cost16 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)1927);
+    // Uniform 2-symbol Table CDF: cut at half 32768/2 = 16384 for both
+    // symbol-0 and the terminal step. Uniform 16-symbol: first cut 32768/16
+    // = 2048. (The old fill wrote 17-slot rows and cost 810/2093.)
+    const std::int32_t cost2 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)16384);
+    const std::int32_t cost16 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)2048);
     const std::int32_t poison = (std::int32_t)0xAAAAAAAA;
 
     // (1) inter frame, all flags 0, coefficients enabled: the syntax inter
     // block and the token tables fill; the MV tables fill the non-approx arm;
     // the intrabc dv tables stay poison (allow_intrabc = 0).
     {
-        l16_rdo::MdRateEstimationContext me;
+        static l16_rdo::MdRateEstimationContext me;
         std::memset(&me, 0xAA, sizeof(me));
-        l16_rdo::NmvRateCtx mv;
+        static l16_rdo::NmvRateCtx mv;
         std::memset(&mv, 0xAA, sizeof(mv));
         l16_rdo::FrameRateTableIn in{};
         in.isISlice = false;
@@ -4638,9 +4651,9 @@ TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables 
     // keep the poison); the MV zero-fill arm runs and returns before the
     // intrabc dv branch even with allow_intrabc = 1.
     {
-        l16_rdo::MdRateEstimationContext me;
+        static l16_rdo::MdRateEstimationContext me;
         std::memset(&me, 0xAA, sizeof(me));
-        l16_rdo::NmvRateCtx mv;
+        static l16_rdo::NmvRateCtx mv;
         std::memset(&mv, 0xAA, sizeof(mv));
         l16_rdo::FrameRateTableIn in{};
         in.isISlice = true;
@@ -4651,12 +4664,11 @@ TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables 
         l16_rdo::initFrameRateTables(in, &me, &syn, &tok, &mv, &nmvc, &ndvc);
         CHECK(me.initialized == true);
         CHECK(me.compInterFacBits[0][0] == poison);
-        // is_i_slice = true skips the inter block: intra_inter is not filled.
-        // The intra section's intrabc row terminator lands on
-        // intraInterFacBits[0][0] (intrabc declared right before intra_inter on
-        // both sides; the reference's is_i_slice = true path leaves it as the
-        // intrabc terminator too - allow_intrabc = 1 here).
-        CHECK(me.intraInterFacBits[0][0] == l16_rdo::costSymbol((l16_rdo::AomCdfProb)10923));
+        // is_i_slice = true skips the inter block: intra_inter stays poison.
+        // The allow_intrabc=1 intra section fills intrabcFacBits from
+        // fc->intrabc_cdf (rate_est.cpp:1335-1336).
+        CHECK(me.intraInterFacBits[0][0] == poison);
+        CHECK(me.intrabcFacBits[0] == l16_rdo::costSymbol((l16_rdo::AomCdfProb)16384));
         CHECK(me.wedgeIdxFacBits[3][0] == poison);
         CHECK(me.coeffFacBits[0][0].txbSkipCost[0][0] == poison);
         CHECK(mv.nmvVecCost[0] == 0);
@@ -4668,9 +4680,9 @@ TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables 
     // (3) high-precision MV + allow_intrabc: the stack selects the hp pair and
     // the dv tables fill from ndvc.
     {
-        l16_rdo::MdRateEstimationContext me;
+        static l16_rdo::MdRateEstimationContext me;
         std::memset(&me, 0xAA, sizeof(me));
-        l16_rdo::NmvRateCtx mv;
+        static l16_rdo::NmvRateCtx mv;
         std::memset(&mv, 0xAA, sizeof(mv));
         l16_rdo::FrameRateTableIn in{};
         in.isISlice = true;

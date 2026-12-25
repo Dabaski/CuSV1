@@ -945,7 +945,10 @@ TEST_CASE("l16_rdo isMeDataPresent scans the per-PU candidate list") {
     // mode_decision.c:193-212: direction 0 consults (ref0_list, ref_idx_l0),
     // direction 1 (ref1_list, ref_idx_l1), direction 2 both (:200-209).
     std::uint8_t totalCounts[4] = {2, 1, 0, 3};
-    MeCandidate cands[6] = {};
+    // totalCounts[3] == 3 scans candidate offsets 4,5,6 from meCandOffset=4;
+    // a 6-entry array made the third probe read one past the end (ASan
+    // stack-buffer-overflow at md_slices.cpp:587, 2026-12-25).
+    MeCandidate cands[7] = {};
     cands[1].direction = 0; cands[1].ref0List = 0; cands[1].refIdxL0 = 1;
     cands[2].direction = 2; cands[2].ref0List = 0; cands[2].refIdxL0 = 3;
     cands[2].ref1List = 1;  cands[2].refIdxL1 = 0;

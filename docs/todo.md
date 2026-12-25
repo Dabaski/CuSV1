@@ -3755,8 +3755,40 @@ shipped feature set (mono/color intra streams).
     cannot pre-screen without duplicating firstLevelCheckFast's outputs, so
     its golden loop is NDEBUG-only; Debug still checks the remaining golden
     suites.
-  Still open: l4_intra Debug ASan run did not finish. Not yet ASan-run:
-  l2, l6, l16-l19, cli.
+  After batch 5 still open: l4_intra Debug ASan run did not finish. Not yet
+  ASan-run: l2, l6, l16-l19, cli.
+  **Sixth ASan batch 2026-12-25 (l16_rdo in progress).** Debug ASan l16 is not
+  yet green; the full run now reaches the MV cost-table test after fixing the
+  following, all committed together with Release l16 green (457/457, 1.17 s):
+  - **Production fix** `md_inject.cpp:1132` compound global-motion branch:
+    av1RefFrameType carries the port's int32 twin but rf is
+    MvReferenceFrame[2] (int8_t[2]); casting it to const int32_t* made rf[1]
+    a 4-byte read one byte into a 2-byte object (ASan stack-buffer-overflow
+    at md_slices2.cpp:934). Widened to rfInt[2] like all other callers.
+  - `test_md_inject.cpp`: uninitialized `InjNsWalls walls` gave garbage
+    function-pointer call at md_inject.cpp:80 (value-initialized); uniform CDF
+    fixture wrote nsymbs probabilities plus a trailing terminal (valid row is
+    nsymbs slots with terminal in the last; getSyntaxRateFromCdf then indexed
+    invMap[16] past av1ExtTxInv, ASan rate_est.cpp:805); expected cost2/cost16
+    updated from the 17-slot values 810/2093 to the half/16th cuts 512/2048;
+    I-frame intrabc check now reads intrabcFacBits (intraInterFacBits is
+    correctly poison); huge CDF/table locals moved to static storage after an
+    ASan stack-overflow.
+  - `test_inter_ctx.cpp`: skip compound modes with rf1=-1 (gm[-1] was indexed
+    by both oracle and predicate).
+  - `test_inter_search.cpp`: the oracle's mv-cost branch now applies the same
+    [-MV_UPP, MV_UPP] clamp as production mvBitCost (corrupted-MV fixture
+    otherwise read far past the cost row).
+  - `test_md_slices.cpp`: isMeDataPresent fixture enlarged to 7 candidates for
+    totalCounts[3]=3 at meCandOffset=4.
+  - `test_mode_config.cpp`: full 128-wide TPL SB starts at x=0 on the 128-wide
+    aligned grid; using x=64 indexed the 8x8 cell buffer at columns 4..11.
+  - `test_rate_est.cpp`: valid eob range ends at 1024 (eob 1025 makes eob_pt
+    12, past eob_cost[2][11]); filter-intra loops/fixtures use modes 0..4 plus
+    the FILTER_INTRA_MODES=5 sentinel (7 indexed fimodeToIntradir[5]).
+  - Open next: Debug ASan stops at test_rate_est.cpp:3785 ->
+    buildNmvCostTable -> buildNmvComponentCostTable -> getSyntaxRateFromCdf
+    write at rate_est.cpp:807 (stack fixture still has a bad MV CDF row).
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

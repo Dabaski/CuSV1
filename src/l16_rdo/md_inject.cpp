@@ -1129,7 +1129,14 @@ void injectGlobalCandidates(InterInjectedCandidate* candArray, std::uint32_t* ca
                                                        (std::int32_t)miCol, (std::int32_t)miRow, 0);
             const Mv toInjMv1 = gmGetMotionVectorEncMd(gmParams1, allowHighPrecisionMv, bsize,  // :2722
                                                        (std::int32_t)miCol, (std::int32_t)miRow, 0);
-            const std::int32_t toInjectRefType = av1RefFrameType((const std::int32_t*)rf);  // :2728
+            // av1RefFrameType carries the port's int32 twin (md_slices2.h:
+            // 566); rf is MvReferenceFrame[2] = int8_t[2]. Casting it to
+            // const int32_t* made rf[1] a 4-byte read starting one byte into a
+            // 2-byte object (ASan stack-buffer-overflow at md_slices2.cpp:934
+            // via the compound global branch, 2026-12-25). Widen as the other
+            // callers do.
+            const std::int32_t rfInt[2] = {(std::int32_t)rf[0], (std::int32_t)rf[1]};
+            const std::int32_t toInjectRefType = av1RefFrameType(rfInt);  // :2728
             InterInjectedCandidate* cand = &candArray[candTotalCnt];    // :2730
             cand->useIntrabc = 0;                                       // :2731
             cand->skipModeAllowed = false;                              // :2732

@@ -790,8 +790,14 @@ MotionOracleOut obmcOracle(const ObmcRefineCtx& c, const InterInjectedCandidate&
         const std::int16_t dx = (std::int16_t)(best.x - refMv.x);
         const std::int16_t dy = (std::int16_t)(best.y - refMv.y);
         const std::int32_t jn = (dx == 0 ? (dy == 0 ? 0 : 2) : (dy == 0 ? 1 : 3));
-        const std::int32_t c0 = c.nmvCostStack[0][dy];
-        const std::int32_t c1 = c.nmvCostStack[1][dx];
+        // The real mvBitCost clamps the difference to [-MV_UPP, MV_UPP]
+        // (MV_UPP = 1 << 14 = 16384) before indexing the cost rows. The
+        // oracle skipped that clamp, so the corrupted-MV fixture (MV 20000)
+        // indexed far outside the table (ASan access-violation, 2026-12-25).
+        const std::int32_t cy = dy < -16384 ? -16384 : (dy > 16384 ? 16384 : (std::int32_t)dy);
+        const std::int32_t cx = dx < -16384 ? -16384 : (dx > 16384 ? 16384 : (std::int32_t)dx);
+        const std::int32_t c0 = c.nmvCostStack[0][cy];
+        const std::int32_t c1 = c.nmvCostStack[1][cx];
         const std::int32_t cost = c.nmvVecCost[jn] + c0 + c1;
         out.rateMv = (int)((cost * 108 + 64) >> 7);
     }

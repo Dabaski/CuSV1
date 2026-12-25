@@ -6123,7 +6123,12 @@ TEST_CASE("get_sb_tpl_intra_stats - the gate + the walk over all dispensers, vs 
                 pcs.sbGeomHeight = 64;
                 pcs.tplBestModes = modes.data();
                 SbTplCtx ctx;
-                ctx.sbOriginX = 64;
+                // A full 128-wide SB starts at x=0 on the 128-wide grid; the
+                // half 64-wide SB starts at x=64. Keeping x=64 for sbW=128
+                // indexed the 8x8 cell grid at columns 4..11 (ASan
+                // heap-buffer-overflow at mode_config.cpp:6568, 2026-12-25).
+                const uint32_t sbOx = sbW == 128 ? 0u : 64u;
+                ctx.sbOriginX = sbOx;
                 ctx.sbOriginY = 64;
 
                 OracleTpl o;
@@ -6142,7 +6147,7 @@ TEST_CASE("get_sb_tpl_intra_stats - the gate + the walk over all dispensers, vs 
                 uint8_t maxIn = 0xEE;
                 const bool got = getSbTplIntraStats(pcs, ctx, &ang, &maxIn, &cnt);
                 int eAng; uint8_t eMax; int eCnt;
-                const bool want = oracleSbTpl(o, 64, 64, &eAng, &eMax, &eCnt);
+                const bool want = oracleSbTpl(o, sbOx, 64, &eAng, &eMax, &eCnt);
                 CHECK(got == want);
                 if (want) {
                     CHECK(ang == eAng);

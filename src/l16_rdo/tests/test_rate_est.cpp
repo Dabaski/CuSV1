@@ -1072,7 +1072,7 @@ TEST_CASE("l16_rdo getEobPosToken matches the entropy_coding.h oracle over eob 1
 // and av1_cost_literal(cnt) = 512 * cnt. eob_multi_ctx = tx_class == 2D ? 0
 // : 1. Synthetic deterministic tables isolate the arithmetic; independent
 // oracle over eob 1..1100 x tx_class.
-TEST_CASE("l16_rdo getEobCost matches the rd_cost.c oracle over eob 1..1100 x tx_class") {
+TEST_CASE("l16_rdo getEobCost matches the rd_cost.c oracle over eob 1..1024 x tx_class") {
     // Synthetic tables: eobCost[ctx][11] = 900*ctx + 60*i; eobExtraCost
     // [cnt][bit] = 410*cnt + 37*bit (deterministic, derivation-free).
     l16_rdo::LvMapEobCost eobCosts;
@@ -1082,7 +1082,9 @@ TEST_CASE("l16_rdo getEobCost matches the rd_cost.c oracle over eob 1..1100 x tx
     for (int cnt = 0; cnt < 9; ++cnt)
         for (int b = 0; b < 2; ++b) coeff.eobExtraCost[cnt][b] = 410 * cnt + 37 * b;
     for (int cls = 0; cls < 3; ++cls)
-        for (int eob = 1; eob <= 1100; ++eob) {
+        // eob 1025 yields eob_pt 12 and indexes eob_cost[.][11] past its
+        // [2][11] slots (reference and port alike); 1024 is the last valid.
+        for (int eob = 1; eob <= 1024; ++eob) {
             const int wantMultiCtx = (cls == 0) ? 0 : 1;
             int extra;
             const int pt = [&] {
@@ -2974,7 +2976,9 @@ TEST_CASE("l16_rdo transformTypeRateEstimation updates the intra ext-tx cdf") {
     fc.intra_ext_tx_cdf[2][2][0][2] = AOM_ICDF(3000);
     fc.intra_ext_tx_cdf[2][2][0][3] = 0;
     fc.intra_ext_tx_cdf[2][2][0][5] = 0;
-    l16_rdo::transformTypeRateEstimation(&me, 1, &fc, false, 2, 1, false, 0, 7);
+    // FILTER_INTRA_MODES == 5 is the "no filter intra" sentinel; 7 indexed
+    // fimodeToIntradir[5] (ASan global-buffer-overflow, rate_est.cpp:2200).
+    l16_rdo::transformTypeRateEstimation(&me, 1, &fc, false, 2, 1, false, 0, 5);
     // val=3: cdf[2] takes the increase branch; only exact val==3 produces it.
     CHECK(fc.intra_ext_tx_cdf[2][2][0][2] == AOM_ICDF(3000) + ((CDF_PROB_TOP - AOM_ICDF(3000)) >> 5));
     CHECK(fc.intra_ext_tx_cdf[2][2][0][5] == 1);
@@ -3037,7 +3041,11 @@ TEST_CASE("l16_rdo transformTypeRateEstimation matches the reference transcripti
         for (int isInter = 0; isInter <= 1; ++isInter)
             for (int txSize = 0; txSize < 19; ++txSize)
                 for (int txType = 0; txType < 16; ++txType)
-                    for (int fi = 7; fi <= 7; ++fi) {
+                    // Enumerate the real filter-intra modes 0..4 plus the
+                    // FILTER_INTRA_MODES (5) sentinel; 7 indexed
+                    // fimodeToIntradir[5] (ASan global-buffer-overflow at
+                    // test_rate_est.cpp:3029).
+                    for (int fi = 0; fi <= 5; ++fi) {
                         std::memset(&meA, 0, sizeof(meA));
                         std::memset(&meB, 0, sizeof(meB));
                         std::memset(&fcA, 0, sizeof(fcA));
@@ -3529,7 +3537,7 @@ TEST_CASE("l16_rdo costCoeffsTxb composes the walk at eob 2") {
     a.fcSyntax = &fcSyntax;
     a.isInter = false;
     a.lumaMode = 0;
-    a.filterIntraMode = 7;
+    a.filterIntraMode = 5;
     a.qcoeff = qcoeff;
     a.eob = 2;
     a.planeType = 0;
@@ -3565,7 +3573,7 @@ TEST_CASE("l16_rdo costCoeffsTxb updates the token cdfs and returns 0") {
     a.fcSyntax = &fcSyntax;
     a.isInter = false;
     a.lumaMode = 0;
-    a.filterIntraMode = 7;
+    a.filterIntraMode = 5;
     a.qcoeff = qcoeff;
     a.eob = 2;
     a.planeType = 0;
@@ -3799,7 +3807,7 @@ TEST_CASE("l16_rdo intraFastCost composes the I-slice luma path") {
     std::memset(&cand, 0, sizeof(cand));
     cand.mode = 0;      // DC_PRED
     cand.uvMode = 0;    // UV_DC_PRED
-    cand.filterIntraMode = 7;
+    cand.filterIntraMode = 5;
     cand.paletteSize[0] = cand.paletteSize[1] = -1;
     l16_rdo::IntraFastCostArgs a;
     std::memset(&a, 0, sizeof(a));
@@ -3845,7 +3853,7 @@ TEST_CASE("l16_rdo intraFastCost composes the non-I-slice path and the uv chain"
     std::memset(&cand, 0, sizeof(cand));
     cand.mode = 0;
     cand.uvMode = 0;
-    cand.filterIntraMode = 7;
+    cand.filterIntraMode = 5;
     cand.paletteSize[0] = cand.paletteSize[1] = -1;
     l16_rdo::IntraFastCostArgs a;
     std::memset(&a, 0, sizeof(a));
@@ -3891,7 +3899,7 @@ TEST_CASE("l16_rdo intraFastCost routes the intrabc branch through the mv cost")
     std::memset(&cand, 0, sizeof(cand));
     cand.mode = 0;
     cand.uvMode = 0;
-    cand.filterIntraMode = 7;
+    cand.filterIntraMode = 5;
     cand.paletteSize[0] = cand.paletteSize[1] = -1;
     cand.useIntrabc = true;
     // mv (10, -2), pred (2, -5): diff (8, 3), HNZVNZ joint 3.

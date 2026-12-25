@@ -339,6 +339,14 @@ TEST_CASE("inter_cost predicates: is_nontrans_global_motion / is_interp_needed_m
                             gm[rf0] = gmTypes[g];
                             const bool isGlob = mode == GLOBALMV || mode == GLOBAL_GLOBALMV;
                             const bool comp = isInterCompoundMode((PredictionMode)mode) != 0;
+                            // A compound mode needs a real second reference;
+                            // rf1 == -1 only makes sense for single-ref modes.
+                            // Running the reference predicate with refFrame[1]
+                            // == -1 indexed gm[-1] in both predicate and oracle
+                            // (ASan stack-buffer-overflow, 2026-12-25).
+                            if (comp && rf1 < 0) {
+                                continue;
+                            }
                             bool wantNontrans = isGlob && varAllowed;
                             if (wantNontrans) {
                                 for (int r = 0; r < 1 + (comp ? 1 : 0); ++r) {
