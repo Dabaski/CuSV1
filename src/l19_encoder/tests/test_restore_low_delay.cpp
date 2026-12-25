@@ -1,11 +1,11 @@
 // CDEF-4d R7-R10 low-delay P restoration tests.
 // The session accepts multi-frame restoration (R4b-2 still refuses only
-// gop_size = 0). Keyframe restoration emission is live: the SPS carries the
-// gate bit and the keyframe tile carries its per-SB coefficients. P-frame
-// loop-restoration emission is a named deviation from the reference and is
-// still open at HEAD, so the P-frame tile test below is intentionally RED
-// until that slice lands. R10's CDF-carry fix (31df94a) makes the keyframe +
-// P stream decode cleanly when the P frame uses the carried keyframe CDF.
+// gop_size = 0). Keyframe and P-frame restoration emission are both live: the
+// SPS carries the gate bit and each frame tile carries its per-SB
+// coefficients. The P-frame arm emits a two-pass stream: the unfiltered pass
+// drives the restoration search, and the filtered pass re-emits with the
+// carried CDF state. R10's CDF-carry fix (31df94a) keeps the keyframe + P
+// stream decodable when the P frame uses the carried keyframe CDF.
 #include <doctest.h>
 
 #include <cstring>

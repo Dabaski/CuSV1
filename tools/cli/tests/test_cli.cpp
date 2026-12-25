@@ -2467,14 +2467,14 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
 }
 
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and
-// produces a decodable keyframe + P stream. With the P-frame restoration
-// descope, restoration is emitted on the keyframe only; the P frame uses the
-// carried keyframe CDF state (fixed at 31df94a). The refusal pinned by R4b-2
-// for the 2-frame all-intra y4m (gop_size = 0) is unchanged. The restored
-// 2-frame stream must differ from the --gop 2 baseline (restoration signalled
-// + keyframe coefficients emitted) and its recons must differ because the
-// filtered keyframe becomes the reference for the P frame. P-frame loop
-// restoration is a named deviation and is not asserted here.
+// produces a decodable keyframe + P stream. Restoration is now emitted on
+// both the keyframe and the P frame, and the P frame carries CDF state from
+// the keyframe (fixed at 31df94a). The refusal pinned by R4b-2 for the 2-frame
+// all-intra y4m (gop_size = 0) is unchanged. The restored 2-frame stream must
+// differ from the --gop 2 baseline (restoration signalled + per-frame
+// coefficients emitted) and its recons must differ because the filtered
+// frames become the references for the P frame. The P-frame tile test in
+// test_restore_low_delay.cpp separately pins the P coefficients.
 TEST_CASE("CDEF-4d R10: CLI --restoration --gop N keeps restoration wired for low-delay P") {
     const std::filesystem::path dir = testDir();
     std::vector<std::vector<std::uint8_t>> ys, us, vs;
