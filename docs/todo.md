@@ -3695,12 +3695,45 @@ shipped feature set (mono/color intra streams).
     loop-filter suffix loop started at p+1 while indexing p+4 (3 bits past
     the vector end). `memset` on `EbBufferHeaderType` wiped its std::vector
     (UB / vector crash); six fixtures now reset with assignment.
-  Not green yet: l4_intra Debug ASan run did not finish (stopped after 20
+  Not green after batch 3: l4_intra Debug ASan run did not finish (stopped after 20
   minutes; Release time 278.42 s), l5_motion ASan reported heap-buffer-overflow
   at motion.cpp:177 (sadLoopKernel via hmeLevel2, test_me_drivers.cpp:649,
   address in a freed region), and l9_analysis reported global-buffer-overflow
   at temporal_filter.cpp:257 (reading one past yCnt, test_analysis_golden.cpp
   :578). Those two are named open findings, not fixed here.
+  **Fourth ASan batch 2026-12-25: l9_analysis green.** Debug ASan full suite:
+  377/377 test cases, 267,741 assertions, exit 0. Release l9_analysis passes.
+  The fixes were all test-fixture issues (no l9 production change):
+  - `test_analysis_golden.cpp`: zzpart/zzfull and pwpart/pwfull use y stride 80
+    but yAcc/yCnt were 64*64 -> 64*80 (reads indexed 63*80+63). The gfpix random
+    accum/count quotients can exceed the reference's debug assert at
+    temporal_filter.cpp:905, so its output checks are NDEBUG-only (the input
+    regeneration sums still run and checked[] advances in both builds).
+    winfun's 16-element window was indexed as a 16x16 plane -> 16*16 with the
+    first 16 coefficients unchanged.
+  - `test_pad.cpp`: the generatePadding and generatePaddingCompressed10bit
+    "null pointer" fixtures passed the base pointer as the active pixel;
+    srcPic is the first active pixel with paddingWidth/paddingHeight before it,
+    so they wrote before the buffer. Both now pass the proper interior pointer;
+    the compressed case seeds content rows so the replicated 0xAA pad is
+    actually asserted.
+  - `test_subpel.cpp`: the 4x4 ramp needed the H+1 caller-contract row (6 rows),
+    the 8x4 fixture needed one trailing sentinel byte for the 2-tap read, and
+    the all-22 SUBPIX/OBMC buffers were 129x128 -> 129x129 (H+1 rows at stride
+    129 for the 128x128 instance).
+  - `test_temporal.cpp`: getFinalFilteredPixels fixtures used r = (...)%256;
+    r=255 makes the rounded quotient 256 and trips the reference's debug
+    assert < 256. The fixtures now use %255 in generator and expectations.
+  - `test_variance.cpp`: isScreenContent's 8x8 pass calls variance16x16 at the
+    8x8 position (reference quirk); the 64x64 tight fixture read 8 rows/cols
+    past the end at the last block. The checkerboard/ramp fixtures now use a
+    72x72 buffer with stride 72 (zero border, same as the caller contract).
+  - `test_noise_grain.cpp`: getHalfCosWindow(3)/(128) and the
+    wienerDenoise2d(block_size=3) graceful NULL/0 returns depend on NDEBUG
+    (the reference default arm is assert(0)); those checks are NDEBUG-only.
+  Still open: l4_intra Debug ASan run not finished; l5_motion ASan
+  heap-buffer-overflow motion.cpp:177 unresolved. Not yet ASan-run: l2, l6,
+  l16-l19, cli.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

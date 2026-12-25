@@ -219,11 +219,16 @@ TEST_CASE("subPixelVariance4x4 at (2,0) over a 10s ramp, b = zeros: 33800 / sse 
     // 34000. (First RED draft asserted 33800: a hand-division slip -
     // 1,982,464/16 is 123,904; the port's temp2 and sse matched the hand
     // computation exactly, the quotient was the error.)
-    const std::uint8_t a[5 * 4] = {10, 20, 30, 40,
+    // H+1 = 5 first-pass rows plus the caller-contract row needed by the
+    // 2-tap x filter at the last column of row 4 (a[4][4] == a[5][0]).
+    // Without row 6 the first pass read a[20] past the 20-byte array (ASan
+    // stack-buffer-overflow at subpel.cpp:17, 2026-12-25).
+    const std::uint8_t a[6 * 4] = {10, 20, 30, 40,
                                    50, 60, 70, 80,
                                    90, 100, 110, 120,
                                    130, 140, 150, 160,
-                                   170, 180, 190, 200};
+                                   170, 180, 190, 200,
+                                   210, 220, 230, 240};
     const std::uint8_t b[4 * 4] = {0};
     std::uint32_t sse = 0xFFFFFFFF;
     const std::uint32_t var = analysis::subpel::subPixelVariance4x4(a, 4, 2, 0, b, 4, &sse);
@@ -242,11 +247,13 @@ TEST_CASE("subPixelVariance8x4 at (0,2): vertical-only path over a 5x8 ramp, b =
     // 13680; var = 13680 - 592*592/32 = 13680 - 10952 = 2728. (Two RED
     // drafts asserted 828/12996 with rows {4..11}: the temp2 +1 slip and
     // two hand sum-of-squares slips - the port's values are the arithmetic.)
-    const std::uint8_t a[5 * 8] = {1, 2, 3, 4, 5, 6, 7, 8,
-                                   9, 10, 11, 12, 13, 14, 15, 16,
-                                   17, 18, 19, 20, 21, 22, 23, 24,
-                                   25, 26, 27, 28, 29, 30, 31, 32,
-                                   33, 34, 35, 36, 37, 38, 39, 40};
+    // The first-pass kernel is a 2-tap read even when the second tap has
+    // weight 0; the last pixel of row H needs one defined sentinel byte.
+    const std::uint8_t a[5 * 8 + 1] = {1, 2, 3, 4, 5, 6, 7, 8,
+                                       9, 10, 11, 12, 13, 14, 15, 16,
+                                       17, 18, 19, 20, 21, 22, 23, 24,
+                                       25, 26, 27, 28, 29, 30, 31, 32,
+                                       33, 34, 35, 36, 37, 38, 39, 40, 41};
     const std::uint8_t b[4 * 8] = {0};
     std::uint32_t sse = 0;
     const std::uint32_t var = analysis::subpel::subPixelVariance8x4(a, 8, 0, 2, b, 8, &sse);
@@ -265,8 +272,12 @@ TEST_CASE("all 22 SUBPIX instances: at (0,0) each equals its plain variance inst
         const int w = kSubPixSizes[s].w;
         const int h = kSubPixSizes[s].h;
         const int stride = w + 1;
-        static std::uint8_t a[129 * 128];
-        static std::uint8_t b[129 * 128];
+        // SUBPIX first pass consumes H+1 rows of W+1 columns (2-tap read);
+        // 129x129 covers the 128x128 instance with stride 129. The old
+        // 129x128 arrays ended one row short (ASan global-buffer-overflow
+        // at subpel.cpp:17 for subPixelVariance128x128, 2026-12-25).
+        static std::uint8_t a[129 * 129];
+        static std::uint8_t b[129 * 129];
         unsigned seed = 12345u + 7u * static_cast<unsigned>(s);
         for (int i = 0; i < stride * h; ++i) {
             seed = seed * 1103515245u + 12345u;
@@ -424,8 +435,12 @@ TEST_CASE("all 22 OBMC pairs: degenerate == plain variance; subpel(0,0) == obmc"
         const int w = kObmcSizes[s].w;
         const int h = kObmcSizes[s].h;
         const int stride = w + 1;
-        static std::uint8_t pre[129 * 128];
-        static std::uint8_t c[129 * 128];
+        // OBMC_SUBPIX's first pass reads H+1 rows of W+1 columns; 129x129
+        // covers the 128x128 instance with stride 129 (old 129x128 arrays
+        // ended one row short: ASan global-buffer-overflow at subpel.cpp:17
+        // via obmcSubPixelVariance128x128, 2026-12-25).
+        static std::uint8_t pre[129 * 129];
+        static std::uint8_t c[129 * 129];
         static std::uint8_t zeros[129 * 128] = {0};
         static std::int32_t wsrc[129 * 128];
         static std::int32_t mask[129 * 128];

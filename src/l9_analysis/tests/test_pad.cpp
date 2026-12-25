@@ -141,7 +141,11 @@ TEST_CASE("generatePadding null pointer is a silent return") {
     // The null call must not disturb a real buffer; a real call still pads.
     std::uint8_t buf[8 * 8];
     std::memset(buf, 0x11, sizeof(buf));
-    analysis::generatePadding(buf, 8, 4, 2, 2, 2);
+    // srcPic points at the first active pixel; the left/top paddingWidth/
+    // paddingHeight sit before it in the buffer. Passing buf directly made
+    // the function write before the array (ASan stack-buffer-underflow at
+    // analysis.cpp:839, 2026-12-25). Active 4x2 at (2,2), stride 8.
+    analysis::generatePadding(buf + 2 * 8 + 2, 8, 4, 2, 2, 2);
     CHECK(buf[0] == 0x11);        // top-left pad replicates the first pixel
     CHECK(buf[7 * 8 + 0] == 0x11); // bottom-left pad
 }
@@ -186,10 +190,17 @@ TEST_CASE("generatePaddingCompressed10bit pads MSB-first 2-bit bytes") {
 TEST_CASE("generatePaddingCompressed10bit null pointer is a silent return") {
     analysis::generatePaddingCompressed10bit(nullptr, 4, 8, 2, 4, 2); // must not crash
     std::uint8_t buf[6 * 4];
-    std::memset(buf, 0x11, sizeof(buf));
-    analysis::generatePaddingCompressed10bit(buf, 4, 8, 2, 4, 2);
-    CHECK(buf[0] == 0x11);        // top-left pad replicates the first byte
-    CHECK(buf[5 * 4 + 0] == 0x11); // bottom-left pad
+    std::memset(buf, 0xEE, sizeof(buf));
+    // srcPic points at the first active pixel byte (left pad byte 1 and two
+    // pad rows precede it). Passing buf directly wrote before the array
+    // (ASan stack-buffer-overflow at analysis.cpp:887, 2026-12-25).
+    buf[2 * 4 + 1] = 0xAB;
+    buf[2 * 4 + 2] = 0xCD;
+    buf[3 * 4 + 1] = 0xAB;
+    buf[3 * 4 + 2] = 0xCD;
+    analysis::generatePaddingCompressed10bit(buf + 2 * 4 + 1, 4, 8, 2, 4, 2);
+    CHECK(buf[0] == 0xAA);        // top-left pad replicates pixel 2 (0xAA)
+    CHECK(buf[5 * 4 + 0] == 0xAA); // bottom-left pad
 }
 
 TEST_CASE("padInputPicture right pad replicates the last content pixel") {

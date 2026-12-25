@@ -574,8 +574,11 @@ TEST_CASE("golden sse/ssehbd: squared-error sums match compiled SVT C") {
 // ===========================================================================
 TEST_CASE("golden zzpart/zzfull: zz-based planewise filters match compiled SVT C") {
     static std::uint8_t yPre[80 * 80], uPre[48 * 48], vPre[48 * 48];
-    static std::uint32_t yAcc[64 * 64], uAcc[32 * 32], vAcc[32 * 32];
-    static std::uint16_t yCnt[64 * 64], uCnt[32 * 32], vCnt[32 * 32];
+    // The zzpart/zzfull goldens use y stride 80 (bw 32 and 64), so the
+    // planewise filter indexes yAcc/yCnt up to 63*80+63. The old 64*64
+    // arrays overran on bw 64 (ASan global-buffer-overflow, 2026-12-25).
+    static std::uint32_t yAcc[64 * 80], uAcc[32 * 32], vAcc[32 * 32];
+    static std::uint16_t yCnt[64 * 80], uCnt[32 * 32], vCnt[32 * 32];
     int checked[2] = {0, 0};
     Lcg lcg;
     for (const auto& t : loadGoldenLines()) {
@@ -644,8 +647,9 @@ TEST_CASE("golden zzpart/zzfull: zz-based planewise filters match compiled SVT C
 // ===========================================================================
 TEST_CASE("golden pwpart/pwfull: planewise filters match compiled SVT C") {
     static std::uint8_t ySrc[80 * 80], yPre[80 * 80], uSrc[48 * 48], vSrc[48 * 48], uPre[48 * 48], vPre[48 * 48];
-    static std::uint32_t yAcc[64 * 64], uAcc[32 * 32], vAcc[32 * 32];
-    static std::uint16_t yCnt[64 * 64], uCnt[32 * 32], vCnt[32 * 32];
+    // pwpart/pwfull likewise use y stride 80 (see the zzpart note above).
+    static std::uint32_t yAcc[64 * 80], uAcc[32 * 32], vAcc[32 * 32];
+    static std::uint16_t yCnt[64 * 80], uCnt[32 * 32], vCnt[32 * 32];
     int checked[2] = {0, 0};
     Lcg lcg;
     for (const auto& t : loadGoldenLines()) {
@@ -753,6 +757,12 @@ TEST_CASE("golden gfpix/tf64/sethme/conv32 match compiled SVT C") {
             const int chroma = tokInt(t, 1), offY = tokInt(t, 2), offCh = tokInt(t, 3);
             std::uint32_t stride[3] = {(std::uint32_t)tokInt(t, 4), (std::uint32_t)tokInt(t, 5),
                                        (std::uint32_t)tokInt(t, 5)};
+            // These are consumed only by the NDEBUG-only golden call below;
+            // in Debug the fixture checks just the input sums.
+            (void)chroma;
+            (void)offY;
+            (void)offCh;
+            (void)stride;
             lcg.seed(0xA2700 + checked[0]);
             lcg.fillU8(srcY, 80 * 80);
             lcg.fillU8(srcU, 64 * 64);
@@ -770,6 +780,12 @@ TEST_CASE("golden gfpix/tf64/sethme/conv32 match compiled SVT C") {
                 }
             CHECK(tokU64(t, 9) == accSum);
             CHECK(tokU64(t, 10) == cntSum);
+#ifdef NDEBUG
+            // The random acc/count fixture is not a normalised temporal-
+            // filter accumulator: assert(odDivu(acc + count/2, count) < 256)
+            // at temporal_filter.cpp:905 fires for some of its large
+            // quotients in Debug. The golden pins the NDEBUG behavior; in
+            // Debug only the input regeneration sums above are checked.
             // t[6]/t[7]/t[8] are the POST-call plane byte sums (the reference
             // writes the filtered output into the src planes) - verified
             // after the call below; the input regeneration is pinned by the
@@ -795,6 +811,8 @@ TEST_CASE("golden gfpix/tf64/sethme/conv32 match compiled SVT C") {
             for (int r2 = 0; r2 < 32; ++r2)
                 for (int i2 = 0; i2 < 32; ++i2)
                     CHECK(srcV[(4 + r2) * 64 + (4 + i2)] == (std::uint8_t)tokU32(t, base + r2 * 32 + i2));
+#endif
+            // Advance the fixture index in both builds: the LCG seed uses it.
             ++checked[0];
         } else if (t[0] == "tf64") {
             REQUIRE(t.size() == 8);
@@ -1126,8 +1144,13 @@ TEST_CASE("golden psd/ntxfilter/pointwise/winfun match compiled SVT C") {
     static float a[64], b[64], cc[64];
     static double bD[64], cD[64];
     static float result[16 * 16], block[16 * 16], plane[16 * 16];
-    static const float wf[16] = {0.5f, 0.9f, 1.0f, 0.9f, 0.5f, 0.1f, 0.0f, 0.0f,
-                                 0.5f, 0.9f, 1.0f, 0.9f, 0.5f, 0.1f, 0.0f, 0.0f};
+    // applyWindowFunctionToPlaneC indexes window_function[y * 16 + x] for
+    // the full 16x16 plane; the old 16-element array was read up to index
+    // 255 (ASan global-buffer-overflow at noise_model.cpp:1423, 2026-12-25).
+    // Only the first 16 outputs are golden-compared; keep those coefficients
+    // and zero-fill the rest so the full plane stays inside the fixture.
+    static const float wf[16 * 16] = {0.5f, 0.9f, 1.0f, 0.9f, 0.5f, 0.1f, 0.0f, 0.0f,
+                                      0.5f, 0.9f, 1.0f, 0.9f, 0.5f, 0.1f, 0.0f, 0.0f};
     int checked[4] = {0, 0, 0, 0};
     Lcg lcg;
     for (const auto& t : loadGoldenLines()) {

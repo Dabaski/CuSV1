@@ -1894,7 +1894,7 @@ TEST_CASE("l9 temporal getFinalFilteredPixels 4:2:0 oracle + poison carriers + s
     for (int p = 0; p < 3; ++p) {
         for (int k = 0; k < 64 * 64; ++k) {
             const uint16_t c = (uint16_t)(1000 + (k % 7));
-            const uint32_t r = (uint32_t)((k * 37 + p * 11) % 256);
+            const uint32_t r = (uint32_t)((k * 37 + p * 11) % 255);
             const uint32_t err = (uint32_t)(k % c);
             count[p * 64 * 64 + k] = c;
             accum[p * 64 * 64 + k] = c * r + err;
@@ -1911,7 +1911,7 @@ TEST_CASE("l9 temporal getFinalFilteredPixels 4:2:0 oracle + poison carriers + s
         for (int j = 0; j < 64; ++j) {
             const int k = i * 64 + j;
             const uint32_t c = (uint32_t)(1000 + (k % 7));
-            const uint32_t r = (uint32_t)((k * 37) % 256);
+            const uint32_t r = (uint32_t)((k * 37) % 255);
             const uint32_t err = (uint32_t)(k % c);
             const uint8_t expected = (uint8_t)((c * r + err + (c >> 1)) / c);
             CHECK_EQ(dst8Ptr[0][i * kStrideY + j], expected);
@@ -1929,7 +1929,7 @@ TEST_CASE("l9 temporal getFinalFilteredPixels 4:2:0 oracle + poison carriers + s
             for (int j = 0; j < 32; ++j) {
                 const int k = i * 32 + j;
                 const uint32_t c = (uint32_t)(1000 + (k % 7));
-                const uint32_t r = (uint32_t)((k * 37 + p * 11) % 256);
+                const uint32_t r = (uint32_t)((k * 37 + p * 11) % 255);
                 const uint32_t err = (uint32_t)(k % c);
                 const uint8_t expected = (uint8_t)((c * r + err + (c >> 1)) / c);
                 CHECK_EQ(dst8Ptr[p][i * kStrideCh + j], expected);
@@ -1954,7 +1954,7 @@ TEST_CASE("l9 temporal getFinalFilteredPixels luma-only leaves chroma poison") {
     for (int p = 0; p < 3; ++p) {
         for (int k = 0; k < 64 * 64; ++k) {
             const uint16_t c = (uint16_t)(1000 + (k % 7));
-            const uint32_t r = (uint32_t)((k * 37) % 256);
+            const uint32_t r = (uint32_t)((k * 37) % 255);
             const uint32_t err = (uint32_t)(k % c);
             count[p * 64 * 64 + k] = c;
             accum[p * 64 * 64 + k] = c * r + err;
@@ -1971,7 +1971,7 @@ TEST_CASE("l9 temporal getFinalFilteredPixels luma-only leaves chroma poison") {
         for (int j = 0; j < 64; ++j) {
             const int k = i * 64 + j;
             const uint32_t c = (uint32_t)(1000 + (k % 7));
-            const uint32_t r = (uint32_t)((k * 37) % 256);
+            const uint32_t r = (uint32_t)((k * 37) % 255);
             const uint32_t err = (uint32_t)(k % c);
             const uint8_t expected = (uint8_t)((c * r + err + (c >> 1)) / c);
             CHECK_EQ(dst8Ptr[0][i * kStrideY + j], expected);

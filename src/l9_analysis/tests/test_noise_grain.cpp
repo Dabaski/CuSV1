@@ -267,8 +267,13 @@ TEST_CASE("getHalfCosWindow returns distinct tables and rejects other sizes") {
     CHECK(w8 != w16);
     CHECK(w16 != w32);
     CHECK(w32 != w64);
+#ifdef NDEBUG
+    // get_half_cos_window's default arm is assert(0) + return NULL; the
+    // NULL return is observable only under NDEBUG. Debug aborts on the
+    // reference's own assert.
     CHECK(analysis::getHalfCosWindow(3) == nullptr);
     CHECK(analysis::getHalfCosWindow(128) == nullptr);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -642,7 +647,12 @@ TEST_CASE("wienerDenoise2d rejects mismatched chroma subsampling and unsupported
     int32_t chromaBad[2] = {1, 2};
     CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaBad, noisePsd, 8, 8, 0) == 0);
     int32_t chromaOk[2] = {0, 0};
+#ifdef NDEBUG
+    // block_size 3 reaches get_half_cos_window(3), whose default arm is
+    // assert(0) + return NULL -> init failure return 0. That graceful
+    // return exists only under NDEBUG; Debug aborts on the reference assert.
     CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaOk, noisePsd, 3, 8, 0) == 0);
+#endif
 }
 
 

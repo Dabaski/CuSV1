@@ -818,13 +818,17 @@ TEST_CASE("isScreenContent classes a checkerboard frame screen at every class") 
     //   class4: 64*64*18 = 73728 > 4096 && 64*64*20 = 81920 > 4096.
     // Every class reads true. The smooth-frame counterpart is the next
     // case.
-    std::uint8_t src[64 * 64];
+    // The 8x8 pass calls variance16x16 at each 8x8 block position (reference
+    // quirk, analysis.cpp:562-573), so the caller's picture needs 8 extra
+    // border rows/cols. A tight 64x64 array overran at the last row/column
+    // (ASan stack-buffer-overflow at analysis.cpp:450, 2026-12-25).
+    std::vector<std::uint8_t> src(72 * 72, 0);
     for (int y = 0; y < 64; ++y) {
         for (int x = 0; x < 64; ++x) {
-            src[y * 64 + x] = (std::uint8_t)(((x + y) & 1) ? 255 : 0);
+            src[y * 72 + x] = (std::uint8_t)(((x + y) & 1) ? 255 : 0);
         }
     }
-    const analysis::ScClasses classes = analysis::isScreenContent(src, 64, 64, 64);
+    const analysis::ScClasses classes = analysis::isScreenContent(src.data(), 64, 64, 72);
     CHECK(classes.scClass0);
     CHECK(classes.scClass1);
     CHECK(classes.scClass2);
@@ -843,13 +847,13 @@ TEST_CASE("isScreenContent classes a smooth ramp frame not screen at every class
     // read false. This case's RED evidence is its mutation (the palette
     // test inside the 16x16 pass hardwired true): a mutant that skips the
     // palette gate fills counts_1 = 16 on the ramp and class0 flips true.
-    std::uint8_t src[64 * 64];
+    std::vector<std::uint8_t> src(72 * 72, 0);
     for (int y = 0; y < 64; ++y) {
         for (int x = 0; x < 64; ++x) {
-            src[y * 64 + x] = (std::uint8_t)((y * 16 + x) & 255);
+            src[y * 72 + x] = (std::uint8_t)((y * 16 + x) & 255);
         }
     }
-    const analysis::ScClasses classes = analysis::isScreenContent(src, 64, 64, 64);
+    const analysis::ScClasses classes = analysis::isScreenContent(src.data(), 64, 64, 72);
     CHECK_FALSE(classes.scClass0);
     CHECK_FALSE(classes.scClass1);
     CHECK_FALSE(classes.scClass2);
