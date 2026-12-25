@@ -51,13 +51,15 @@ function Resolve-FunctionSource {
         $pat = '#\s*define\s+' + [regex]::Escape($id) + '\b'
         $hit = $null
         foreach ($df in $defFiles) {
-            $found = Select-String -Path $df.FullName -Pattern $pat | Select-Object -First 1
+            # Macro names are case-sensitive in C: an unqualified Select-String
+            # matched `#define inline __inline` for the lookup of `INLINE`.
+            $found = Select-String -CaseSensitive -Path $df.FullName -Pattern $pat | Select-Object -First 1
             if ($found) { $hit = $found; break }
         }
         if ($null -eq $hit) {
             $enumPat = '^\s*' + [regex]::Escape($id) + '\s*=\s*(-?\d+)\s*,?\s*(?://|$)'
             foreach ($df in $defFiles) {
-                $enumHit = Select-String -Path $df.FullName -Pattern $enumPat | Select-Object -First 1
+                $enumHit = Select-String -CaseSensitive -Path $df.FullName -Pattern $enumPat | Select-Object -First 1
                 if ($enumHit) {
                     $leaf = Split-Path $enumHit.Path -Leaf
                     $val = [regex]::Match($enumHit.Line, '=\s*(-?\d+)').Groups[1].Value
@@ -80,6 +82,10 @@ function Resolve-FunctionSource {
         }
         else {
             $val = ($raw -replace ('#\s*define\s+' + [regex]::Escape($id) + '\s*'), '').Trim()
+            # A trailing // comment belongs to the #define line, not to the
+            # macro value: carrying it into a constexpr swallowed the
+            # terminator (and emitted a second, orphaned comment).
+            $val = ($val -replace '\s+//.*$', '').Trim()
             return [PSCustomObject]@{ Name = $id; Kind = 'object-like'; Value = $val; File = $leaf; Line = $hitLineNo; Resolved = $true }
         }
     }
@@ -179,8 +185,18 @@ function Generate-CppCandidate {
                 [void]$sb.AppendLine('// defined in ' + $md.File + ':' + $md.Line)
                 [void]$sb.AppendLine($md.Value)
             }
-            else {
+            elseif ($md.Kind -eq 'enum-constant') {
                 [void]$sb.AppendLine(('constexpr int {0} = {1};  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+            }
+            else {
+                # Object-like macros: if the value is an integer constant, emit
+                # a constexpr; otherwise (a C keyword like `inline`, or any
+                # non-constant), emit a #define directive verbatim.
+                if ($md.Value -match '^-?\d+$') {
+                    [void]$sb.AppendLine(('constexpr int {0} = {1};  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+                } else {
+                    [void]$sb.AppendLine(('#define {0} {1}  // defined in {2}:{3}' -f $md.Name, $md.Value, $md.File, $md.Line))
+                }
             }
         }
         else {
@@ -273,6 +289,31 @@ if ($SelfTest) {
         }
         elseif ($enumOut -notmatch 'constexpr int ENC_M5 = 5\b') {
             $fail = 'enum constant ENC_M5 not emitted as constexpr int = 5'
+        }
+    }
+    if ($null -eq $fail) {
+        # Macro name lookup is case-sensitive: INLINE is `#define INLINE inline`
+        # (definitions.h:36), NOT the lowercase `#define inline __inline`
+        # (definitions.h:29). The lookup used a case-insensitive Select-String,
+        # so INLINE resolved to __inline before this check existed.
+        $inlineOut = Generate-CppCandidate -Name 'derive_ssim_threshold_factor_for_tx_type_search'
+        if ($null -eq $inlineOut -or $inlineOut.Length -lt 10) {
+            $fail = 'generator produced no candidate for derive_ssim_threshold_factor_for_tx_type_search'
+        }
+        elseif ($inlineOut -match '(?m)^\s*constexpr\s+int\s+INLINE\s*=') {
+            $fail = 'INLINE object-like macro emitted as constexpr int'
+        }
+        elseif ($inlineOut -notmatch '(?m)^#\s*define\s+INLINE\s+inline\b') {
+            $fail = 'INLINE did not resolve case-sensitively to the definitions.h:36 value'
+        }
+        # An object-like macro whose value has a trailing // comment must
+        # still emit a parseable constant (the comment cannot swallow the ';').
+        $rateOut = Generate-CppCandidate -Name 'av1_txt_rate_est'
+        if ($rateOut -match '(?m)^\s*constexpr\s+int\s+EXT_TX_SIZES\s*=[^;]*//') {
+            $fail = 'EXT_TX_SIZES constexpr swallowed its terminator by a trailing // comment'
+        }
+        if ($rateOut -notmatch '(?m)^(?:constexpr\s+int\s+EXT_TX_SIZES\s*=\s*4\s*;|#\s*define\s+EXT_TX_SIZES\s+4\b)') {
+            $fail = 'EXT_TX_SIZES did not resolve to 4 as a parseable constant'
         }
     }
     if ($fail) {
