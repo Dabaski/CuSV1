@@ -86,6 +86,7 @@ not updated later; read them for provenance, not current state.
 | [campaign_100_decomposition.md](campaign_100_decomposition.md) | Ordered slice list for the historical "portable-C coverage to 100%" campaign. |
 | [campaign_handoff_2026-12-09.md](campaign_handoff_2026-12-09.md) | Handoff notes for that campaign (paused 2026-12-09). |
 | [repo_state_2026-12-24.md](repo_state_2026-12-24.md) | Point-in-time record of the uncommitted working-tree state captured before the periodic push. |
+| [repo_state_2026-12-25.md](repo_state_2026-12-25.md) | Point-in-time record of the uncommitted working-tree state captured at the 2026-12-25 periodic push, including the failed push (SEC_E_NO_CREDENTIALS). |
 | [coverage_rebaseline_2026-12-17.md](coverage_rebaseline_2026-12-17.md) | Coverage re-measurement after the A2 pass-3 reset and gap classification. |
 | [coverage_reset2_2026-12-17.md](coverage_reset2_2026-12-17.md) | The A5/A7 over-credit correction that moved coverage from 75.4% to 74.4%. |
 | [p2_close_2026-12-17.md](p2_close_2026-12-17.md) | Close record for the P2/M2 searched-motion-estimation phase. |
