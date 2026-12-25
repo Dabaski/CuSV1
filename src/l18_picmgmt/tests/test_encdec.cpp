@@ -2029,7 +2029,10 @@ TEST_CASE("encdec refineDepth walks the pred/split tree") {
     // A pred (non-split) root: tot_shapes 1, is_child false; the walk marks
     // the full mds subtree (64->32->16->8, split_flag true at every visited
     // level).
-    std::vector<l18_picmgmt::MdScanCarrier> nodes(512);
+    // The first tree uses 84 nodes; the later split-root mds2 tree needs
+    // 4 * (4 + 16 + 64 + 256) = 1344 nodes. The old 512-entry vector was
+    // indexed out of range while wiring mds2 (Debug CRT vector subscript).
+    std::vector<l18_picmgmt::MdScanCarrier> nodes(1344);
     int next = 0;
     l18_picmgmt::MdScanCarrier mdsRoot;
     mdsRoot.bsize = l18_picmgmt::BLOCK_64X64;
@@ -2124,8 +2127,11 @@ TEST_CASE("encdec refineDepth walks the pred/split tree") {
     // sq-128 block is not allowed -> tot_shapes stays 0 and s_depth stays
     // -2. (With B_SLICE the block is allowed: tot 1, s -1.)
     ctx.max_block_size = 128;
-    std::vector<l18_picmgmt::MdScanCarrier> nodes3(341);
-    for (int i = 0; i < 341; ++i) {
+    // Levels 128/64/32/16/8/4 have 1+4+16+64+256+1024 = 1365 nodes; the old
+    // 341-entry vector was indexed up to 1364 while wiring the 4x4 leaves
+    // (Debug CRT vector subscript out of range).
+    std::vector<l18_picmgmt::MdScanCarrier> nodes3(1365);
+    for (int i = 0; i < 1365; ++i) {
         nodes3[i].split[0] = nodes3[i].split[1] = nodes3[i].split[2] = nodes3[i].split[3] = nullptr;
         nodes3[i].bsize = l18_picmgmt::BLOCK_4X4;
         nodes3[i].split_flag = false;
@@ -2191,7 +2197,7 @@ TEST_CASE("encdec refineDepth walks the pred/split tree") {
     pcs.slice_type = l18_picmgmt::B_SLICE;
     const std::vector<l18_picmgmt::MdScanCarrier> nodes3Save = nodes3;
     l18_picmgmt::MdScanCarrier mds4 = mds3;
-    for (int i = 0; i < 341; ++i) {
+    for (int i = 0; i < 1365; ++i) {
         nodes3[i] = nodes3Save[i]; // restore the walk-mutated flags
     }
     const int sDepth4 = l18_picmgmt::refineDepth(&pcs, &ctx, &fx.cur, &mds4, 0, 0, 64, 8);

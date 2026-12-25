@@ -3842,6 +3842,27 @@ shipped feature set (mono/color intra streams).
   the valid 7+7 pair. The other three y_sr configs already used 7+7.
   Remaining ASan scope: l4_intra (unfinished); l2, l6, l18, l19, cli not yet
   run.
+  **Eleventh ASan batch 2026-12-25: l18_picmgmt green.** Debug ASan full
+  suite: 151/151 cases, 1,411,201 assertions, exit 0. Three independent
+  test-fixture defects were exposed; production code was untouched:
+  (1) copySequenceControlSet's deep-copy fixture declared sbSize=128 with
+  pictureWidthInSb=3, so copySbGeoms read 6 bytes past a 12-byte allocation
+  (ASan heap-buffer-overflow at picmgmt.cpp:413 from test_picmgmt.cpp:334);
+  fixed to pictureWidthInSb=2 (the 2x1 grid of a 130x64 picture at sbSize=128)
+  and asserted the copied value.
+  (2) overlayBufferHeaderUpdate's fixture width 67 gave yStride 134, tripping
+  assert(yStride % 8 == 0) at picmgmt.cpp:812; changed to
+  maxInputLumaWidth=64 and asserted maxWidth 64 on both twins.
+  (3) the SRM fifo push/pop/peek test kept Wrapper* into a vector that
+  reallocated; ASan reported heap-use-after-free WRITE in fifoPushBack
+  (srm.cpp:17, test_srm.cpp:50); added pool.reserve(3).
+  Two traversal fixtures also grew their node arrays to the full enumerated
+  tree sizes (1344 = 4*(4+16+64+256); 1365 = 1+4+16+64+256+1024) and dropped
+  stale Debug fprintf noise. Release l18_picmgmt: 151/151 cases, 1,411,201
+  assertions, exit 0. Full Release CTest: 22/23, only the intentionally red
+  l19_encoder failed, 380.17 s. GATE: 442 lines, 920,805 B, diff 0 against
+  expected_primitives.txt. Remaining ASan scope: l4_intra (unfinished);
+  l2, l6, l19, cli not yet run.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

@@ -40,6 +40,7 @@ l18_picmgmt::Wrapper* w(int id, std::vector<l18_picmgmt::Wrapper>& pool) {
 // emptiness without popping (:906-:913).
 TEST_CASE("fifo push/pop/peek maintain the linked-list order") {
     std::vector<l18_picmgmt::Wrapper> pool;
+    pool.reserve(3); // stable addresses for the three wrappers linked below
     l18_picmgmt::Fifo f{nullptr, nullptr, false};
 
     CHECK(l18_picmgmt::fifoPeekFront(&f) == true); // empty

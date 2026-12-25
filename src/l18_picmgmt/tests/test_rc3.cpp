@@ -157,7 +157,7 @@ TEST_CASE("bufferUpdateNeeded compares the 8-aligned max dims") {
 // bit_depth/color_format/packed_flag/mask, the plain one does not).
 TEST_CASE("overlayBufferHeaderUpdate derives the init data and forks the twins") {
     l18_picmgmt::RcScs scs{};
-    scs.maxInputLumaWidth = 67;  // w + (w %% 8) = 70, the reference's literal formula
+    scs.maxInputLumaWidth = 64;  // w + (w %% 8) = 64; aligned so yStride % 8 == 0
     scs.maxInputLumaHeight = 50; // 50 + 2 = 52
     scs.border = 32;
     scs.encoderBitDepth = 10; // > 8 -> split_mode true
@@ -170,7 +170,7 @@ TEST_CASE("overlayBufferHeaderUpdate derives the init data and forks the twins")
 
     // noy8b = true: the noy8b twin runs and writes the desc's format fields.
     l18_picmgmt::overlayBufferHeaderUpdate(&scs, &desc, true);
-    CHECK(desc.maxWidth == 70);
+    CHECK(desc.maxWidth == 64);
     CHECK(desc.maxHeight == 52);
     CHECK(desc.border == 32);
     CHECK(desc.bitDepth == l18_picmgmt::EB_TEN_BIT);
@@ -188,7 +188,7 @@ TEST_CASE("overlayBufferHeaderUpdate derives the init data and forks the twins")
     desc2.colorFormat = l18_picmgmt::EB_YUV400;
     desc2.packedFlag = true;
     l18_picmgmt::overlayBufferHeaderUpdate(&scs, &desc2, false);
-    CHECK(desc2.maxWidth == 70);
+    CHECK(desc2.maxWidth == 64);
     CHECK(desc2.maxHeight == 52);
     CHECK(desc2.border == 32);
     CHECK(desc2.bitDepth == l18_picmgmt::EB_EIGHT_BIT); // untouched

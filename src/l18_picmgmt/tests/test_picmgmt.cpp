@@ -286,9 +286,10 @@ TEST_CASE("copySequenceControlSet deep-copies arrays and leaves src untouched") 
     src.b64Size = 64;
     src.sbSize = 128;
     // The counts must agree with the grids the real inits produce for
-    // 130x64: ceil(130/64) = 3 cells across, 1 row.
+    // 130x64: b64 cells are ceil(130/64) = 3 across, 1 row; sb cells are
+    // ceil(130/128) = 2 across, 1 row.
     src.b64TotalCount = 3;
-    src.pictureWidthInSb = 3;
+    src.pictureWidthInSb = 2;
     src.pictureHeightInSb = 1;
     src.frameScaleEvts.evtNum = 3;
     src.frameScaleEvts.startFrameNums = static_cast<std::int64_t*>(std::malloc(sizeof(std::int64_t) * 3));
@@ -335,7 +336,7 @@ TEST_CASE("copySequenceControlSet deep-copies arrays and leaves src untouched") 
 
     // The scalars arrived (the *dst = *src line).
     CHECK(dst.b64TotalCount == 3);
-    CHECK(dst.pictureWidthInSb == 3);
+    CHECK(dst.pictureWidthInSb == 2);
     CHECK(dst.pictureHeightInSb == 1);
     CHECK(dst.frameScaleEvts.evtNum == 3);
     CHECK(dst.sframePosi.sframeNum == 2);
@@ -346,6 +347,8 @@ TEST_CASE("copySequenceControlSet deep-copies arrays and leaves src untouched") 
     for (int i = 0; i < 3; ++i) { // ceil(130/64)=3 x ceil(64/64)=1
         CHECK(dst.b64Geom[i].orgX == src.b64Geom[i].orgX);
         CHECK(dst.b64Geom[i].width == src.b64Geom[i].width);
+    }
+    for (int i = 0; i < 2; ++i) { // ceil(130/128)=2 x ceil(64/128)=1
         CHECK(dst.sbGeom[i].orgX == src.sbGeom[i].orgX);
         CHECK(dst.sbGeom[i].width == src.sbGeom[i].width);
     }
