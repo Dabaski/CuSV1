@@ -3892,6 +3892,27 @@ shipped feature set (mono/color intra streams).
   cite_check: 3917 total, 3898 resolved in-tree, 0 out-of-range, 19
   unresolved external. Remaining ASan scope: l4_intra (unfinished); l19_encoder
   (intentionally red WIP); cli.
+  **Thirteenth ASan batch 2026-12-25: R10 CDF carry fix; Debug ASan CLI
+  green.** The full Debug ASan CLI run exposed an uninitialized-CDF crash in
+  the existing R10 restoration test (two-frame 64x64, --gop 2 --restoration
+  --recon): the pre-fix trace ended in [bad enter cdf] / [bad enter boolEq] /
+  [ec underflow] and xmemory(219) "invalid argument" during
+  lowDelayPDestroy. Root cause: the keyframe restoration branch in
+  lowDelayPEncodeFrame emitted pass 2 into the local EcFrameContext fc2 but
+  never copied it back to the encoder's carried enc->cdf; the following P
+  frame calls encodeFrameInterQ with keepCdfState=true and read the stale
+  (uninitialized) member CDF. Fix: one copy, enc->cdf = fc2, after w = w2
+  (src/l19_encoder/forced_inter_driver.cpp). No test changed: R10 is RED
+  before the fix and GREEN after it. Debug ASan av1_cli_tests: 33/33 cases,
+  947,159 assertions, exit 0, no ASan report. Release av1_cli_tests: 33/33
+  cases, 947,159 assertions, exit 0. Release l4_intra: 1/1 Passed, 265.94 s.
+  Debug ASan l4_intra: 1/1 Passed, 150/150 cases, 699 assertions, exit 0,
+  1352.25 s. GATE: 442
+  lines, 920,805 B, diff 0, SHA-256
+  8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B.
+  cite_check: 3928 total, 3909 resolved in-tree, 0 out-of-range, 19
+  unresolved external. Remaining ASan scope: l19_encoder (intentionally red
+  WIP).
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is
