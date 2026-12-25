@@ -3806,6 +3806,22 @@ shipped feature set (mono/color intra streams).
   stack-buffer-overflow (frame top/left/part/ref overlap report), and a
   Debug-only mismatch in test_md_slices2 setTunedBlkLambda (fullLambdaMd[0]
   6000 vs 3000, fastLambdaMd[1] 2400 vs 1200).
+  **Eighth ASan batch 2026-12-25: l16_rdo green.** Debug ASan full suite:
+  457/457 test cases, 7,398,610 assertions, exit 0. The two remaining
+  batch-7 findings were test fixtures:
+  - `test_update_part_stats.cpp` loops bs=3..BLOCK_SIZES_ALL while the
+    reference asserts square log2 sizes and bsl >= 0; later non-square enums
+    (BLOCK_4X16, BLOCK_16X4, 8X32, 32X8, 16X64, 64X16) gave negative bsl and
+    partition_cdf[-n] (ASan stack-buffer-overflow in updateCdf at :1958). The
+    loop now skips blockSizeWide != blockSizeHigh, covering only square
+    8x8..128x128.
+  - `test_md_slices2.cpp` SbLambdaPcs fixtures were uninitialized;
+    blkLambdaTuning randomly non-zero in Debug made aomAv1SetSsimRdmult scale
+    the previous ctx lambdas (2000*3=6000) instead of the pic lambdas
+    (1000*3=3000). The three fixtures are value-initialized.
+  The Debug build early-returns from six layout-UB golden groups noted in
+  batch 7; Release runs them all. Still open: l4_intra Debug ASan did not
+  finish. Not yet ASan-run: l2, l6, l17, l18, l19, cli.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

@@ -1166,7 +1166,7 @@ TEST_CASE("l16_rdo codedToSuperresMi rounds the half-up scaled mi") {
 TEST_CASE("l16_rdo getSuperblockTplColumnEnd pins the SB column end") {
     // mode_decision.c:4115-4129. num_mi_w is the TPL base cell width in mi
     // (8 for the synth-32 base, 4 for synth-16).
-    SbLambdaPcs pcs;
+    SbLambdaPcs pcs{};
     pcs.superresDenom = 8;
     pcs.sbSize128 = false;
     // 64x64 SB, 4-mi TPL cell: start (12>>4)<<4 = 0, width 16, end
@@ -1196,7 +1196,7 @@ TEST_CASE("l16_rdo aomAv1SetSsimRdmult folds the geometric mean of the scale cel
     ssim[2] = 2.0;
     ssim[3] = 2.0;
 
-    SbLambdaPcs pcs;
+    SbLambdaPcs pcs{};
     pcs.miRows = 8;
     pcs.miCols = 8;
     pcs.ssimRdmultScalingFactors = ssim.data();
@@ -1251,7 +1251,7 @@ TEST_CASE("l16_rdo setTunedBlkLambda folds the TPL geometric mean and the superr
     tpl[0] = 2.0;
     std::vector<double> ssim(64, 3.0);
 
-    SbLambdaPcs pcs;
+    SbLambdaPcs pcs{};
     pcs.superresDenom = 8;
     pcs.enhancedUnscaledWidth = 32;
     pcs.synthBlkSize = 32;

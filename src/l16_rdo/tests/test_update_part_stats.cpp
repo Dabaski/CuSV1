@@ -107,6 +107,14 @@ TEST_CASE("P3-7c Slice 3 updatePartStats: bsize family over partition bytes") {
     // 8x8..128x128 (is_partition_root), both >= 8x8.
     for (int bs = 3; bs < l16_rdo::BLOCK_SIZES_ALL; ++bs) {
         const BlockSize bsize = (BlockSize)bs;
+        // The reference asserts mi_size_wide_log2[bsize] ==
+        // mi_size_high_log2[bsize] and bsl >= 0; the non-square sizes later
+        // in the enum violate that and made bsl negative (partition_cdf[-n],
+        // ASan stack-buffer-overflow at updateCdf, 2026-12-25). Only square
+        // sizes 8x8..128x128 belong to this loop.
+        if (l16_rdo::blockSizeWide[bsize] != l16_rdo::blockSizeHigh[bsize]) {
+            continue;
+        }
         const int miSize = l16_rdo::miSizeWide[bsize];
         const int hbs = miSize >> 1;
         const int miRows = hbs + 1;  // exactly one tile of hbs rows/cols
@@ -120,7 +128,6 @@ TEST_CASE("P3-7c Slice 3 updatePartStats: bsize family over partition bytes") {
                 FcSyntaxCdfs ref{};
                 std::memset(&port, 0x66, sizeof(port));
                 std::memset(&ref, 0x66, sizeof(ref));
-
                 l16_rdo::updatePartStats(&port, na, bsize,
                                          (PartitionType)(l16_rdo::PARTITION_HORZ_4), miRow, miCol,
                                          miRows, miCols);
