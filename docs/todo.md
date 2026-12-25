@@ -3653,10 +3653,54 @@ shipped feature set (mono/color intra streams).
     derives `statsInCount = end - offset`, so the count became 0 and
     `restoreParam` read `statsIn[-1]` (56 bytes before the vector). The
     fixture now sets 0/8, restoring the intended count 8.
-  Remaining layers (l2, l4, l5, l6, l7, l8, l9, l16-l19, cli) have NOT been
+  Remaining layers (l2, l4, l5, l6, l9, l16-l19, cli) have NOT been
   built/run with ASan yet; the full-repo ASan pass is still open.
   **Release re-check after this batch:** full CTest 22/23 (only l19_encoder
   red, the same deliberate WIP); GATE 920,805 B / 442 lines / diff 0.
+  **Third ASan batch 2026-12-25.** Debug ASan now green for l7_entropy
+  (153/153, 108,935 assertions) and l8_bitstream (68/68, 11,603
+  assertions), both exit 0. Debug builds of these layers first needed two
+  compile fixes that Release had compiled out: `header_symbols.cpp` used the
+  misspelled `RESTORATION_UNITSIZE_MAX_` (the correct macro is not included
+  by l7; the Debug-only assert now uses a local 256), and `l17_inter/blend.cpp`
+  compared `ConvBufType*` (uint16_t*) with `uint8_t*` in two Debug-only
+  asserts (now compares as `void*`). New real findings fixed in this batch:
+  - **l6 synthetic CDF terminal was off by one symbol.** `fillUniformCdfRow`
+    put n probability entries in row[0..n-1] and the terminal at row[n], so
+    `getSyntaxRateFromCdf` used `invMap[n]` as well (the ALL16 inter row read
+    `av1ExtTxInv[16]`, one past its 16-entry row; ASan global-buffer-overflow
+    at rate_est.cpp:805 through pipeline.cpp:437). An n-symbol CDF now fills
+    row[0..n-2], terminal row[n-1] = 0 and count slot row[n] = 0 (CDF_SIZE(n)
+    = n + 1; update_cdf reads cdf[nsymbs]).
+  - **l8 tile-count validation after array reads.** `assembleFrameTilesTu`
+    iterated tileCount entries before `assembleFrameTilesObu` checked the
+    expected count. A caller passing tileCount 3 with 2-entry tile arrays
+    read tileSizes[2] (ASan stack-buffer-overflow at stream_writer.cpp:608).
+    The `tileCountFor(cfg, frame) != tileCount` refusal now runs before the
+    array loop.
+  - **l7 writePaletteModeInfo UV-DC valid path asserted unconditionally.**
+    The reference asserts palette_size[1] == 0 (entropy_coding.c:4371); the
+    port carries no UV palette, so that invariant holds by construction.
+    The port's unconditional assert(0) aborted the valid no-UV-palette path;
+    it is removed and the uv-mode 0 symbol is written as in the reference.
+  - l7 tests: small 2-symbol raw CDF rows must be size 3 (count slot);
+    zero-delta palette chain under min_val 1 only has the NDEBUG
+    fall-through; quant case 3 now actually differs in both dc and ac as its
+    comment said; color-config matrix uses profile-valid chroma formats
+    (main 420 7 bits, high 444 4, pro 422 5); restoration grid skips
+    sb128+unit64 (assert unit >= sb_size); reduced header calls setTileInfo
+    first; the uleb 5-byte failure return is NDEBUG-only (assert at :3939).
+  - l8 tests: the single-tile fixture pointed a 9-byte tile at a 5-byte
+    buffer (memcpy past t0); it now has a 9-byte backing array. The
+    loop-filter suffix loop started at p+1 while indexing p+4 (3 bits past
+    the vector end). `memset` on `EbBufferHeaderType` wiped its std::vector
+    (UB / vector crash); six fixtures now reset with assignment.
+  Not green yet: l4_intra Debug ASan run did not finish (stopped after 20
+  minutes; Release time 278.42 s), l5_motion ASan reported heap-buffer-overflow
+  at motion.cpp:177 (sadLoopKernel via hmeLevel2, test_me_drivers.cpp:649,
+  address in a freed region), and l9_analysis reported global-buffer-overflow
+  at temporal_filter.cpp:257 (reading one past yCnt, test_analysis_golden.cpp
+  :578). Those two are named open findings, not fixed here.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

@@ -604,6 +604,11 @@ std::uint32_t assembleFrameTilesTu(std::uint8_t* dst, const StreamConfig& cfg,
     if (dst == nullptr || tiles == nullptr || tileSizes == nullptr) return 0;
     if (tileCount < 1) return 0;
     if (!validateStream(cfg) || !validateFrame(frame)) return 0;
+    // Refuse a mismatched tile count before indexing the caller's arrays:
+    // a caller that passes tileCount=3 with a 2-entry arrays must get 0, not
+    // a read past tiles/tileSizes (ASan stack-buffer-overflow, 2026-12-25).
+    // assembleFrameTilesObu repeats this check, but only after this loop.
+    if (tileCountFor(cfg, frame) != tileCount) return 0;
     for (int i = 0; i < tileCount; ++i) {
         if (tileSizes[i] > 0 && tiles[i] == nullptr) return 0;
     }

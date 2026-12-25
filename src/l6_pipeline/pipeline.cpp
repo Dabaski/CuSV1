@@ -221,11 +221,18 @@ namespace {
 // seven syntax families the minimal l7 slice does not carry - see the
 // initRdliteFrameCtx comment).
 void fillUniformCdfRow(l16_rdo::AomCdfProb* row, int n) {
-    const std::int32_t p = CDF_PROB_TOP / n;
-    for (int i = 0; i < n; ++i) {
-        row[i] = (l16_rdo::AomCdfProb)AOM_ICDF(CDF_PROB_TOP - (i + 1) * p);
+    // An n-symbol CDF has its terminal row[n-1] = AOM_ICDF(CDF_PROB_TOP) = 0
+    // and the count/adaptation slot at row[n] (CDF_SIZE(n) = n + 1,
+    // cabac_context_model.h:38, update_cdf reads cdf[nsymbs]).
+    // getSyntaxRateFromCdf stops at row[n-1] after using invMap[n-1].
+    // The old loop filled n non-terminal values (row[n-1] = TOP) and put
+    // the terminal at row[n], so the ALL16 rate walk read av1ExtTxInv[16]
+    // past its 16-entry row (ASan global-buffer-overflow, 2026-12-25).
+    for (int i = 0; i < n - 1; ++i) {
+        row[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / n);
     }
-    row[n] = (l16_rdo::AomCdfProb)AOM_ICDF(CDF_PROB_TOP);
+    row[n - 1] = (l16_rdo::AomCdfProb)AOM_ICDF(CDF_PROB_TOP);
+    row[n] = 0;  // count/adaptation slot
 }
 
 int rdliteBsizeEnum(int B) {

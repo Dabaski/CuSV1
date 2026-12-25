@@ -738,9 +738,15 @@ TEST_CASE("encodeQuantization full Y-delta span + diff gates vs oracle") {
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
             pcs.frm_hdr.quantization_params.base_q_idx = 200;
             pcs.frm_hdr.quantization_params.delta_q_dc[entropy::HD_PLANE_Y] = -5;
-            pcs.frm_hdr.quantization_params.delta_q_dc[entropy::HD_PLANE_U] = caseIdx == 1 ? 2 : 3;
+            // case 3 is "both differ": its dc seed must differ too (with the
+            // old condition dc and ac were both equal on case 3 while qm[V]
+            // differed, which violates the reference's !diff_uv_delta qm
+            // assert at entropy_coding.c:2396 in Debug).
+            pcs.frm_hdr.quantization_params.delta_q_dc[entropy::HD_PLANE_U] =
+                (caseIdx == 1 || caseIdx == 3) ? 2 : 3;
             pcs.frm_hdr.quantization_params.delta_q_dc[entropy::HD_PLANE_V] = 3;
-            pcs.frm_hdr.quantization_params.delta_q_ac[entropy::HD_PLANE_U] = caseIdx == 2 ? 7 : 4;
+            pcs.frm_hdr.quantization_params.delta_q_ac[entropy::HD_PLANE_U] =
+                (caseIdx == 2 || caseIdx == 3) ? 7 : 4;
             pcs.frm_hdr.quantization_params.delta_q_ac[entropy::HD_PLANE_V] = 4;
             pcs.frm_hdr.quantization_params.delta_q_ac[entropy::HD_PLANE_Y] = 0;
             pcs.frm_hdr.quantization_params.using_qmatrix = qm;
@@ -750,7 +756,8 @@ TEST_CASE("encodeQuantization full Y-delta span + diff gates vs oracle") {
             entropy::encodeQuantization(&pcs, &h.wb);
             const int diff = (caseIdx != 0);
             int vals[128], nBits = 0;
-            oracleQuantization(200, -5, caseIdx == 1 ? 2 : 3, 3, caseIdx == 2 ? 7 : 4, 4, qm,
+            oracleQuantization(200, -5, (caseIdx == 1 || caseIdx == 3) ? 2 : 3, 3,
+                               (caseIdx == 2 || caseIdx == 3) ? 7 : 4, 4, qm,
                                qm ? 9 : 0, qm ? 10 : 0, qm ? (caseIdx ? 11 : 10) : 0, vals, &nBits);
             CHECK_EQ(h.bits(), (std::uint32_t)nBits);
             for (int b = 0; b < nBits; ++b) {
@@ -826,6 +833,12 @@ TEST_CASE("encodeRestorationMode type grid + unit bits vs oracle") {
     for (int sb128 = 0; sb128 < 2; ++sb128) {
         for (int u0 = 0; u0 < 3; ++u0) {
             const int unit = 64 * (1 << u0);  // 64, 128, 256
+#ifndef NDEBUG
+            // Reference encode_restoration_mode asserts unit >= sb_size
+            // (entropy_coding.c:2203). With sb128=1 the unit=64 row is an
+            // invalid combination; Debug must not call it.
+            if (sb128 && unit < 128) continue;
+#endif
             const int ty[3] = {1, 1, 1};      // all WIENER: chroma bit live
             const int units[3] = {unit, unit, unit};
             WbHarness h;
@@ -1290,8 +1303,12 @@ TEST_CASE("writeColorConfig branch matrix vs oracle") {
         sh.color_primaries = 2;
         sh.transfer_characteristics = 2;
         sh.matrix_coefficients = 2;
-        sh.subsampling_x = 1;
-        sh.subsampling_y = 1;
+        // Valid chroma format per profile: main 4:2:0, high 4:4:4,
+        // professional 8-bit 4:2:2. The old all-4:2:0 matrix relied on
+        // NDEBUG skipping the reference's profile/subsampling asserts
+        // (entropy_coding.c:2718-2732), which abort in Debug (2026-12-25).
+        sh.subsampling_x = (prof == 1) ? 0 : 1;
+        sh.subsampling_y = (prof == 0) ? 1 : 0;
         sh.chroma_u_ac_qindex_offset = 0;
         sh.chroma_v_ac_qindex_offset = 0;
         sh.chroma_u_dc_qindex_offset = 0;
@@ -1301,7 +1318,11 @@ TEST_CASE("writeColorConfig branch matrix vs oracle") {
         // write_bitdepth first (1 bit for main/high 8-bit; 1 for professional
         // 8-bit), the mono bit, no color description, color_range, then the
         // separate_uv_delta_q bit.
-        const int want[3] = {7, 6, 7};
+        // Same writers with the valid chroma formats: main 420 7 bits; high
+        // 444 has no mono bit and no chroma_sample_position (4 bits); pro
+        // 422 has no chroma position and is 5 bits (depth1 + mono1 + desc0 1
+        // + range1 + sep1).
+        const int want[3] = {7, 4, 5};
         CHECK_EQ(h.bits(), (std::uint32_t)want[prof]);  // + chroma_pos(2)
     }
     // The color-description branch: three 8-bit literals.
@@ -1467,6 +1488,11 @@ TEST_CASE("writeUncompressedHeaderObu keyframe-with-reduced-header path") {
         pcs.frm_hdr.frame_type = entropy::HD_KEY_FRAME;
         pcs.frm_hdr.coded_lossless = 1;
         pcs.frm_hdr.tx_mode = entropy::HD_ONLY_4X4;
+        // The caller (stream_writer buildFramePcs) configures the uniform
+        // tile layout before writeUncompressedHeaderObu; without setTileInfo
+        // uniform_tile_spacing_flag stays 0 and writeTileInfoMaxTile's
+        // unsupported-explicit-flag assert(0) fires in Debug (2026-12-25).
+        entropy::setTileInfo(&pcs);
         entropy::writeUncompressedHeaderObu(&sh, &pcs, &h.wb, 0);
         // The reduced path: no bits before the frame size. The frame size:
         // override flag 0 (256 == max 256, 144 == max 144) -> no override

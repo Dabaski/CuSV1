@@ -459,7 +459,12 @@ void encodeRestorationMode(HdrPcs* pcs, AomWriteBitBuffer* wb) {
         const std::int32_t sb_size = pcs->sb_size_is_128 ? 128 : 64;
         const HdrRestorationInfo* rsi = &pcs->rst_info[0];
         assert(rsi->restoration_unit_size >= sb_size);
-        assert(HD_RESTORE_SWITCHABLE == 3 && 256 == RESTORATION_UNITSIZE_MAX_);  // RESTORATION_UNITSIZE_MAX == 256 (restoration.h:80)
+#ifndef NDEBUG
+        // RESTORATION_UNITSIZE_MAX == 256 (restoration.h:80) is not included
+        // by l7; keep the value as a local so the Debug assert compiles.
+        const std::int32_t restorationUnitSizeMax = 256;
+        assert(HD_RESTORE_SWITCHABLE == 3 && restorationUnitSizeMax == 256);
+#endif
 
         if (sb_size == 64) {
             wbWriteBit(wb, rsi->restoration_unit_size > 64);

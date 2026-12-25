@@ -1546,9 +1546,12 @@ void writePaletteModeInfo(AomWriter* w, EcFrameContext* fc, BlockSize bsize, int
 
     const int uv_dc_pred = intra_chroma_mode == UV_DC_PRED && is_chroma_ref;
     if (uv_dc_pred) {
-        assert(0);  // the reference asserts blk_ptr->palette_size[1] == 0 here;
-                    // our emission never carries a uv palette - the uv colors
-                    // surface is parked (no writer twin in the pinned tree).
+        // The reference asserts blk_ptr->palette_size[1] == 0 here
+        // (entropy_coding.c:4371). The port's carrier does not expose a UV
+        // palette size because the UV-colour writer is parked; invariant
+        // palette_size[1] == 0 therefore holds by construction, and the
+        // valid no-UV-palette path writes the uv-mode 0 symbol below. The
+        // previous unconditional assert(0) aborted this valid Debug path.
         const int palette_uv_mode_ctx = (palette_size_y > 0);
         odEcWriteSymbol(w, 0, fc->palette_uv_mode_cdf[palette_uv_mode_ctx], 2);
     }

@@ -125,8 +125,12 @@ TEST_CASE("P5-2a: a zero Y level with nonzero U/V still writes NO U/V pair (refe
     CHECK(bitAt(h1, p) == 1);     // sharpness 7 = 111, first bit
     CHECK(bitAt(h0, p) == 0);     // default sharpness 0
     // After the span both align again (span widths equal).
-    const int h0Tail = (int)h0.size() * 8 - (p + 1);
-    const int h1Tail = (int)h1.size() * 8 - (p + 1);
+    // The suffix this loop walks starts at p+4 (the 3-bit sharpness plus
+    // the mode_ref_delta_enabled bit are p, p+1, p+2, p+3). The old tail
+    // base was p+1, so the loop walked three bits past the vector end
+    // (MSVC vector subscript assertion, 2026-12-25).
+    const int h0Tail = (int)h0.size() * 8 - (p + 4);
+    const int h1Tail = (int)h1.size() * 8 - (p + 4);
     // sharpness occupies 3 bits total; h1 differs in its last two bits.
     CHECK(bitAt(h1, p + 1) == 1);
     CHECK(bitAt(h0, p + 1) == 0);

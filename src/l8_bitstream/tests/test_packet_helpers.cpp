@@ -331,11 +331,17 @@ TEST_CASE("PK1 S3: encode_sps_av1 == the committed artifact's SPS OBU region") {
     CHECK(unit.buffer_begin_av1[0] == 0x0a);
     CHECK(unit.buffer_begin_av1[1] == 0x09);
     // the uleb-failure gate: payload 2^28 -> 5-byte uleb vs available 4
+#ifdef NDEBUG
+    // svt_aom_encode_sps_av1 asserts ret==0 && coded_size==length_field_size
+    // at entropy_coding.c:3939 before returning EB_ErrorBadParameter. That
+    // fall-through return is observable only under NDEBUG; Debug aborts on
+    // the reference's own assert.
     bitstream::OutputBitstreamUnit unit2{};
     REQUIRE(bitstream::outputBitstreamUnitCtor(&unit2, 16) == 0);
     bitstream::Bitstream bs2{&unit2};
     CHECK(bitstream::encodeSpsAv1(&bs2, [](std::uint8_t*) { return 0x10000000u; }) ==
           (std::int32_t)0x80001005);
+#endif
 }
 
 TEST_CASE("PK1 S3: write_frame_header_av1 - two-tile composition, capacity gate, show_existing") {
@@ -378,7 +384,11 @@ TEST_CASE("PK1 S3: write_frame_header_av1 - two-tile composition, capacity gate,
     for (int i = 0; i < 5; ++i) CHECK(unit.buffer_begin_av1[7 + i] == t0[i]);
     for (int i = 0; i < 7; ++i) CHECK(unit.buffer_begin_av1[12 + i] == t1[i]);
     // single tile (the packetizer's shape): no tg header, no prefix
-    bitstream::TileEcInfo one[1] = {{9, t0}};
+    // The tile size is 9, so back it with 9 bytes (t0 is only 5; pointing
+    // the 9-byte tile at t0 made writeFrameHeaderAv1 memcpy 4 bytes past
+    // t0 - ASan global-buffer-overflow, 2026-12-25).
+    static std::uint8_t tOne[9] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8};
+    bitstream::TileEcInfo one[1] = {{9, tOne}};
     bitstream::OutputBitstreamUnit unit1{};
     REQUIRE(bitstream::outputBitstreamUnitCtor(&unit1, 64) == 0);
     bitstream::Bitstream bs1{&unit1};
@@ -391,7 +401,7 @@ TEST_CASE("PK1 S3: write_frame_header_av1 - two-tile composition, capacity gate,
     CHECK(unit1.buffer_begin_av1[0] == hdrByte);
     CHECK(unit1.buffer_begin_av1[1] == 0x0C);  // uleb(12)
     CHECK(unit1.buffer_begin_av1[2] == 0xCA);
-    CHECK(unit1.buffer_begin_av1[5] == t0[0]);  // tile data right after the hdr
+    CHECK(unit1.buffer_begin_av1[5] == tOne[0]);  // tile data right after the hdr
     // show_existing: OBU_FRAME_HEADER, tg header still measured+written
     // (:3859-3860 is unconditional), tile data + prefixes skipped (:3865)
     bitstream::OutputBitstreamUnit unit3{};
@@ -437,7 +447,7 @@ TEST_CASE("PK1 S4: count_frames_in_next_tu aggregates until displayable or EOS")
     // exhaustive over the wrap (head 0..3, size 4).
     static bitstream::PacketizationReorderEntry slots[4];
     static bitstream::EbBufferHeaderType frames[4];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     for (int i = 0; i < 4; ++i) frames[i].n_filled_len = 10 + i;
     // config A: show_frame at slot 1 -> the TU ends at the first walk step
     // that reads slot 1: delta = (1 - head) mod 4, frames = delta + 1, and
@@ -592,7 +602,7 @@ TEST_CASE("PK1 S4: encode_tu lays TD + frames at the tail, grows, pushes and sor
     // (:335-336) are parked.
     static bitstream::PacketizationReorderEntry slots[4];
     static bitstream::EbBufferHeaderType frames[4];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     std::uint8_t f0[5] = {10, 11, 12, 13, 14};
     std::uint8_t f1[3] = {20, 21, 22};
     std::uint8_t f2[7] = {30, 31, 32, 33, 34, 35, 36};
@@ -763,7 +773,7 @@ TEST_CASE("PK1 S1: push_undisplayed appends until UNDISP_QUEUE_SIZE") {
     // append", threaded as the false return. Poison check: the overflow
     // call must not write past the live region.
     static bitstream::EbBufferHeaderType frames[10];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     for (int i = 0; i < 10; ++i) frames[i].pts = i;
     bitstream::EncodeContext ctx{};
     ctx.picture_decision_undisplayed_queue_count = 0;
@@ -790,7 +800,7 @@ TEST_CASE("PK1 S1: pop_undisplayed drains LIFO from the live count") {
     // the live region, count--; empty -> nullptr (the SVT_ERROR shell
     // parked). Independent oracle: LIFO against a manually driven index.
     static bitstream::EbBufferHeaderType frames[4];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     bitstream::EncodeContext ctx{};
     CHECK(bitstream::popUndisplayedFrame(&ctx) == nullptr);  // empty
     CHECK(ctx.picture_decision_undisplayed_queue_count == 0);
@@ -812,7 +822,7 @@ TEST_CASE("PK1 S1: sort_undisplayed orders the live region by descending pts") {
     // Independent oracle: a sorted-ness check (every adjacent pair obeys
     // the comparator), not a permutation snapshot - qsort is not stable.
     static bitstream::EbBufferHeaderType frames[6];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     static const std::int64_t pts[6] = {3, 90, 7, 41, 12, 66};
     bitstream::EncodeContext ctx{};
     for (int i = 0; i < 6; ++i) {
@@ -843,7 +853,7 @@ TEST_CASE("PK1 S1: release_frames bumps picture numbers and advances the head") 
     // holds decode order s mod size.
     static bitstream::PacketizationReorderEntry slots[4];
     static bitstream::EbBufferHeaderType frames[4];
-    memset(frames, 0, sizeof(frames));
+    for (auto& fr : frames) fr = bitstream::EbBufferHeaderType{};
     void* ppcsSentinel = (void*)0x77;
     for (int head = 0; head < 4; ++head) {
         bitstream::PacketizationReorderEntry* queue[4] = {&slots[0], &slots[1], &slots[2], &slots[3]};

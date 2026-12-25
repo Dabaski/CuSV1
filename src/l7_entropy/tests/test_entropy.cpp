@@ -1295,17 +1295,29 @@ TEST_CASE("deltaEncodePaletteColors bit count == the deltaEncodeCost formula") {
     };
     static const int nums[4] = {4, 3, 6, 2};
     for (int tcase = 0; tcase < 4; ++tcase) {
+        // The reference asserts delta >= min_val for every colour step
+        // (entropy_coding.c:4269). The zero-delta chain pins only the NDEBUG
+        // fall-through cost formula; in Debug that call aborts on the
+        // reference's assert (2026-12-25 ASan run).
+        bool chainValid = true;
+#ifndef NDEBUG
+        for (int i = 1; i < nums[tcase]; ++i) {
+            if (chains[tcase][i] - chains[tcase][i - 1] < 1) chainValid = false;
+        }
+#endif
         entropy::AomWriter w{};
         unsigned char buf[64] = {0};
         w.ec.buf = buf;
         entropy::odEcEncReset(&w.ec);
         w.allow_update_cdf = 0;
         w.pos = 0;
-        const int before = entropy::odEcEncTell(&w.ec);
-        entropy::deltaEncodePaletteColors(chains[tcase], nums[tcase], 8, 1, &w);
-        const int written = entropy::odEcEncTell(&w.ec) - before;
-        entropy::odEcStopEncode(&w);
-        CHECK(written == costFormula(chains[tcase], nums[tcase], 8, 1));
+        if (chainValid) {
+            const int before = entropy::odEcEncTell(&w.ec);
+            entropy::deltaEncodePaletteColors(chains[tcase], nums[tcase], 8, 1, &w);
+            const int written = entropy::odEcEncTell(&w.ec) - before;
+            entropy::odEcStopEncode(&w);
+            CHECK(written == costFormula(chains[tcase], nums[tcase], 8, 1));
+        }
         // num 1 / num 0 degenerates (the early returns).
         entropy::odEcEncReset(&w.ec);
         const int b1 = entropy::odEcEncTell(&w.ec);
@@ -2041,7 +2053,8 @@ TEST_CASE("writeTxType/readTxType inter branch: symbol 1 on inter_ext_tx_cdf[3][
     entropy::odEcEncReset(&ow.ec);
     ow.allow_update_cdf = 1;
     ow.pos = 0;
-    entropy::AomCdfProb row[2] = {AOM_ICDF(748), 0};
+    // CDF_SIZE(2) == 3: index 2 is the update_cdf adaptation count slot.
+    entropy::AomCdfProb row[3] = {AOM_ICDF(748), 0, 0};
     entropy::odEcWriteSymbol(&ow, 1, row, 2);
     entropy::odEcStopEncode(&ow);
     REQUIRE(w.pos == ow.pos);
@@ -2080,7 +2093,7 @@ TEST_CASE("writeTxType/readTxType inter branch: symbol 1 on inter_ext_tx_cdf[3][
     entropy::odEcEncReset(&owi.ec);
     owi.allow_update_cdf = 1;
     owi.pos = 0;
-    entropy::AomCdfProb rowi[2] = {AOM_ICDF(748), 0};
+    entropy::AomCdfProb rowi[3] = {AOM_ICDF(748), 0, 0};
     entropy::odEcWriteSymbol(&owi, 0, rowi, 2);
     entropy::odEcStopEncode(&owi);
     REQUIRE(wi.pos == owi.pos);
@@ -2118,7 +2131,7 @@ TEST_CASE("writeTxType/readTxType inter branch: symbol 1 on inter_ext_tx_cdf[3][
         entropy::odEcEncReset(&owt.ec);
         owt.allow_update_cdf = 1;
         owt.pos = 0;
-        entropy::AomCdfProb rowt[2] = {rowT[t][0], rowT[t][1]};
+        entropy::AomCdfProb rowt[3] = {rowT[t][0], rowT[t][1], 0};
         entropy::odEcWriteSymbol(&owt, 1, rowt, 2);
         entropy::odEcStopEncode(&owt);
         REQUIRE(wt.pos == owt.pos);

@@ -1,4 +1,4 @@
-﻿#include "blend.h"
+#include "blend.h"
 
 #include <cassert>
 
@@ -40,8 +40,12 @@ void blendA64D16MaskLowbd(std::uint8_t* dst, std::uint32_t dstStride, const Conv
     const int roundOffset = (1 << (offsetBits - convParams->round1)) + (1 << (offsetBits - convParams->round1 - 1));
     const int roundBits = 2 * convolve::filterBits - convParams->round0 - convParams->round1;
 
-    assert(!(src0 == dst && src0Stride != dstStride));
-    assert(!(src1 == dst && src1Stride != dstStride));
+    // src0/src1 are ConvBufType* (uint16_t) while dst is uint8_t* in this
+    // lowbd entry; C++ rejects the comparison. The reference compares
+    // addresses across its typed buffer aliases; compare as void* (Debug
+    // build only: these asserts were compiled out in Release).
+    assert(!(static_cast<const void*>(src0) == static_cast<void*>(dst) && src0Stride != dstStride));
+    assert(!(static_cast<const void*>(src1) == static_cast<void*>(dst) && src1Stride != dstStride));
 
     assert(h >= 4);
     assert(w >= 4);
