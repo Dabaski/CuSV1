@@ -8,6 +8,7 @@
 #include <l17_inter_cost.h>
 #include <ransac.h>
 #include <warped_motion.h>
+#include <corner_detect.h>
 
 namespace pipeline {
 
@@ -166,6 +167,107 @@ void upscaleWmParams(motion::amvp::WarpedMotionParams* wm, int scaleFactor) {
     }
 }
 
+// global_me.c:320-450 compute_global_motion body (the estimation loop for one
+// ref), used by the detection half. NO level derivation / bypass gate: those
+// live in the final estimation pass (svt_aom_global_motion_estimation,
+// global_me.c:137-199), not in the pre-processor's compute_global_motion.
+// Named deviation: the estimateGlobalMotion estimation body is duplicated
+// here rather than shared, so the landed estimateGlobalMotion path stays
+// byte-unchanged.
+void runGlobalMotionDetection(const std::uint8_t* frmY, int frmStride,
+                              const std::uint8_t* refY, int refStride,
+                              int width, int height, const GmControls& ctrls,
+                              const GmMeView& me, motion::amvp::WarpedMotionParams* outWm) {
+    *outWm = identityParams();
+    const std::int64_t refSadError = refSad(frmY, frmStride, refY, refStride, width, height);
+    if (refSadError == 0) {
+        *outWm = identityParams();
+        return;
+    }
+
+    // Correspondences (the MV_* methods read the ME results via
+    // gmComputeCorrespondence; the CORNERS method is the named gap - it
+    // returns 0, matching the landed limitation).
+    std::vector<l17_inter::Correspondence> correspondences((size_t)64 * me.b64TotalCount);
+    const int numCorrespondences =
+        gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
+    if (numCorrespondences <= 0) {
+        *outWm = identityParams();
+        return;
+    }
+
+    motion::amvp::WarpedMotionParams globalMotion = identityParams();
+    const motion::amvp::WarpedMotionParams refParams = identityParams();
+    const l17_inter::WarpedMotionParams refParamsL17 = toL17(refParams);
+    l17_inter::MotionModel paramsByMotion[kRansacNumMotions];
+    std::memset(paramsByMotion, 0, sizeof(paramsByMotion));
+    const std::size_t inliersPerMotion = (std::size_t)2 * 64 * me.b64TotalCount;
+    std::vector<int> inlierStore((std::size_t)kRansacNumMotions * inliersPerMotion);
+    for (int m = 0; m < kRansacNumMotions; ++m) {
+        paramsByMotion[m].inliers = &inlierStore[(std::size_t)m * inliersPerMotion];
+    }
+
+    for (int model = ctrls.searchStartModel; model <= ctrls.searchEndModel; ++model) {
+        std::int64_t bestWarpError = INT64_MAX;
+        determineGmParams((l17_inter::TransformationType)model, paramsByMotion, kRansacNumMotions,
+                          correspondences.data(), numCorrespondences, nullptr);
+        for (int i = 0; i < kRansacNumMotions; ++i) {
+            if (paramsByMotion[i].num_inliers == 0) continue;
+            motion::amvp::WarpedMotionParams tmpWm{};
+            motion::convertToParams(paramsByMotion[i].params, tmpWm.wmmat);
+            tmpWm.wmtype = (motion::amvp::TransformationType)motion::getWmtype(tmpWm.wmmat);
+            upscaleWmParams(&tmpWm, 1);
+            if (tmpWm.wmtype == motion::amvp::IDENTITY) continue;
+            const l17_inter::WarpedMotionParams tmpL17 = toL17(tmpWm);
+            const int paramsCost = l17_inter::gmGetParamsCost(&tmpL17, &refParamsL17, ctrls.allowHighPrecisionMv);
+            const std::int64_t cutoff = bestWarpError;
+            auto errFn = [&](const std::int32_t* mat) -> std::int64_t {
+                l17_inter::WarpedMotionParams w{};
+                w.wmtype = (l17_inter::TransformationType)model;
+                for (int k = 0; k < 6; ++k) w.wmmat[k] = mat[k];
+                w.alpha = 0;
+                w.beta = 0;
+                w.gamma = 0;
+                w.delta = 0;
+                w.invalid = 0;
+                return l17_inter::warpError(&w, refY, width, height, refStride,
+                                            const_cast<std::uint8_t*>(frmY),
+                                            0, 0, width, height, frmStride, 0, 0,
+                                            (std::uint8_t)ctrls.chessRfn,
+                                            cutoff == INT64_MAX ? (std::int64_t)1 << 62 : cutoff);
+            };
+            const std::int64_t warpErr = motion::refineIntegerizedParam(
+                tmpWm.wmmat, (motion::WmType)model, ctrls.paramsRefinementSteps, errFn, bestWarpError,
+                ctrls.rfnEarlyExit != 0, (double)refSadError, paramsCost);
+            tmpWm.wmtype = (motion::amvp::TransformationType)motion::getWmtype(tmpWm.wmmat);
+            if (warpErr < bestWarpError) {
+                bestWarpError = warpErr;
+                globalMotion = tmpWm;
+            }
+        }
+        // svt_get_shear_params(&global_motion) && wmtype == model, else reset.
+        {
+            l17_inter::WarpedMotionParams gL17 = toL17(globalMotion);
+            bool shearOk = true;
+            if (globalMotion.wmtype <= motion::amvp::AFFINE) {
+                shearOk = l17_inter::getShearParams(&gL17);
+                if (shearOk) globalMotion = fromL17(gL17);
+            }
+            if (!shearOk || (int)globalMotion.wmtype != model) {
+                globalMotion = identityParams();
+            }
+        }
+        if (globalMotion.wmtype == motion::amvp::IDENTITY) continue;
+        const l17_inter::WarpedMotionParams gL17 = toL17(globalMotion);
+        const int paramsCost = l17_inter::gmGetParamsCost(&gL17, &refParamsL17, ctrls.allowHighPrecisionMv);
+        if (!motion::isEnoughErroradvantage((double)bestWarpError / (double)refSadError, paramsCost, 0)) {
+            globalMotion = identityParams();
+        }
+        if (globalMotion.wmtype != motion::amvp::IDENTITY) break;
+    }
+    *outWm = globalMotion;
+}
+
 }  // namespace
 
 // gm_compute_correspondence (global_motion.c:341-361): the correspondence-method
@@ -215,6 +317,60 @@ void gmPreProcessor(GmControls* c) {
     c->injPsqGlb = 1;
     c->rfnEarlyExit = 1;
     c->correspondenceMethod = 4;  // CORNERS
+}
+
+// gm_pre_processor (global_me.c:62-135), slice 2: the detection half. The
+// reference:
+//   (a) the detection-image selection at the requested downsample_level
+//       (global_me.c:73-82),
+//   (b) frm_corners = svt_av1_fast_corner_detect(input_detection)
+//       (global_me.c:84-90), and
+//   (c) the per-ref loop (ref_idx 0,1; skip NULL/self) driving
+//       compute_global_motion (global_me.c:92-135) and gm_pp_detected.
+// The GM_FULL arm is testable here. The GM_DOWN / GM_DOWN16 arms are PARKED:
+// the quarter/sixteenth downsampled sample buffers are not threaded through
+// the port, so the function returns false without doing the detection work
+// for those levels (no corners, no detection, no refinement). The reference's
+// detect_refn_scale_factor is 1 for all levels (global_me.c:104/:108/:112),
+// so the upscale is a no-op at every level (GM_FULL in particular).
+bool gmPreProcessorDetection(const GmPreProcessorDetectionInput& in, int* outFrmCorners,
+                             int* outNumFrmCorners) {
+    if (outNumFrmCorners == nullptr || outFrmCorners == nullptr) {
+        return false;
+    }
+    *outNumFrmCorners = 0;
+
+    // (a) Detection-image selection (global_me.c:73-82). The GM_DOWN /
+    // GM_DOWN16 arms (quarter/sixteenth downsampled buffers) are parked:
+    // the function returns without doing the detection work.
+    if (in.controls.downsampleLevel != 0 /* GM_FULL */) {
+        return false;
+    }
+
+    // (b) frm_corners = svt_av1_fast_corner_detect(input_detection)
+    // (global_me.c:84-90). The input detection image at GM_FULL is the
+    // input_padded_pic (global_me.c:80-81).
+    const int inputWidth = in.inputWidth;
+    const int inputHeight = in.inputHeight;
+    const int numFrmCorners = l10_filters::corner_detect::fastCornerDetect(
+        in.inputY, inputWidth, inputHeight, in.inputStride, outFrmCorners, 4096);
+    *outNumFrmCorners = numFrmCorners;
+
+    // (c) Per-ref loop (ref_idx 0,1; skip NULL/self). The reference's
+    // detect_refn_scale_factor is 1 for all levels (global_me.c:104/:108/:112).
+    bool gmPpDetected = false;
+    for (int refIdx = 0; refIdx < 2; ++refIdx) {
+        const std::uint8_t* refY = in.refY[refIdx];
+        if (refY == nullptr || in.refIsSelf[refIdx]) continue;
+        motion::amvp::WarpedMotionParams wm{};
+        runGlobalMotionDetection(in.inputY, in.inputStride, refY, in.refStride[refIdx],
+                                 inputWidth, inputHeight, in.controls, in.me, &wm);
+        if (wm.wmtype != motion::amvp::IDENTITY) {
+            gmPpDetected = true;
+            break;
+        }
+    }
+    return gmPpDetected;
 }
 
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv) {

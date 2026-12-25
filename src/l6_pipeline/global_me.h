@@ -67,15 +67,10 @@ struct GmControls {
 // 480p-or-below MV_8x8 arm).
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv);
 
-// gm_pre_processor (global_me.c:41-135), slice 1 of 2: the pre-processor
-// control-field fill (global_me.c:48-60). The fill writes ONLY the fields the
-// reference writes; skip_identity and allow_high_precision_mv (and any other
-// field the reference does not touch) keep their caller values. The detection
-// half of the reference span - the detection-image selection at the requested
-// downsample_level (global_me.c:73-97), svt_av1_fast_corner_detect (the fast9
-// detector, unported) and the per-ref compute_global_motion loop
-// (global_me.c:99-135, driving gm_pp_detected) - is parked and is NOT part of
-// this slice.
+// The reference span is global_me.c:73-135 (the detection half, this slice)
+// and :41-60 (the fill, the landed slice 1). The fill writes ONLY the fields
+// the reference writes; skip_identity and allow_high_precision_mv (and any
+// other field the reference does not touch) keep their caller values.
 void gmPreProcessor(GmControls* c);
 
 // The landed P2-5 ME results window correspondence_from_mvs reads
@@ -103,6 +98,51 @@ struct GmMeView {
     std::uint8_t enableMe8x8 = 1;
     std::uint8_t enableMe16x16 = 1;
 };
+
+// gmPreProcessorDetection (global_me.c:62-135): the detection half of
+// gm_pre_processor. Returns the gm_pp_detected flag (true when a ref yields
+// a non-identity WarpedMotionParams, setting pcs->gm_pp_detected in the
+// reference and breaking out of the loop).
+//
+// Steps (GM_FULL only):
+//   (a) Detection-image selection at the requested downsample_level
+//       (global_me.c:73-82): GM_DOWN16 -> sixteenth, GM_DOWN -> quarter,
+//       else -> input. The GM_DOWN / GM_DOWN16 arms are PARKED: the
+//       quarter/sixteenth downsampled sample buffers are not threaded
+//       through the port, so the function returns false without doing the
+//       detection work for those levels.
+//   (b) frm_corners = svt_av1_fast_corner_detect(input_detection)
+//       (global_me.c:84-90), now landed via fast9_detect. The caller passes
+//       a 2*MAX_CORNERS (2*4096) int buffer; *outNumFrmCorners is the
+//       returned count (clamped to 4096, matching corner_detect.c:23).
+//   (c) Per-ref loop over ref_idx 0,1 (global_me.c:92-134): skip NULL
+//       ref_pcs_list[i] and self (ref == pcs, as the current ref might have
+//       TF underway); for each surviving ref, drive the estimation
+//       (gmComputeCorrespondence + determineGmParams + the warp-error
+//       refinement, the same helpers estimateGlobalMotion uses) and set
+//       gm_pp_detected = true on the first non-identity model, then break.
+struct GmPreProcessorDetectionInput {
+    // The input detection image (the input_padded_pic; global_me.c:69-82).
+    const std::uint8_t* inputY;
+    int inputWidth;
+    int inputHeight;
+    int inputStride;
+    // The two per-ref detection images (ref_pcs_list[0] / [1]); either may
+    // be null (skipped) or self (ref == pcs, skipped). global_me.c:96-99
+    // and :101-113. detect_refn_scale_factor == 1 for all levels.
+    const std::uint8_t* refY[2];
+    int refWidth[2];
+    int refHeight[2];
+    int refStride[2];
+    bool refIsSelf[2];
+    GmControls controls;
+    // The landed P2-5 ME results window (the MV_* methods read it; the
+    // CORNERS method is the named gap). Copy, not a reference, so the input
+    // is an aggregate.
+    GmMeView me;
+};
+bool gmPreProcessorDetection(const GmPreProcessorDetectionInput& in, int* outFrmCorners,
+                             int* outNumFrmCorners);
 
 // The estimation outcome: the estimated model, the post-set_global_motion_field
 // model (frame-header / prediction parameters), whether the model is
