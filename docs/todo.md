@@ -3617,6 +3617,46 @@ shipped feature set (mono/color intra streams).
   `src/l19_encoder/forced_inter_driver.cpp`). No CuPort section was needed for
   this fix. The full ASan pass is still not complete: only l10_filters has
   been built and run with ASan.
+  **Second ASan batch 2026-12-25.** Built and ran the Debug ASan full suites
+  for l0_core (6/6), l1_pixels (7/7), l3_transforms (248/248, 571,389
+  assertions), l11_resize (81/81, 17,625 assertions), l12_convolve (33/33,
+  1,940 assertions), l13_palette (89/89, 1,102 assertions), l14_utility
+  (173/173, 70,494 assertions), and l15_rc (310/310, 31,597 assertions).
+  All exit 0, alongside l10_filters above. The new findings fixed in this
+  batch:
+  - **l3 real OOB in production:** `invTransformConfig` and
+    `fwdTransformConfig` indexed the 14-entry `kAv1TxfmStageNumList` with
+    `TxfmTypeLs::INVALID` (value 14). `invTxfmSupported` deliberately probes
+    unsupported size/type pairs; the probe read one past the global. Both cfg
+    builders now set `stageNumCol`/`stageNumRow` to 0 for INVALID instead of
+    indexing. (`invTxfmSupported` still returns false for INVALID.)
+  - l3 tests: the invTxfmSupported sweep hit the INVALID index (above); the
+    deliberately invalid bit-depth (9, 16, 7) and frame-update-type golden
+    rows pin assert(0)+fall-through behavior that exists only under NDEBUG,
+    so those calls are now `#ifdef NDEBUG` guards (Release still checks all
+    rows; Debug checks the valid domain). The 4x4 N2 kernel fixtures allocated
+    2 output slots but the reference's all-zero fadst4N2 early return writes
+    output[0..3]; arrays are now 4 slots.
+  - l12 tests: the 8-tap convolve fixtures were too narrow/short. Horizontal
+    reads reach column w+6 (needs w+7 columns, not w+6); vertical reads reach
+    row h+6 (needs h+7 rows, not h+6). The wiener and plain horizontal/
+    vertical fixtures now allocate those extents. `getFilter(USE_2_TAPS_ORIG)`
+    is an asserted-domain miss in Debug; its NULL check is NDEBUG-only.
+  - l11 tests: invalid `frame_update_type` eq2t golden rows (assert in Debug)
+    and unknown resize modes are NDEBUG-only checks; Debug's valid eq2t rows
+    are 4 of 8. Release still checks all 8 and the fall-through returns.
+  - l13 tests: the dim-3 `calcIndices`/`kMeans` no-op and the out-of-range
+    `countColorsHighbd` early return are assert(0)-guarded reference
+    contracts, so they are NDEBUG-only assertions.
+  - l15 test: the VBR rcProcessRateAllocation fixture left
+    `pcs.statsInOffset`/`statsInEndOffset` zero. `restoreTwoPassParam`
+    derives `statsInCount = end - offset`, so the count became 0 and
+    `restoreParam` read `statsIn[-1]` (56 bytes before the vector). The
+    fixture now sets 0/8, restoring the intended count 8.
+  Remaining layers (l2, l4, l5, l6, l7, l8, l9, l16-l19, cli) have NOT been
+  built/run with ASan yet; the full-repo ASan pass is still open.
+  **Release re-check after this batch:** full CTest 22/23 (only l19_encoder
+  red, the same deliberate WIP); GATE 920,805 B / 442 lines / diff 0.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

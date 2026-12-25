@@ -214,12 +214,17 @@ TEST_CASE("wienerConvolveAddSrc flat image is DC-exact with the default wiener r
     alignas(256) static const convolve::InterpKernel wfilt = {3, -7, 15, -22, 15, -7, 3, 0};
     constexpr std::int32_t w = 8;
     constexpr std::int32_t h = 4;
-    std::uint8_t buf[(h + 6) * (w + 6)];
-    for (std::int32_t i = 0; i < (h + 6) * (w + 6); ++i)
+    // The 8-tap horizontal pass reads through column w+6; the old w+6-wide
+    // stride made the last row read one byte past the buffer (ASan
+    // stack-buffer-overflow, 2026-12-25). w+7 columns is the real border
+    // (3 left + 3 right + the 8th tap).
+    constexpr std::int32_t stride = w + 7;
+    std::uint8_t buf[(h + 6) * stride];
+    for (std::int32_t i = 0; i < (h + 6) * stride; ++i)
         buf[i] = 200;
     std::uint8_t dst[h * w] = {};
     const convolve::ConvolveParams cp = convolve::getConvParamsWiener(8);
-    convolve::wienerConvolveAddSrc(buf + 3 * (w + 6) + 3, w + 6, dst, w, &wfilt[0], &wfilt[0], w, h, &cp);
+    convolve::wienerConvolveAddSrc(buf + 3 * stride + 3, stride, dst, w, &wfilt[0], &wfilt[0], w, h, &cp);
     for (std::int32_t i = 0; i < h * w; ++i)
         CHECK(dst[i] == 200);
 }
@@ -233,7 +238,8 @@ TEST_CASE("wienerConvolveAddSrc non-flat matches the 2-stage oracle") {
     alignas(256) static const convolve::InterpKernel wfilt = {3, -7, 15, -22, 15, -7, 3, 0};
     constexpr std::int32_t w = 8;
     constexpr std::int32_t h = 4;
-    constexpr std::int32_t stride = w + 6;
+    // w+7: same 8th-tap right border as the flat fixture above.
+    constexpr std::int32_t stride = w + 7;
     std::uint8_t buf[stride * (h + 6)];
     for (std::int32_t i = 0; i < stride * (h + 6); ++i)
         buf[i] = (std::uint8_t)((i * 53 + 7) % 233);
@@ -276,7 +282,9 @@ TEST_CASE("wienerConvolveAddSrc non-flat matches the 2-stage oracle") {
 TEST_CASE("convolve8Horiz phase 0 reproduces the input") {
     constexpr std::int32_t w = 8;
     constexpr std::int32_t h = 2;
-    constexpr std::int32_t stride = w + 6;
+    // 8-tap horizontal reads span x-3..x+4; w+7 columns holds the full
+    // border for the last x (w+6 was one short: ASan 2026-12-25).
+    constexpr std::int32_t stride = w + 7;
     std::uint8_t buf[stride * h];
     for (std::int32_t i = 0; i < stride * h; ++i)
         buf[i] = (std::uint8_t)((i * 41 + 3) % 241);
@@ -317,7 +325,7 @@ void plainHorizOracle(const std::uint8_t* src, std::ptrdiff_t srcStride, const s
 TEST_CASE("convolve8Horiz oracle sweep over all 16 phases") {
     constexpr std::int32_t w = 8;
     constexpr std::int32_t h = 2;
-    constexpr std::int32_t stride = w + 6;
+    constexpr std::int32_t stride = w + 7;
     std::uint8_t buf[stride * h];
     for (std::int32_t i = 0; i < stride * h; ++i)
         buf[i] = (std::uint8_t)((i * 71 + 29) % 241);
@@ -337,8 +345,9 @@ TEST_CASE("convolve8Vert phase 0 reproduces the input") {
     constexpr std::int32_t w = 4;
     constexpr std::int32_t h = 2;
     constexpr std::int32_t stride = w;
-    std::uint8_t buf[stride * (h + 6)];
-    for (std::int32_t i = 0; i < stride * (h + 6); ++i)
+    // Vertical 8-tap reads y..y+7; y=h-1 reaches row h+6, so h+7 rows.
+    std::uint8_t buf[stride * (h + 7)];
+    for (std::int32_t i = 0; i < stride * (h + 7); ++i)
         buf[i] = (std::uint8_t)((i * 29 + 17) % 241);
     std::uint8_t dst[h * w] = {};
     convolve::convolve8Vert(buf + 3 * stride, stride, dst, w, nullptr, 0, &convolve::subPelFilters8[0][0], 16, w, h);
@@ -353,8 +362,8 @@ TEST_CASE("convolve8Vert oracle sweep over all 16 phases") {
     constexpr std::int32_t w = 4;
     constexpr std::int32_t h = 2;
     constexpr std::int32_t stride = w;
-    std::uint8_t buf[stride * (h + 6)];
-    for (std::int32_t i = 0; i < stride * (h + 6); ++i)
+    std::uint8_t buf[stride * (h + 7)];
+    for (std::int32_t i = 0; i < stride * (h + 7); ++i)
         buf[i] = (std::uint8_t)((i * 113 + 61) % 241);
     std::uint8_t got[h * w];
     std::uint8_t want[h * w];

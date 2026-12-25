@@ -236,6 +236,14 @@ TEST_CASE("golden srdenom/c2smi/futype/eq2t/srra: superres scalars match compile
             ++checked[2];
         } else if (t[0] == "eq2t") {
             REQUIRE(t.size() == 4);
+#ifndef NDEBUG
+            // getEnergyByQ2Thresh defaults to assert(0) for frame_update_type
+            // outside KF(0)/ARF(3); those golden rows pin the NDEBUG
+            // fall-through return 0 only. Calling them in Debug would abort
+            // on the reference's own assert (2026-12-25 ASan run).
+            const int fut = tokInt(t, 2);
+            if (fut != 0 && fut != 3) continue;
+#endif
             CHECK(closeD(resize::getEnergyByQ2Thresh(tokInt(t, 1), tokInt(t, 2)), tokD(t, 3)));
             ++checked[3];
         } else if (t[0] == "srra") {
@@ -248,7 +256,11 @@ TEST_CASE("golden srdenom/c2smi/futype/eq2t/srra: superres scalars match compile
     CHECK(checked[0] == 8);
     CHECK(checked[1] == 8);
     CHECK(checked[2] == 8);
+#ifdef NDEBUG
     CHECK(checked[3] == 8);
+#else
+    CHECK(checked[3] == 4);
+#endif
     CHECK(checked[4] == 8);
 }
 

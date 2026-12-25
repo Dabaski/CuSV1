@@ -212,7 +212,12 @@ TEST_CASE("getFilter routes the subpel_search set to bilinear / 4tap / 8tap") {
     CHECK(convolve::getFilter(static_cast<int>(convolve::SubpelSearchType::USE_4_TAPS)) == &convolve::interp4tap[0]);
     CHECK(convolve::getFilter(static_cast<int>(convolve::SubpelSearchType::USE_8_TAPS)) ==
           &convolve::interpFilterParamsList[0]);
+#ifdef NDEBUG
+    // USE_2_TAPS_ORIG (0) is outside the reference's asserted domain
+    // (assert(subpel_search >= USE_2_TAPS)); the NULL return is the NDEBUG
+    // behavior of its default arm. Debug aborts on the reference assert.
     CHECK(convolve::getFilter(static_cast<int>(convolve::SubpelSearchType::USE_2_TAPS_ORIG)) == nullptr);
+#endif
 }
 
 // IP1 slice 13 RED: upsampledPred identity path (variance.c:98-:103): at

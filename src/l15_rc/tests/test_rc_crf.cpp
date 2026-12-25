@@ -898,6 +898,13 @@ TEST_CASE("rc_process_rate_allocation routes the arms and the reset gate") {
         rcCfg.bestAllowedQ = 0;
         rcCfg.worstAllowedQ = 255;
         rc::PcsCarrier pcs{};
+        // restore_two_pass_param derives statsInCount from the end/offset
+        // pair (start + offset .. end), not from the twopass struct's
+        // prefilled count. Without these the count became 0 and
+        // restoreParam's statsIn[count - 1] read 56 bytes before stats
+        // (ASan heap-buffer-overflow, 2026-12-25).
+        pcs.statsInOffset = 0;
+        pcs.statsInEndOffset = 8;
         pcs.frameType = 0;  // KEY
         pcs.pictureNumber = 0;
         pcs.updateType = rc::kSvtAv1KfUpdate;

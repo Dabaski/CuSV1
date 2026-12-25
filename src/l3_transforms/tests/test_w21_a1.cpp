@@ -531,18 +531,23 @@ TEST_CASE("w21s2 N2 4x4 kernels pair with the transcription oracle") {
         CAPTURE(f.in[1]);
         CAPTURE(f.in[2]);
         CAPTURE(f.in[3]);
-        std::int32_t port[2] = {0x5a5a5a5a, 0x5a5a5a5a};
-        std::int32_t ident[2] = {0, 0};
+        // fadst4_new_N2's all-zero early return writes output[0..3] even
+        // though the non-zero path writes only 2 slots (reference
+        // transforms.c:4559-4561). The 2-element arrays used here were
+        // overwritten by the zero fixture (ASan stack-buffer-overflow,
+        // 2026-12-25); allocate the 4 slots the reference itself touches.
+        std::int32_t port[4] = {0x5a5a5a5a, 0x5a5a5a5a, 0, 0};
+        std::int32_t ident[4] = {0, 0, 0, 0};
         orc::fidentity4N2(f.in, ident, stageRange);
         transforms::fidentity4N2(f.in, port, 13, stageRange);
         CHECK(port[0] == ident[0]);
         CHECK(port[1] == ident[1]);
-        std::int32_t adst[2] = {0, 0};
+        std::int32_t adst[4] = {0, 0, 0, 0};
         orc::fadst4N2(f.in, adst, 13);
         transforms::fadst4N2(f.in, port, 13, stageRange);
         CHECK(port[0] == adst[0]);
         CHECK(port[1] == adst[1]);
-        std::int32_t dct[2] = {0, 0};
+        std::int32_t dct[4] = {0, 0, 0, 0};
         orc::fdct4N2(f.in, dct, 13);
         transforms::fdct4N2(f.in, port, 13, stageRange);
         CHECK(port[0] == dct[0]);

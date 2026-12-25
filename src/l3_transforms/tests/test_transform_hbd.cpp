@@ -1658,8 +1658,13 @@ TEST_CASE("dcQuantQtxBd/acQuantQtxBd clamp the qindex and return -1 off the bd s
     CHECK(transforms::dcQuantQtxBd(300, 12) == 21387);
     CHECK(transforms::acQuantQtxBd(-1, 10) == 4);
     CHECK(transforms::acQuantQtxBd(999, 12) == 29247);
+#ifdef NDEBUG
+    // The reference's default arm is assert(0) + return -1: the fall-through
+    // return only exists under NDEBUG (Release). In Debug the assert is the
+    // reference contract, so do not call it with an unsupported depth.
     CHECK(transforms::dcQuantQtxBd(4, 9) == -1);
     CHECK(transforms::acQuantQtxBd(4, 16) == -1);
+#endif
 }
 
 TEST_CASE("qzbinFactorBd matches svt_aom_get_qzbin_factor over all q x bd") {
@@ -1697,7 +1702,9 @@ TEST_CASE("qzbinFactorBd matches svt_aom_get_qzbin_factor over all q x bd") {
     CHECK(transforms::qzbinFactorBd(133, 12) == 80);
     CHECK(transforms::qzbinFactorBd(0, 10) == 64);
     CHECK(transforms::qzbinFactorBd(0, 12) == 64);
+#ifdef NDEBUG
     CHECK(transforms::qzbinFactorBd(4, 7) == -1);
+#endif
 }
 
 namespace qh1 {

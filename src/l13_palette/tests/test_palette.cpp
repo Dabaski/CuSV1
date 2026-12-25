@@ -486,14 +486,21 @@ TEST_CASE("calcIndices and kMeans dispatch dim 1 and 2, no-op otherwise") {
     l13_palette::calcIndices(data2, cent2, idx, 1, 2, 2);
     CHECK(idx[0] == 0);
     idx[0] = 0xFF;
+#ifdef NDEBUG
+    // The untemplated-dimension default arm is assert(0) + no-op. The no-op
+    // fall-through only exists under NDEBUG; in Debug the reference contract
+    // is the assert, so do not call dim 3 there.
     l13_palette::calcIndices(data2, cent2, idx, 1, 2, 3); // neither: no-op
     CHECK(idx[0] == 0xFF);
+#endif
     int cent3[] = {10, 100};
     uint8_t idxK[2] = {0xFF, 0xFF};
     l13_palette::kMeans(data1, cent3, idxK, 1, 2, 1, 2);
     CHECK(idxK[0] == 0);
+#ifdef NDEBUG
     l13_palette::kMeans(data1, cent3, idxK, 1, 2, 3, 2); // neither: no-op
     CHECK(idxK[1] == 0xFF);
+#endif
 }
 
 TEST_CASE("optimizePaletteColors snaps centroids near a cache color") {
@@ -720,12 +727,17 @@ TEST_CASE("countColorsHighbd out-of-range pixel returns 0 mid-walk") {
     // max_pix_val returns 0 IMMEDIATELY (val_count left partially
     // filled); the landed 8-bit count_colors has no such branch (uint8_t
     // is always in range) - reproduced here, not unified.
+    // The reference has assert(this_val < max_pix_val) before the early
+    // return, so this quirk is observable under NDEBUG only. In Debug the
+    // out-of-range value aborts on the reference's own assert (2026-12-25).
+#ifdef NDEBUG
     const uint16_t src[] = {3, 3, 4, 3};
     int counts[1 << 2] = {0};
     const int n = l13_palette::countColorsHighbd(src, 2, 2, 2, 2, counts);
     CHECK(n == 0);
     CHECK(counts[3] == 2); // only the first TWO pixels were counted
     CHECK(counts[0] == 0); // nothing else touched
+#endif
 }
 
 TEST_CASE("block size tables match the reference rows") {
@@ -1442,4 +1454,3 @@ TEST_CASE("tokenizeColorMap updates the cdf row when allowed") {
     CHECK(cdfY[2][0][1] == 16307);
     CHECK(cdfY[2][0][2] == 19998);
 }
-

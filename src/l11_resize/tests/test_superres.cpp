@@ -1083,10 +1083,14 @@ TEST_CASE("calculateNextResizeScale returns the numerator for NONE and the unkno
     // path never reads the seed, so the result is deterministic.
     CHECK(resize::calculateNextResizeScale(in, nullptr) == 8);
 
-    // The outer default: an out-of-alphabet mode.
+    // The outer default: an out-of-alphabet mode. Its assert(0) is the
+    // reference contract in Debug; the fall-through return 8 is only the
+    // NDEBUG behavior, so pin that in Release only.
+#ifdef NDEBUG
     in.resizeMode = 5;
     CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
     CHECK(seed == 56789);
+#endif
 }
 
 TEST_CASE("calculateNextResizeScale picks the kf or the inter denom for FIXED") {
@@ -1158,10 +1162,13 @@ TEST_CASE("calculateNextResizeScale reads the pending denom and the resize_evt t
     in.scaleDenom = 300;  // the uint32 -> uint8 narrowing truncates: 300 % 256 = 44
     CHECK(resize::calculateNextResizeScale(in, &seed) == 44);
 
-    // The inner default: the dead assert falls through to the numerator.
+    // The inner default: assert(0) in Debug; the fall-through to the
+    // numerator is NDEBUG-only behavior.
+#ifdef NDEBUG
     in.scaleMode = 5;
     CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
     CHECK(seed == 56789);
+#endif
 }
 
 // ---------------------------------------------------------------------------

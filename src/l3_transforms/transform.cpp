@@ -3839,8 +3839,17 @@ void fwdTransformConfig(TxType type, TxSize size, Txfm2dFlipCfg& cfg) {
     cfg.cosBitRow   = kFwdCosBitRow[txwIdx][txhIdx];
     cfg.txfmTypeCol = kAv1TxfmTypeLs[txhIdx][txType1dCol];
     cfg.txfmTypeRow = kAv1TxfmTypeLs[txwIdx][txType1dRow];
-    cfg.stageNumCol = kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeCol)];
-    cfg.stageNumRow = kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeRow)];
+    // INVALID is not an index into av1_txfm_stage_num_list (14 entries). The
+    // reference only calls transform_config for supported type/size pairs;
+    // the port's invTxfmSupported probes unsupported pairs first, so give the
+    // INVALID sentinel a zero stage count instead of reading one past the
+    // table (ASan global-buffer-overflow at invTransformConfig, 2026-12-25).
+    cfg.stageNumCol = cfg.txfmTypeCol == TxfmTypeLs::INVALID
+        ? 0
+        : kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeCol)];
+    cfg.stageNumRow = cfg.txfmTypeRow == TxfmTypeLs::INVALID
+        ? 0
+        : kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeRow)];
     setFwdTxfmNonScaleRange(cfg);
 }
 
@@ -3873,8 +3882,14 @@ void invTransformConfig(TxType type, TxSize size, Txfm2dFlipCfg& cfg) {
             cfg.stageRangeRow[i] = kIadst4Range[i];
         }
     }
-    cfg.stageNumCol = kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeCol)];
-    cfg.stageNumRow = kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeRow)];
+    // See fwdTransformConfig: INVALID has no stage-number entry; only valid
+    // pairs reach the reference's stage tables.
+    cfg.stageNumCol = cfg.txfmTypeCol == TxfmTypeLs::INVALID
+        ? 0
+        : kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeCol)];
+    cfg.stageNumRow = cfg.txfmTypeRow == TxfmTypeLs::INVALID
+        ? 0
+        : kAv1TxfmStageNumList[static_cast<int>(cfg.txfmTypeRow)];
 }
 
 // svt_av1_fadst4_new (transforms.c) with the reference's cos_bit parameter
@@ -13130,4 +13145,3 @@ std::uint8_t computeCulLevel(const std::int16_t* scan, const std::int32_t* quant
 }
 
 }  // namespace transforms
-
