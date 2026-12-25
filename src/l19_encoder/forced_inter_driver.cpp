@@ -2091,21 +2091,16 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
             result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
             result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
         }
-        // CDEF-4d R9b descoped (2026-12-22): restoration is keyframe-only for
-        // this slice. Verified 2026-12-25 (ffmpeg 8.0.1 libdav1d, two-frame
-        // --restoration --gop 2 stream): the KEYFRAME decodes 1:1 (frame 0 ==
-        // recon); the P frame does NOT decode in EITHER the two-pass emission
-        // (committed) or the unfiltered descope below (only frame 0 decoded,
-        // "Invalid data found when processing input"). The SPS gate
-        // (sc.enableRestoration) is set for the whole session, so the P-frame
-        // header carries the restoration span and the decoder expects the tile
-        // to carry restoration coefficients - the descope removes the per-SB
-        // restoration emission, which cannot satisfy that expectation either.
-        // The keyframe two-pass emission (encodeFrameChromaQ) works because it
-        // is the single restoration-bearing frame of the session. The P-frame
-        // restoration emission is a named deviation pending a reference-side
-        // trace of the inter-frame restoration emission (the reference applies
-        // restoration to all frames).
+        // CDEF-4d R9b descoped (2026-12-22; re-verified 2026-12-25 at 31df94a):
+        // restoration emission is keyframe-only in this low-delay slice. The
+        // P arm emits with only the SPS enable_restoration gate; frameRestApplied
+        // is set only in the keyframe arm, so this frame declares no frame-level
+        // restoration and carries no per-SB restoration coefficients. The
+        // keyframe pass-2 copy (enc->cdf = fc2) initializes the carried CDF the
+        // P-frame encoder reads with keepCdfState=true. Decoder-verified: a
+        // two-frame --restoration --gop 2 stream decodes both frames with
+        // libdav1d and libaom-av1, 0 recon diffs. P-frame loop restoration is a
+        // named deviation from the reference, which applies it to all frames.
         pipeline::encodeFrameInterQ(
             srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
             coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w,

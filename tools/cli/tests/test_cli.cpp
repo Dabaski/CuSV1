@@ -2466,12 +2466,15 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(reconNo);
 }
 
-// CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session
-// (the restoration drive is wired for both the keyframe AND the P frames in
-// the low-delay P path since R8/R9). The refusal pinned by R4b-2 for the
-// 2-frame all-intra y4m (gop_size = 0) is unchanged. The restored 2-frame
-// stream must differ from the --gop 2 baseline (restoration signalled +
-// coefficients emitted) and its recons must differ (the filter applied).
+// CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and
+// produces a decodable keyframe + P stream. With the P-frame restoration
+// descope, restoration is emitted on the keyframe only; the P frame uses the
+// carried keyframe CDF state (fixed at 31df94a). The refusal pinned by R4b-2
+// for the 2-frame all-intra y4m (gop_size = 0) is unchanged. The restored
+// 2-frame stream must differ from the --gop 2 baseline (restoration signalled
+// + keyframe coefficients emitted) and its recons must differ because the
+// filtered keyframe becomes the reference for the P frame. P-frame loop
+// restoration is a named deviation and is not asserted here.
 TEST_CASE("CDEF-4d R10: CLI --restoration --gop N keeps restoration wired for low-delay P") {
     const std::filesystem::path dir = testDir();
     std::vector<std::vector<std::uint8_t>> ys, us, vs;

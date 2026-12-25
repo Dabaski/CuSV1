@@ -85,7 +85,8 @@ are dated. The full suite WAS re-run at HEAD (5a9498c + in-flight WIP) on
 2026-12-23: **22/23** in 404.08 s, the single red target being `l19_encoder`
 (the P-frame restoration-descope WIP; the two-pass restoration emission is
 deliberately removed pending a reference-side trace - do not revert).
-**2026-12-25 addendum (restoration-descope verification, this pass).** The
+**2026-12-25 addendum (restoration-descope verification, this pass; SUPERSEDED
+by the correction immediately below at 31df94a).** The
 restoration-descope WIP was re-verified against the real decoder
 (ffmpeg 8.0.1 libdav1d) on a two-frame `--restoration --gop 2` stream:
 
@@ -105,13 +106,32 @@ restoration-descope WIP was re-verified against the real decoder
   header carries the restoration span while the tile carries no restoration
   coefficients, which the decoder cannot satisfy.
 
-Named deviation (unresolved, do not revert): loop-restoration is wired for
-the KEYFRAME of the low-delay P session; the P-frame restoration emission is
-NOT decode-verified and the restoration-enabled low-delay P stream does NOT
-decode its P frame. The l19 test is red on the exact-size pin
-(`onP1.size() == 42`, committed two-pass size) - this is the deliberate
-named deviation. The restoration-enabled single-frame keyframe is the only
-decode-verified restoration stream (conformance matrix row B-39).
+**2026-12-25 correction (HEAD 31df94a, this pass).** The earlier addendum above
+recorded that the P frame did not decode and that a CDF-state fix had been
+reverted. Both statements are superseded by `31df94a` ("Encoder: carry
+restoration CDF into next P frame (fix R10 crash)"): the fix is
+`enc->cdf = fc2` in the KEYFRAME two-pass restoration branch, which carries the
+restoration-bearing CDF into the next P frame (distinct from the previously
+reverted P-frame pass-2 threading attempt). Re-verified 2026-12-25 with ffmpeg
+8.0.1 `libdav1d` and `libaom-av1` on the two-frame `--restoration --gop 2`
+stream (`r10_fixed_res.obu`, 208 B): both decode the full 12,288 B recon with
+0 diffs per frame; the no-restoration baseline (`r10_fixed_no.obu`, 197 B)
+also decodes both frames with 0 diffs; the R6b chain
+(`full_chain_fixed.obu`, 1,294 B, `--restoration --deblock --cdef`) decodes
+6,144 B with 0 diffs. At 31df94a, R10 probe 1/1 (11/11 assertions), Debug ASan
+CLI 33/33, Release CLI 33/33, Release l4_intra 1/1 (265.94 s) and Debug ASan
+l4_intra 1/1 (150/150 cases, 699/699 assertions, 1352.25 s) were green.
+
+Named deviation (unresolved, do not revert): loop-restoration emission remains
+keyframe-only in the low-delay P session. `frameRestApplied` is set only in
+the keyframe arm, so the P frame declares no frame-level restoration span and
+carries no per-SB restoration coefficients; it predicts from the restored
+keyframe reference without an additional restoration filter. The reference
+applies loop restoration to all frames. The R10 CDF carry makes the P frame
+decode, but the stream is not bit-exact with the reference. The
+restoration-enabled single-frame keyframe remains the only full
+restoration-emission stream (conformance matrix row B-39); `l19_encoder`
+remains red WIP at 31df94a (the full 23-target suite was not re-run).
 
 **2026-12-25 addendum (this pass).** The A4 full-RD family is now fully
 wired (no named assert(0)/assert(false) gates or wall callbacks remain in

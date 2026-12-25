@@ -3528,27 +3528,33 @@ shipped feature set (mono/color intra streams).
   B-33 checkerboard 176x144 qp100 clean 0/38016). Fix = trace the l10 chroma
   edge/strength logic vs the reference chroma path, fix the 1-level
   divergence, re-add deblock to the fuzz sweep. Open.
-- **P-frame loop-restoration descope (OPEN, named deviation, do not revert).**
-  The low-delay P session wires loop-restoration for the KEYFRAME only.
-  The P-frame two-pass restoration emission (`1a2572f`, l19
-  `forced_inter_driver.cpp`) is deliberately removed (the R9b descope,
-  uncommitted). Verified 2026-12-25 against ffmpeg 8.0.1 libdav1d on a
-  two-frame `--restoration --gop 2` stream: the KEYFRAME decodes 1:1 (frame 0
-  == the restoration-filtered recon, 0 diffs); the P frame does NOT decode in
-  EITHER the committed two-pass emission (42 B TU) OR the unfiltered descope
-  (43 B TU) - ffmpeg stops after frame 0 ("Invalid data found when processing
-  input"). A CDF-state fix to the two-pass pass 2 (thread `enc->cdf` with
-  `keepCdfState=true` instead of a fresh `fc2`) was tried: 42 -> 56 B, P frame
-  still not decoding, reverted. The baseline `--gop 2` stream (no restoration)
-  decodes both frames 1:1 (12,288 B), so the P-frame failure is
-  restoration-specific, not a P-frame walk defect. The restoration SPS gate
-  (`sc.enableRestoration=1`) is set for the whole session; the P-frame header
-  carries the restoration span while the tile carries no restoration
-  coefficients. Fix = trace the reference-side inter-frame restoration
-  emission (the reference applies restoration to all frames) and make the P
-  frame decode 1:1, or refuse the restoration-enabled low-delay P session.
-  The restoration-enabled single-frame keyframe is the only decode-verified
-  restoration stream (matrix row B-39).
+- **P-frame loop-restoration descope (OPEN, named deviation, do not revert;
+  corrected 2026-12-25 at 31df94a).** The low-delay P session wires
+  loop-restoration for the KEYFRAME only. The P-frame two-pass restoration
+  emission (`1a2572f`, `src/l19_encoder/forced_inter_driver.cpp`) was
+  deliberately removed in the R9b descope. At 31df94a the keyframe two-pass
+  pass-2 CDF is now carried to the next frame (`enc->cdf = fc2`), which fixes
+  the R10 crash: the P frame reads initialized CDF state. Re-verified
+  2026-12-25 against ffmpeg 8.0.1 libdav1d AND libaom-av1: both decode the
+  two-frame `--restoration --gop 2` stream (`r10_fixed_res.obu`, 208 B) to
+  the full 12,288 B recon with 0 diffs, per frame; the no-restoration
+  `--gop 2` baseline (`r10_fixed_no.obu`, 197 B) also decodes both frames with
+  0 diffs; the R6b chain stream (`full_chain_fixed.obu`, 1,294 B,
+  `--restoration --deblock --cdef`) decodes 6,144 B with 0 diffs. These
+  supersede the earlier same-date entry that said the P frame did not decode
+  and that a CDF fix had been reverted; the keyframe carry fix is distinct
+  from the earlier reverted attempt to thread the P-frame pass-2 CDF. R10
+  probe 1/1 (11/11 assertions), Debug ASan CLI 33/33, Release CLI 33/33,
+  Release l4_intra 1/1 and Debug ASan l4_intra 1/1 were green at 31df94a.
+  P-frame restoration emission REMAINS REMOVED: `frameRestApplied` is set
+  only in the keyframe arm, so the P frame declares no frame-level restoration
+  and carries no per-SB restoration coefficients; its recon is an unfiltered
+  P prediction from the restored keyframe reference. This is a named
+  deviation from the reference (which applies restoration to every frame).
+  Decoder-clean is not reference-bit-exact. Fix = trace the reference-side
+  inter-frame restoration emission and add the P-frame pass. The rest of the
+  low-delay P session and the R10 CDF carry are decoder-verified; the
+  restoration-enabled single-frame keyframe remains matrix row B-39.
 - **GM_DOWN / GM_DOWN16 arms (PARKED, not ported).** The quarter/sixteenth
   downsampled detection-buffer arms of the A3 global-motion detection path
   are not wired. `src/l6_pipeline/global_me.cpp` `gmPreProcessorDetection`

@@ -1,11 +1,11 @@
-// CDEF-4d R7: the low-delay P path plumbs enable_restoration through the
-// inline StreamConfig so the keyframe SPS carries the gate bit when the
-// session is restoration-enabled. The create-time gate (l20_api) still
-// refuses multi-frame restoration, so no accepted session reaches this today;
-// the plumbing is the anchor for the later inter-frame restoration slices.
-// The keyframe walk is byte-identical with the flag on or off (same sources,
-// same CDFs) - the ONLY diff is the SPS gate bit plus the (all-NONE)
-// restoration span the frame header now writes, both above the tile region.
+// CDEF-4d R7-R10 low-delay P restoration tests.
+// The session accepts multi-frame restoration (R4b-2 still refuses only
+// gop_size = 0). Keyframe restoration emission is live: the SPS carries the
+// gate bit and the keyframe tile carries its per-SB coefficients. P-frame
+// loop-restoration emission is a named deviation from the reference and is
+// still open at HEAD, so the P-frame tile test below is intentionally RED
+// until that slice lands. R10's CDF-carry fix (31df94a) makes the keyframe +
+// P stream decode cleanly when the P frame uses the carried keyframe CDF.
 #include <doctest.h>
 
 #include <cstring>
