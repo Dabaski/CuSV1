@@ -1,4 +1,6 @@
 build/
+build-asan/
+build-asan-dbg/
 t.obj
 *.obj
 .zcode/

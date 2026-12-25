@@ -9,6 +9,23 @@ if(MSVC)
   add_compile_options(/W4 /WX /permissive- /EHsc)
 endif()
 
+# ASan (cp5 robustness): build with AddressSanitizer enabled. MSVC uses
+# /fsanitize=address (VS 2019 16.9+); GCC/Clang use -fsanitize=address.
+# Off by default - the Release suite is not built with ASan.
+option(AV1_ASAN "Build with AddressSanitizer (MSVC /fsanitize=address)" OFF)
+if(AV1_ASAN)
+  if(MSVC)
+    # MSVC AddressSanitizer requires /Zi (debug info) for symbolization.
+    # The link option is unrecognized by MSVC link (LNK4044) - the runtime
+    # is pulled in via the compile flag, so no link option is needed.
+    add_compile_options(/Zi /fsanitize=address)
+    add_link_options()
+  else()
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address)
+  endif()
+endif()
+
 include(CTest)
 find_package(CUDAToolkit QUIET)
 function(av1_cuda_test name target)

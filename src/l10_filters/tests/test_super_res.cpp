@@ -416,13 +416,17 @@ TEST_CASE("convolveHorizRs: all 64 filter rows, synthetic table") {
                     const int x0 = (idx << 8);
                     const int srcStride = 16;
                     const int dstStride = w + 4;
-                    std::vector<std::uint8_t> src((std::size_t)h * srcStride);
+                    // The convolve reads 3 elements left of the input (the
+                    // function does src -= 3; the reference's caller passes
+                    // input - 1). Allocate 3 bytes of left slack and pass
+                    // input + 3 so the read lands on the buffer start.
+                    std::vector<std::uint8_t> src((std::size_t)h * srcStride + 3);
                     for (std::size_t i = 0; i < src.size(); ++i) src[i] = fillByte((int)i);
                     std::vector<std::uint8_t> got((std::size_t)h * dstStride, 0);
                     std::vector<std::uint8_t> want((std::size_t)h * dstStride, 0);
-                    oracleConvolveHorizRs(src.data(), srcStride, want.data(), dstStride, w, h,
+                    oracleConvolveHorizRs(src.data() + 3, srcStride, want.data(), dstStride, w, h,
                                           &table[0][0], x0, step);
-                    sr::convolveHorizRs(src.data(), srcStride, got.data(), dstStride, w, h,
+                    sr::convolveHorizRs(src.data() + 3, srcStride, got.data(), dstStride, w, h,
                                         &table[0][0], x0, step);
                     REQUIRE(got == want);
                 }
@@ -442,12 +446,14 @@ TEST_CASE("convolveHorizRs: pixel-window offset + clip at 0/255") {
             const int srcStride = 32;
             const int dstStride = w + 2;
             // Source with extremes: 0s and 255s to drive the clip both ways.
-            std::vector<std::uint8_t> src((std::size_t)h * srcStride);
+            // The convolve reads 3 elements left of the input; allocate 3
+            // bytes of left slack and pass input + 3.
+            std::vector<std::uint8_t> src((std::size_t)h * srcStride + 3);
             for (std::size_t i = 0; i < src.size(); ++i) src[i] = ((i / 3) % 2) ? 255 : 0;
             std::vector<std::uint8_t> got((std::size_t)h * dstStride, 0);
             std::vector<std::uint8_t> want((std::size_t)h * dstStride, 0);
-            oracleConvolveHorizRs(src.data(), srcStride, want.data(), dstStride, w, h, &table[0][0], x0, 0);
-            sr::convolveHorizRs(src.data(), srcStride, got.data(), dstStride, w, h, &table[0][0], x0, 0);
+            oracleConvolveHorizRs(src.data() + 3, srcStride, want.data(), dstStride, w, h, &table[0][0], x0, 0);
+            sr::convolveHorizRs(src.data() + 3, srcStride, got.data(), dstStride, w, h, &table[0][0], x0, 0);
             REQUIRE(got == want);
         }
     }
@@ -460,12 +466,14 @@ TEST_CASE("convolveHorizRs: normative table, 8->16 upscale shape") {
     const int h = 2;
     const int srcStride = 24;
     const int dstStride = 16 + 4;
-    std::vector<std::uint8_t> src((std::size_t)h * srcStride);
+    // The convolve reads 3 elements left of the input; allocate 3 bytes of
+    // left slack and pass input + 3.
+    std::vector<std::uint8_t> src((std::size_t)h * srcStride + 3);
     for (std::size_t i = 0; i < src.size(); ++i) src[i] = fillByte((int)i);
     std::vector<std::uint8_t> got((std::size_t)h * dstStride, 0);
     std::vector<std::uint8_t> want((std::size_t)h * dstStride, 0);
-    oracleConvolveHorizRs(src.data(), srcStride, want.data(), dstStride, 16, h, &kTable[0][0], x0, xStep);
-    sr::convolveHorizRs(src.data(), srcStride, got.data(), dstStride, 16, h, &kTable[0][0], x0, xStep);
+    oracleConvolveHorizRs(src.data() + 3, srcStride, want.data(), dstStride, 16, h, &kTable[0][0], x0, xStep);
+    sr::convolveHorizRs(src.data() + 3, srcStride, got.data(), dstStride, 16, h, &kTable[0][0], x0, xStep);
     REQUIRE(got == want);
 }
 
@@ -480,14 +488,20 @@ TEST_CASE("highbdConvolveHorizRs: bd 8/10/12 x filter rows x extremes") {
             const int h = 2;
             const int srcStride = 24;
             const int dstStride = w + 3;
-            std::vector<std::uint16_t> src((std::size_t)h * srcStride);
+            // The convolve reads 3 elements left of the input (the function
+            // does src -= 3 and the caller is expected to pass input - 1; the
+            // reference's upscale_normative_rect provides 5 border columns).
+            // Allocate the src with 3 elements of left slack so the read is
+            // in-bounds, then pass input + 3 (the reference's input - 1 idiom,
+            // adjusted so the read lands on the buffer start).
+            std::vector<std::uint16_t> src((std::size_t)h * srcStride + 3);
             for (std::size_t i = 0; i < src.size(); ++i) {
                 src[i] = (i % 4 == 0) ? (std::uint16_t)maxVal : fillWord((int)i);
             }
             std::vector<std::uint16_t> got((std::size_t)h * dstStride, 0);
             std::vector<std::uint16_t> want((std::size_t)h * dstStride, 0);
-            oracleHighbdConvolveHorizRs(src.data(), srcStride, want.data(), dstStride, w, h, &table[0][0], x0, 0, bd);
-            sr::highbdConvolveHorizRs(src.data(), srcStride, got.data(), dstStride, w, h, &table[0][0], x0, 0, bd);
+            oracleHighbdConvolveHorizRs(src.data() + 3, srcStride, want.data(), dstStride, w, h, &table[0][0], x0, 0, bd);
+            sr::highbdConvolveHorizRs(src.data() + 3, srcStride, got.data(), dstStride, w, h, &table[0][0], x0, 0, bd);
             REQUIRE(got == want);
         }
     }
