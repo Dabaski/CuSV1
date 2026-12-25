@@ -3580,6 +3580,21 @@ shipped feature set (mono/color intra streams).
   slice (RED->GREEN) or the arm stays parked as a documented real gate.
   The pinned default forces TXT off / DCT-only (inter_decision.cpp:2199,
   :2202), so the arm never fires in the pinned build.
+- **cp5 ASan pass (PARTIAL, named finding).** The `AV1_ASAN` CMake option
+  (off by default; MSVC `/Zi /fsanitize=address` + the ASan runtime DLL copied
+  next to the binary; GCC/Clang `-fsanitize=address -g`) is wired (commit
+  7befca8). The ASan build caught a real OOB read in the super_res tests
+  (`convolveHorizRs` / `highbdConvolveHorizRs` both do `src -= 3` - the function
+  reads 3 elements left of the input, the reference's caller passes input - 1
+  and provides 5 border columns - but the tests passed `src.data()` with no
+  left slack). The tests were fixed (allocate the src buffer with 3 elements of
+  left slack; pass `src.data() + 3`). Verified: minimal doctest ASan test
+  passes (1/1); the l10_filters test passes 531/531 under the Release
+  (non-ASan) build. The l10_filters ASan binary STILL crashes in the doctest
+  internal code (`ConsoleReporter::file_line_to_stream`, heap-buffer-overflow)
+  when the full suite runs - a doctest-internal issue, not a port bug,
+  uninvestigated. The l10 ASan run (cd9e52b) was clean with a different setup.
+  The full ASan pass is NOT complete.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is
