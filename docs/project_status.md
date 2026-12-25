@@ -85,6 +85,34 @@ are dated. The full suite WAS re-run at HEAD (5a9498c + in-flight WIP) on
 2026-12-23: **22/23** in 404.08 s, the single red target being `l19_encoder`
 (the P-frame restoration-descope WIP; the two-pass restoration emission is
 deliberately removed pending a reference-side trace - do not revert).
+**2026-12-25 addendum (restoration-descope verification, this pass).** The
+restoration-descope WIP was re-verified against the real decoder
+(ffmpeg 8.0.1 libdav1d) on a two-frame `--restoration --gop 2` stream:
+
+- KEYFRAME (two-pass emission, `encodeFrameChromaQ`): decodes 1:1 - frame 0
+  == the restoration-filtered recon (0 diffs).
+- P FRAME: does NOT decode in EITHER the committed two-pass emission
+  (`1a2572f`, 42 B TU) OR the unfiltered descope (43 B TU) - ffmpeg stops
+  after frame 0 ("Invalid data found when processing input"; only the 6,144 B
+  keyframe decoded, frame 1 never decoded). The baseline `--gop 2` stream
+  (no restoration) decodes both frames 1:1 (12,288 B), so the P-frame failure
+  is restoration-specific, not a P-frame walk defect.
+- A CDF-state fix to the two-pass P-frame pass 2 (thread the carried
+  `enc->cdf` with `keepCdfState=true` instead of a fresh `fc2`) was tried:
+  it changed the P-frame TU 42 -> 56 B but the P frame STILL does not decode,
+  so it is NOT the root cause and was reverted. The restoration-SPS gate
+  (`sc.enableRestoration=1`) is set for the whole session; the P-frame
+  header carries the restoration span while the tile carries no restoration
+  coefficients, which the decoder cannot satisfy.
+
+Named deviation (unresolved, do not revert): loop-restoration is wired for
+the KEYFRAME of the low-delay P session; the P-frame restoration emission is
+NOT decode-verified and the restoration-enabled low-delay P stream does NOT
+decode its P frame. The l19 test is red on the exact-size pin
+(`onP1.size() == 42`, committed two-pass size) - this is the deliberate
+named deviation. The restoration-enabled single-frame keyframe is the only
+decode-verified restoration stream (conformance matrix row B-39).
+
 **2026-12-25 addendum (this pass).** The A4 full-RD family is now fully
 wired (no named assert(0)/assert(false) gates or wall callbacks remain in
 the encoder path; every product_coding_loop span is a real function) and

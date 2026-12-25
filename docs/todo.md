@@ -3528,6 +3528,58 @@ shipped feature set (mono/color intra streams).
   B-33 checkerboard 176x144 qp100 clean 0/38016). Fix = trace the l10 chroma
   edge/strength logic vs the reference chroma path, fix the 1-level
   divergence, re-add deblock to the fuzz sweep. Open.
+- **P-frame loop-restoration descope (OPEN, named deviation, do not revert).**
+  The low-delay P session wires loop-restoration for the KEYFRAME only.
+  The P-frame two-pass restoration emission (`1a2572f`, l19
+  `forced_inter_driver.cpp`) is deliberately removed (the R9b descope,
+  uncommitted). Verified 2026-12-25 against ffmpeg 8.0.1 libdav1d on a
+  two-frame `--restoration --gop 2` stream: the KEYFRAME decodes 1:1 (frame 0
+  == the restoration-filtered recon, 0 diffs); the P frame does NOT decode in
+  EITHER the committed two-pass emission (42 B TU) OR the unfiltered descope
+  (43 B TU) - ffmpeg stops after frame 0 ("Invalid data found when processing
+  input"). A CDF-state fix to the two-pass pass 2 (thread `enc->cdf` with
+  `keepCdfState=true` instead of a fresh `fc2`) was tried: 42 -> 56 B, P frame
+  still not decoding, reverted. The baseline `--gop 2` stream (no restoration)
+  decodes both frames 1:1 (12,288 B), so the P-frame failure is
+  restoration-specific, not a P-frame walk defect. The restoration SPS gate
+  (`sc.enableRestoration=1`) is set for the whole session; the P-frame header
+  carries the restoration span while the tile carries no restoration
+  coefficients. Fix = trace the reference-side inter-frame restoration
+  emission (the reference applies restoration to all frames) and make the P
+  frame decode 1:1, or refuse the restoration-enabled low-delay P session.
+  The restoration-enabled single-frame keyframe is the only decode-verified
+  restoration stream (matrix row B-39).
+- **GM_DOWN / GM_DOWN16 arms (PARKED, not ported).** The quarter/sixteenth
+  downsampled detection-buffer arms of the A3 global-motion detection path
+  are not wired. `src/l6_pipeline/global_me.cpp` `gmPreProcessorDetection`
+  returns false for `downsampleLevel != 0` (GM_DOWN=1 / GM_DOWN16=2) without
+  doing the detection work - the quarter/sixteenth downsampled sample buffers
+  are not threaded through the port. The reference's `gm_pre_processor`
+  (`global_me.c:73-82`) selects the detection image at the requested
+  downsample level; the port only implements the GM_FULL arm (the input
+  detection image is the input_padded_pic, `global_me.c:80-81`). The pinned
+  build forces GM_FULL (`md_config_process.c:64` and `global_me.c:54`,
+  `gm_ctrls.downsample_level = GM_FULL`), so the GM_DOWN/GM_DOWN16 arms never
+  fire in the pinned default. Landing the arms needs a downsample helper
+  (`svt_aom_down_sample_chroma`/`down_sample_chroma`-style quarter/sixteenth
+  buffer) threaded through the port; until it exists, the arms stay parked.
+- **Multi-type TXT tx_type_search arm (PARKED, real gate, do not silently no-op).**
+  The DCT-only tx-type search IS wired (`src/l6_pipeline/md_core.cpp`
+  `txTypeSearchDctOnly`, the pinned default path); the multi-type TXT arm
+  (non-DCT_DCT candidates) is NOT ported. The spans: `perform_tx_pd0`
+  (product_coding_loop.c:4271, 175 nb body), `get_tx_type_group`
+  (:4246, 21 nb body), the multi-type `tx_type_search` arm (:4534, 449 nb body),
+  `av1_txt_rate_est` (:4505, 20 nb body),
+  `derive_ssim_threshold_factor_for_tx_type_search` (:4530, 3 nb body). The
+  gate is a REAL `assert(only_dct_dct)` (not a documented no-op): a
+  documented no-op would silently produce wrong results for a non-DCT_DCT
+  candidate. The three dead-in-pinned-build arms (effective_ac_bias,
+  tuneSsimLevel, update_skip_ctx_dc_sign_ctx) are documented no-ops with
+  reference citations (test_tx_type_search_gates.cpp pins both the no-op
+  arms and the real gate). Landing the multi-type arm is a separate named
+  slice (RED->GREEN) or the arm stays parked as a documented real gate.
+  The pinned default forces TXT off / DCT-only (inter_decision.cpp:2199,
+  :2202), so the arm never fires in the pinned build.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is
