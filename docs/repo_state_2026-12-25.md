@@ -13,8 +13,13 @@ branch `master`, 19 commits ahead of `origin/master` (list: see
 attempted and FAILED: `fatal: unable to access 'https://github.com/Dabaski/CuSV1.git/':
 schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e) -
 No credentials are available in the security package`. The working tree and the
-record below were captured after that failed push; the 19 commits remain
-local-only at capture time. Do NOT treat this as a successful push.
+record below were captured after that failed push.
+
+Correction (2026-12-25, this record): the sandbox was later raised to full
+access; `git push origin master` then succeeded, publishing the doc commit
+`a05f50e` (this record). `origin/master` is at `a05f50e` (2026-12-25) as of
+this correction. The uncommitted-change list below was captured at the
+failed-push moment and still describes the tree.
 
 ## Modified tracked files (not committed)
 
@@ -55,6 +60,8 @@ The modified files and the untracked scratch files above are deliberately
 NOT committed or pushed by the push routine. To commit real changes, a human
 must first review and commit them.
 
-The push of the 19 ahead commits FAILED with the schannel
-SEC_E_NO_CREDENTIALS error at capture time; it remains local-only. The doc
-commit made after this record is committed and pushed only if the push succeeds.
+The push of the 19 ahead commits FAILED with the schannel SEC_E_NO_CREDENTIALS
+error at capture time. After the sandbox was raised to full access, the push
+succeeded (`a05f50e` and the 19 ahead commits are on origin/master as of this
+correction). The doc commit made after this record is committed and pushed only
+if the push succeeds - and it did.
