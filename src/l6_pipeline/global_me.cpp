@@ -178,7 +178,8 @@ void upscaleWmParams(motion::amvp::WarpedMotionParams* wm, int scaleFactor) {
 void runGlobalMotionDetection(const std::uint8_t* frmY, int frmStride,
                               const std::uint8_t* refY, int refStride,
                               int width, int height, const GmControls& ctrls,
-                              const GmMeView& me, motion::amvp::WarpedMotionParams* outWm) {
+                              const GmMeView& me, motion::amvp::WarpedMotionParams* outWm,
+                              int* frmCorners = nullptr, int numFrmCorners = 0) {
     *outWm = identityParams();
     const std::int64_t refSadError = refSad(frmY, frmStride, refY, refStride, width, height);
     if (refSadError == 0) {
@@ -191,7 +192,13 @@ void runGlobalMotionDetection(const std::uint8_t* frmY, int frmStride,
     // returns 0, matching the landed limitation).
     std::vector<l17_inter::Correspondence> correspondences((size_t)64 * me.b64TotalCount);
     const int numCorrespondences =
-        gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
+        (ctrls.correspondenceMethod == 4 && frmCorners != nullptr) ?
+            gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data(),
+                                    const_cast<GmControls*>(&ctrls),
+                                    const_cast<std::uint8_t*>(frmY), width, height, frmStride,
+                                    frmCorners, numFrmCorners,
+                                    const_cast<std::uint8_t*>(refY), refStride)
+            : gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
     if (numCorrespondences <= 0) {
         *outWm = identityParams();
         return;
@@ -409,7 +416,8 @@ bool gmPreProcessorDetection(const GmPreProcessorDetectionInput& in, int* outFrm
         if (refY == nullptr || in.refIsSelf[refIdx]) continue;
         motion::amvp::WarpedMotionParams wm{};
         runGlobalMotionDetection(in.inputY, in.inputStride, refY, in.refStride[refIdx],
-                                 inputWidth, inputHeight, in.controls, in.me, &wm);
+                                 inputWidth, inputHeight, in.controls, in.me, &wm,
+                                 outFrmCorners, numFrmCorners);
         if (wm.wmtype != motion::amvp::IDENTITY) {
             gmPpDetected = true;
             break;
@@ -466,7 +474,8 @@ void setGlobalMotionField(const motion::amvp::WarpedMotionParams& estimate, std:
 
 void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::uint8_t* refY, int refStride,
                           int width, int height, std::int64_t totalMeSad, std::uint32_t b64TotalCount,
-                          const GmMeView& me, const GmControls& ctrls, GmResult* out) {
+                          const GmMeView& me, const GmControls& ctrls, GmResult* out,
+                          int* frmCorners, int numFrmCorners) {
     *out = GmResult{};
     out->estimate = identityParams();
     out->field = identityParams();
@@ -498,7 +507,13 @@ void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::ui
 
     std::vector<l17_inter::Correspondence> correspondences((size_t)64 * b64TotalCount);
     out->numCorrespondences =
-        gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
+        (ctrls.correspondenceMethod == 4 && frmCorners != nullptr) ?
+            gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data(),
+                                    const_cast<GmControls*>(&ctrls),
+                                    const_cast<std::uint8_t*>(frmY), width, height, frmStride,
+                                    frmCorners, numFrmCorners,
+                                    const_cast<std::uint8_t*>(refY), refStride)
+            : gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data());
     if (out->numCorrespondences <= 0) return;
 
     // compute_global_motion (global_me.c:320-450).

@@ -204,9 +204,16 @@ bool determineGmParams(l17_inter::TransformationType type,
 // frame ME's summed rc_me_distortion (average = totalMeSad / (w*h)); the
 // reference GMV_ME_SAD_TH_0/1/2 gates (1/5/10) derive the estimation level and
 // only level >= 1 runs the search.
+//
+// CORNERS context (trailing optional params): when the correspondence method
+// is CORNERS (4), frmCorners/numFrmCorners carry the detection half's
+// frm_corners (global_me.c:84-90); the reference image/stride are the frmY/
+// refY/refStride params already. The MV_* methods ignore these and keep
+// their 3-arg shape (byte-unchanged, the landed P2-14a behavior).
 void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::uint8_t* refY, int refStride,
                           int width, int height, std::int64_t totalMeSad, std::uint32_t b64TotalCount,
-                          const GmMeView& me, const GmControls& ctrls, GmResult* out);
+                          const GmMeView& me, const GmControls& ctrls, GmResult* out,
+                          int* frmCorners = nullptr, int numFrmCorners = 0);
 
 // md_config_process.c:35-90 set_global_motion_field for one frame slot: init
 // identity, copy the estimate, upscale by the downsample factor (GM_FULL = 1),
