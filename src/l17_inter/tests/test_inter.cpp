@@ -1311,7 +1311,11 @@ TEST_CASE("highbd_convolve_y_sr: derivation at bd=8, scalar oracle at bd=10 (ip:
     const jntoracle::Cfg cfgs[] = {{8, 8, 0, 4, 7, 7, 0, 0, 0, 0},
                                    {13, 5, 0, 1, 7, 7, 0, 0, 0, 0},
                                    {4, 8, 0, 15, 7, 7, 0, 0, 0, 0},
-                                   {5, 4, 0, 13, 4, 7, 0, 0, 0, 0}};
+                                   // highbdConvolveYsr asserts round0+round1 <=
+                                   // filterBits+1 or == 2*filterBits; 4+7=11
+                                   // tripped it (Debug only; the y_sr kernel
+                                   // itself hardwires FILTER_BITS). Use 7+7.
+                                   {5, 4, 0, 13, 7, 7, 0, 0, 0, 0}};
     for (const auto& c : cfgs) {
         for (int bd : {8, 10}) {
             std::vector<std::uint16_t> plane16;
@@ -3131,5 +3135,4 @@ TEST_CASE("jnt_convolve_2d matches the independent compose oracle over the confi
         }
     }
 }
-
 

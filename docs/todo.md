@@ -3832,6 +3832,16 @@ shipped feature set (mono/color intra streams).
   while the compound dispatcher test alone and the whole four-test
   inter_prediction dispatcher group pass. Open next: identify the
   state-dependent trigger; l17 is not ASan-green yet.
+  **Tenth ASan batch 2026-12-25: l17_inter green.** Debug ASan full suite:
+  201/201 cases, 165,833 assertions, exit 0. Correction to batch 9: the
+  trigger was not state-dependent. Prefix binary search localized the abort
+  to test 79, highbd_convolve_y_sr's fourth config (w=5,h=4):
+  round0=4, round1=7 (sum 11) violates highbdConvolveYsr's assert
+  (round0+round1 <= filterBits+1 or == 2*filterBits, filterBits=7); the
+  kernel ignores the pair and hardwires FILTER_BITS, so the fixture now uses
+  the valid 7+7 pair. The other three y_sr configs already used 7+7.
+  Remaining ASan scope: l4_intra (unfinished); l2, l6, l18, l19, cli not yet
+  run.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is
