@@ -20,6 +20,7 @@ add_executable(av1_l6_pipeline_tests tests/test_harness.cpp tests/test_pipeline.
                                  tests/test_p2_12c_rate_bridge.cpp
                                  tests/test_p2_13_motion_mode.cpp
                                  tests/test_p2_14a_gm.cpp tests/test_global_me.cpp
+                                 tests/test_gm_pre_processor.cpp
                                  tests/test_p2_14b_gm_rot.cpp
                                  tests/test_p2_15_ifs.cpp
                                  tests/test_p2_15_ii.cpp

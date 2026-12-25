@@ -53,7 +53,11 @@ struct GmControls {
     int bypassBasedOnMe;
     int paramsRefinementSteps;
     int downsampleLevel;  // GM_FULL 0, GM_DOWN 1, GM_DOWN16 2
+    int corners;         // 1:1/4, 2:2/4, 3:3/4, 4:all (global_me.c:55)
     int chessRfn;
+    int matchSz;         // must be odd (global_me.c:57)
+    int injPsqGlb;       // reference bool inj_psq_glb (global_me.c:58); the
+                         // port stores it as int 0/1 like the rest of the struct
     int rfnEarlyExit;
     int correspondenceMethod;
     int allowHighPrecisionMv;
@@ -62,6 +66,17 @@ struct GmControls {
 // The reference gm_level 4 control set (enc_mode_config.c:2578-2604, the
 // 480p-or-below MV_8x8 arm).
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv);
+
+// gm_pre_processor (global_me.c:41-135), slice 1 of 2: the pre-processor
+// control-field fill (global_me.c:48-60). The fill writes ONLY the fields the
+// reference writes; skip_identity and allow_high_precision_mv (and any other
+// field the reference does not touch) keep their caller values. The detection
+// half of the reference span - the detection-image selection at the requested
+// downsample_level (global_me.c:73-97), svt_av1_fast_corner_detect (the fast9
+// detector, unported) and the per-ref compute_global_motion loop
+// (global_me.c:99-135, driving gm_pp_detected) - is parked and is NOT part of
+// this slice.
+void gmPreProcessor(GmControls* c);
 
 // The landed P2-5 ME results window correspondence_from_mvs reads
 // (me_results[b64_idx]->total_me_candidate_index / me_candidate_array /

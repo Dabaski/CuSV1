@@ -196,6 +196,27 @@ bool determineGmParams(l17_inter::TransformationType type,
                                    memAllocFailed);
 }
 
+// gm_pre_processor (global_me.c:41-135), slice 1: the pre-processor
+// control-field fill (global_me.c:48-60). The reference writes only the 12
+// fields below; skip_identity / allow_high_precision_mv keep their caller
+// values (the fill is a local override for the pre-detection pass; the final
+// controls are set later by the caller).
+void gmPreProcessor(GmControls* c) {
+    c->enabled = 1;
+    c->identityExit = 1;
+    c->searchStartModel = (int)motion::WmTypeTranslation;  // TRANSLATION
+    c->searchEndModel = (int)motion::WmTypeRotzoom;        // ROTZOOM
+    c->bypassBasedOnMe = 1;
+    c->paramsRefinementSteps = 2;
+    c->downsampleLevel = kGmFull;  // GM_FULL
+    c->corners = 2;
+    c->chessRfn = 1;
+    c->matchSz = 7;
+    c->injPsqGlb = 1;
+    c->rfnEarlyExit = 1;
+    c->correspondenceMethod = 4;  // CORNERS
+}
+
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv) {
     *c = GmControls{};
     c->enabled = 1;
