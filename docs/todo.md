@@ -3919,6 +3919,18 @@ shipped feature set (mono/color intra streams).
   cite_check: 3928 total, 3909 resolved in-tree, 0 out-of-range, 19
   unresolved external. Remaining ASan scope: l19_encoder (intentionally red
   WIP).
+  **Fourteenth ASan batch 2026-12-25: final Release and Debug ASan
+  re-verification at ecfe550 (no code change).** Full Release CTest at HEAD
+  ecfe550: 22/23 passed in 382.08 s; the only failure is the intentionally
+  red l19_encoder P-frame restoration case
+  (test_restore_low_delay.cpp:110, CHECK(onP1.size() == 42) observed 32; the
+  named keyframe-only emission deviation, not a crash). Debug ASan
+  l2_gpurt: 1/1 Passed, 7/7 cases, 19/19 assertions, 2.83 s. Debug ASan
+  l6_pipeline: 1/1 Passed, 387.06 s (the 561-case / 1,009,144-assertion
+  fixture set is unchanged from the twelfth batch). GATE at ecfe550: 442
+  lines, 920,805 B, diff 0, SHA-256
+  8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B. ASan
+  scope is now complete except the intentionally red l19_encoder target.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

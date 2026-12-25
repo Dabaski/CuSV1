@@ -133,6 +133,20 @@ restoration-enabled single-frame keyframe remains the only full
 restoration-emission stream (conformance matrix row B-39); `l19_encoder`
 remains red WIP at 31df94a (the full 23-target suite was not re-run).
 
+**2026-12-25 verification addendum (HEAD ecfe550, this pass).** The full
+23-target Release suite was re-run: **22/23 passed** in 382.08 s, with the
+sole failure the intentionally red `l19_encoder` P-frame restoration test
+(`test_restore_low_delay.cpp:110`, `CHECK(onP1.size() == 42)` observed 32,
+reflecting the named keyframe-only emission deviation). Debug ASan was
+re-verified at this HEAD: `l2_gpurt` 1/1 Passed (7/7 cases, 19/19 assertions,
+2.83 s) and `l6_pipeline` 1/1 Passed (387.06 s; the 561-case / 1,009,144
+assertion fixture set is unchanged from the twelfth batch). GATE at ecfe550:
+442 lines, 920,805 B, diff 0, SHA-256
+8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B. ASan
+coverage now excludes only the intentionally red `l19_encoder` target; the
+encoder remains not production-ready and the Definition of Done still reads
+0 of 6.
+
 **2026-12-25 addendum (this pass).** The A4 full-RD family is now fully
 wired (no named assert(0)/assert(false) gates or wall callbacks remain in
 the encoder path; every product_coding_loop span is a real function) and
