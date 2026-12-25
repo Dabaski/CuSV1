@@ -70,7 +70,9 @@ fresh at HEAD `9c6e05e`: ctest 21/21 (404.41 s), GATE 920,805 B / 442 lines
 diff 0, live conformance matrix PASS 72 / FAIL 0 / SKIP 0 (doc regenerated
 byte-identical), l19 33/33, l6 453/453, cite_check 4,066 / 4,046 resolved /
 0 out-of-range, parity_gap `-Docs` 2,642 fns / 1,551 matched (58.7%) / 1,091
-unmatched (18 content / 191 parked / 882 unclassified). The Definition-of-Done
+unmatched (18 content / 191 parked / 882 unclassified) at 9c6e05e. The 2026-12-25
+fresh `-Docs` run reports **1,618 matched (61.2%) / 1,024 unmatched (17 content /
+855 unclassified)** (see the 2026-12-25 addendum below). The Definition-of-Done
 still reads 0 of 6 checkpoints (5 partial, 1 not met - checkpoint 4's
 "zero named deviations unresolved" clause is false at HEAD: FS5d and P5-3f
 are open), so the FFmpeg integration gate remains blocked.
