@@ -3789,6 +3789,23 @@ shipped feature set (mono/color intra streams).
   - Open next: Debug ASan stops at test_rate_est.cpp:3785 ->
     buildNmvCostTable -> buildNmvComponentCostTable -> getSyntaxRateFromCdf
     write at rate_est.cpp:807 (stack fixture still has a bad MV CDF row).
+  **Batch 6 correction (2026-12-25, batch 7):** l16's CDF rows follow the
+  reference CDF_SIZE(n)=n+1 shape (n probabilities + terminal at cdf[n]) and
+  getSyntaxRateFromCdf writes n+1 costs; several l16 contexts deliberately
+  capture the reference's one-past writes/reads (e.g. intrabc terminator
+  landing in intraInterFacBits[0][0], av1ExtTxInv[16], sign_cost[2]). The
+  batch-6 fillUniformCdf change to n-slot rows and the 512/2048 expectations
+  are therefore reversed for Release (NDEBUG): Release uses CDF_SIZE-shaped
+  rows, cost2/cost16 810/2093, and the original I-frame intrabc layout-UB
+  assertion. Only Debug/ASan keeps the shortened n-slot rows to avoid the
+  reference UB. Likewise test_rate_est fillValid uses CDF_SIZE rows in
+  Release and n-slot rows in Debug. Golden tests that pin the reference
+  layout UB (sr_ctx, sr_inter, ic_ctx, P2-12c, mv_ctx, icf_*) skip only in
+  Debug/ASan via skipLayoutUbGoldenInDebug(); Release still runs all of them.
+  Open next in Debug ASan: test_update_part_stats.cpp:124 updateCdf
+  stack-buffer-overflow (frame top/left/part/ref overlap report), and a
+  Debug-only mismatch in test_md_slices2 setTunedBlkLambda (fullLambdaMd[0]
+  6000 vs 3000, fastLambdaMd[1] 2400 vs 1200).
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

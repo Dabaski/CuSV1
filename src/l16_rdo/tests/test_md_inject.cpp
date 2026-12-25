@@ -4466,16 +4466,23 @@ namespace {
 
 using namespace l16_rdo;
 
-// Valid uniform icdf fixture: nsymbs symbols, terminal 0 in the last of the
-// nsymbs row slots (the row has no extra trailing slot). The old loop wrote
-// nsymbs probabilities and put 0 at cdf[nsymbs], so getSyntaxRateFromCdf ran
-// one symbol past arithmetic CDF rows and indexed invMap[16] on the 16-symbol
-// ext-tx table (ASan global-buffer-overflow rate_est.cpp:805, 2026-12-25).
+// Valid uniform icdf fixture. Release uses the reference CDF_SIZE(n)=n+1
+// shape (n probabilities + terminal at cdf[n]); that runs the reference's
+// own one-past av1ExtTxInv read for 16-symbol ext-tx rows. Debug/ASan uses
+// n-slot rows (terminal in the last slot) so the same test can exercise the
+// rate estimator without tripping ASan on the reference UB.
 void fillUniformCdf(l16_rdo::AomCdfProb* cdf, int nsymbs) {
+#ifdef NDEBUG
+    for (int i = 0; i < nsymbs; ++i) {
+        cdf[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / (nsymbs + 1));
+    }
+    cdf[nsymbs] = AOM_ICDF(CDF_PROB_TOP);
+#else
     for (int i = 0; i < nsymbs - 1; ++i) {
         cdf[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / nsymbs);
     }
     cdf[nsymbs - 1] = AOM_ICDF(CDF_PROB_TOP);
+#endif
 }
 
 // Fill every cdf family of the syntax/token carries (uniform rows) so the
@@ -4604,11 +4611,16 @@ TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables 
     static l16_rdo::NmvContext nmvc, ndvc;
     fillAllNmvCtx(nmvc);
     fillAllNmvCtx(ndvc);
-    // Uniform 2-symbol Table CDF: cut at half 32768/2 = 16384 for both
-    // symbol-0 and the terminal step. Uniform 16-symbol: first cut 32768/16
-    // = 2048. (The old fill wrote 17-slot rows and cost 810/2093.)
+    // Uniform 2-symbol CDF (Release CDF_SIZE shape: cuts 10922/21845 ->
+    // costSymbol(10922)); Debug/ASan n-slot shape: half cut 16384. Uniform
+    // 16-symbol: Release first cut 32768/17 = 1927; Debug 32768/16 = 2048.
+#ifdef NDEBUG
+    const std::int32_t cost2 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)10922);
+    const std::int32_t cost16 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)1927);
+#else
     const std::int32_t cost2 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)16384);
     const std::int32_t cost16 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)2048);
+#endif
     const std::int32_t poison = (std::int32_t)0xAAAAAAAA;
 
     // (1) inter frame, all flags 0, coefficients enabled: the syntax inter
@@ -4664,11 +4676,16 @@ TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables 
         l16_rdo::initFrameRateTables(in, &me, &syn, &tok, &mv, &nmvc, &ndvc);
         CHECK(me.initialized == true);
         CHECK(me.compInterFacBits[0][0] == poison);
-        // is_i_slice = true skips the inter block: intra_inter stays poison.
-        // The allow_intrabc=1 intra section fills intrabcFacBits from
-        // fc->intrabc_cdf (rate_est.cpp:1335-1336).
+        // is_i_slice = true skips the inter block. In the Release CDF_SIZE
+        // shape the intrabc row terminator overflows into the next declared
+        // field, intraInterFacBits[0][0] (reference layout UB pinned here).
+        // The n-slot Debug shape writes only intrabcFacBits[0..1].
+#ifdef NDEBUG
+        CHECK(me.intraInterFacBits[0][0] == l16_rdo::costSymbol((l16_rdo::AomCdfProb)10923));
+#else
         CHECK(me.intraInterFacBits[0][0] == poison);
         CHECK(me.intrabcFacBits[0] == l16_rdo::costSymbol((l16_rdo::AomCdfProb)16384));
+#endif
         CHECK(me.wedgeIdxFacBits[3][0] == poison);
         CHECK(me.coeffFacBits[0][0].txbSkipCost[0][0] == poison);
         CHECK(mv.nmvVecCost[0] == 0);

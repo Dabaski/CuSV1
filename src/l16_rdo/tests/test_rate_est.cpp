@@ -3765,19 +3765,30 @@ TEST_CASE("l16_rdo buildNmvCostTable composes the joint and component fills") {
     };
     l16_rdo::NmvContext ctx;
     std::memset(&ctx, 0, sizeof(ctx));
-    fillValid(ctx.joints_cdf, CDF_SIZE(MV_JOINTS));
+    // Release uses the reference CDF_SIZE(n)=n+1 rows; fillValid then runs
+    // getSyntaxRateFromCdf's n+1 costs, including the reference's predefined
+    // one-past writes into sign_cost[2]/class0_hp_cost[2]. Debug/ASan uses
+    // n-slot rows so the same table composition is exercised without those
+    // reference-side stack overflows.
+#ifdef NDEBUG
+#define L16_NMV_SYMS(x) CDF_SIZE(x)
+#else
+#define L16_NMV_SYMS(x) (x)
+#endif
+    fillValid(ctx.joints_cdf, L16_NMV_SYMS(MV_JOINTS));
     for (int c = 0; c < 2; ++c) {
-        fillValid(ctx.comps[c].classes_cdf, CDF_SIZE(MV_CLASSES));
-        fillValid(ctx.comps[c].fp_cdf, CDF_SIZE(MV_FP_SIZE));
-        fillValid(ctx.comps[c].sign_cdf, CDF_SIZE(2));
-        fillValid(ctx.comps[c].class0_hp_cdf, CDF_SIZE(2));
-        fillValid(ctx.comps[c].hp_cdf, CDF_SIZE(2));
-        fillValid(ctx.comps[c].class0_cdf, CDF_SIZE(CLASS0_SIZE));
+        fillValid(ctx.comps[c].classes_cdf, L16_NMV_SYMS(MV_CLASSES));
+        fillValid(ctx.comps[c].fp_cdf, L16_NMV_SYMS(MV_FP_SIZE));
+        fillValid(ctx.comps[c].sign_cdf, L16_NMV_SYMS(2));
+        fillValid(ctx.comps[c].class0_hp_cdf, L16_NMV_SYMS(2));
+        fillValid(ctx.comps[c].hp_cdf, L16_NMV_SYMS(2));
+        fillValid(ctx.comps[c].class0_cdf, L16_NMV_SYMS(CLASS0_SIZE));
         for (int i = 0; i < CLASS0_SIZE; ++i)
-            fillValid(ctx.comps[c].class0_fp_cdf[i], CDF_SIZE(MV_FP_SIZE));
+            fillValid(ctx.comps[c].class0_fp_cdf[i], L16_NMV_SYMS(MV_FP_SIZE));
         for (int i = 0; i < MV_OFFSET_BITS; ++i)
-            fillValid(ctx.comps[c].bits_cdf[i], CDF_SIZE(2));
+            fillValid(ctx.comps[c].bits_cdf[i], L16_NMV_SYMS(2));
     }
+#undef L16_NMV_SYMS
     static std::int32_t joint[CDF_SIZE(MV_JOINTS)];
     static std::int32_t row0[3 * MV_MAX + 1];
     static std::int32_t row1[3 * MV_MAX + 1];
