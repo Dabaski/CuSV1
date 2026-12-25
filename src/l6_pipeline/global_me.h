@@ -156,14 +156,34 @@ struct GmResult {
     std::int64_t refSad;
 };
 
+// correspondence_from_corners (global_motion.c:213-237): the CORNERS-method
+// correspondence extraction. svt_av1_fast_corner_detect on the reference
+// image (global_motion.c:218-224), the both corner counts scaled by
+// gm_ctrls->corners / 4, then svt_av1_determine_correspondence
+// (corner_match.c:167-230). The frm_corners are the caller's input (the
+// detection half, global_me.c:84-90); the port passes them through.
+// Returns the number of correspondences written into correspondences
+// (matches the reference's *num_correspondences out-param).
+int correspondenceFromCorners(GmControls* gmCtrls, std::uint8_t* frmBuffer, int frmWidth,
+                              int frmHeight, int frmStride, int* frmCorners, int numFrmCorners,
+                              std::uint8_t* ref, int refStride,
+                              l17_inter::Correspondence* correspondences);
+
 // gm_compute_correspondence (global_motion.c:341-361): the reference's
 // correspondence-method gate. The MV_* methods (MV_64x64=0 .. MV_8x8=3)
-// write correspondences via correspondence_from_mvs. CORNERS needs the
-// unported svt_av1_fast_corner_detect fast9 detector (named limitation of
-// P2-14a; fastfeat is not landed), so the CORNERS path returns 0.
+// write correspondences via correspondence_from_mvs. CORNERS (4) calls
+// correspondenceFromCorners; the CORNERS context is supplied as trailing
+// params (all optional), so the MV callers keep their 3-arg shape. When the
+// CORNERS context is absent (no images/corners threaded, e.g. the landed
+// P2-14a detection half that has not threaded frm_corners yet) the CORNERS
+// arm returns 0 - the committed P2-14a named limitation, byte-preserved.
 // Returns the number of correspondences written into out.
 int gmComputeCorrespondence(int correspondenceMethod, const GmMeView& me,
-                            l17_inter::Correspondence* correspondences);
+                            l17_inter::Correspondence* correspondences,
+                            GmControls* gmCtrls = nullptr, std::uint8_t* frmBuffer = nullptr,
+                            int frmWidth = 0, int frmHeight = 0, int frmStride = 0,
+                            int* frmCorners = nullptr, int numFrmCorners = 0,
+                            std::uint8_t* ref = nullptr, int refStride = 0);
 
 // determine_gm_params (global_motion.c:364-368): the reference's ransac
 // wrapper - takes the input correspondences and determines the params for the

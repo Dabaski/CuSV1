@@ -9,6 +9,7 @@
 #include <ransac.h>
 #include <warped_motion.h>
 #include <corner_detect.h>
+#include <corner_match.h>
 
 namespace pipeline {
 
@@ -270,16 +271,60 @@ void runGlobalMotionDetection(const std::uint8_t* frmY, int frmStride,
 
 }  // namespace
 
+// correspondence_from_corners (global_motion.c:213-237): the CORNERS-method
+// correspondence extraction. The reference computes the ref corners via
+// svt_av1_fast_corner_detect (global_motion.c:218-224), scales both corner
+// counts by gm_ctrls->corners / 4, and finds correspondences via
+// svt_av1_determine_correspondence (corner_match.c:167-230). The frm_corners
+// are the detection half's input (global_me.c:84-90); the port passes them
+// through (the reference's *num_correspondences out-param becomes this
+// function's return value).
+//
+// Named deviation: the reference uses a stack int ref_corners[2 * MAX_CORNERS]
+// (global_motion.h:23, MAX_CORNERS = 4096); the port mirrors this with a
+// stack buffer and threads the fast9 wall as the landed fastCornerDetect
+// (the same single call, fast.c:12 -> svtAomFast9DetectNonmax).
+int correspondenceFromCorners(GmControls* gm_ctrls, std::uint8_t* frm_buffer, int frm_width, int frm_height,
+                              int frm_stride, int* frm_corners, int num_frm_corners, std::uint8_t* ref,
+                              int ref_stride, l17_inter::Correspondence* correspondences) {
+    constexpr int MAX_CORNERS = 4096;
+    int ref_corners[2 * MAX_CORNERS];
+
+    int num_ref_corners = l10_filters::corner_detect::fastCornerDetect(
+        ref, frm_width, frm_height, ref_stride, ref_corners, MAX_CORNERS);
+
+    num_ref_corners = num_ref_corners * gm_ctrls->corners / 4;
+    num_frm_corners = num_frm_corners * gm_ctrls->corners / 4;
+
+    // find correspondences between the two images
+    return l10_filters::corner_match::determineCorrespondence(
+        frm_buffer, frm_corners, num_frm_corners, ref, ref_corners, num_ref_corners,
+        frm_width, frm_height, frm_stride, ref_stride,
+        reinterpret_cast<l10_filters::corner_match::Correspondence*>(correspondences),
+        static_cast<std::uint8_t>(gm_ctrls->matchSz));
+}
+
 // gm_compute_correspondence (global_motion.c:341-361): the correspondence-method
-// gate. CORNERS (4) needs the unported fast9 detector; the MV_* methods
+// gate. CORNERS (4) calls correspondenceFromCorners, supplied the CORNERS
+// context as trailing (optional) params. The MV_* methods
 // (0..3) call correspondence_from_mvs. The reference asserts the range and
 // falls through to correspondence_from_mvs on the MV path; the port keeps the
-// same shape and returns 0 for CORNERS, matching the current named
-// limitation of the caller.
+// same shape. The CORNERS context is optional so the landed MV callers keep
+// their 3-arg shape; when the CORNERS context is absent (the landed P2-14a
+// detection half has not threaded frm_corners into the estimation call yet),
+// the CORNERS arm returns 0 - the committed P2-14a named limitation, byte-
+// preserved.
 int gmComputeCorrespondence(int correspondenceMethod, const GmMeView& me,
-                            l17_inter::Correspondence* correspondences) {
-    if (correspondenceMethod == 4) {  // CORNERS - unported fast9 detector
-        return 0;
+                            l17_inter::Correspondence* correspondences,
+                            GmControls* gmCtrls, std::uint8_t* frmBuffer, int frmWidth, int frmHeight,
+                            int frmStride, int* frmCorners, int numFrmCorners,
+                            std::uint8_t* ref, int refStride) {
+    if (correspondenceMethod == 4) {  // CORNERS
+        if (gmCtrls == nullptr || frmBuffer == nullptr || ref == nullptr || frmCorners == nullptr) {
+            return 0;
+        }
+        return correspondenceFromCorners(gmCtrls, frmBuffer, frmWidth, frmHeight, frmStride,
+                                         frmCorners, numFrmCorners, ref, refStride, correspondences);
     }
     return correspondenceFromMvs(me, correspondenceMethod, correspondences);
 }
