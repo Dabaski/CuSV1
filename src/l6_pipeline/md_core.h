@@ -847,6 +847,14 @@ struct FlCtx {
     std::uint8_t pcs_tot_ref_frame_types;        // pcs->ppcs->tot_ref_frame_types
     std::uint8_t use_best_references;      // pcs->ppcs->scs->mrp_ctrls.use_best_references
     std::uint8_t temporal_layer_index;       // pcs->temporal_layer_index
+    // get_enable_use_best_me (product_coding_loop.c:9229-:9260): the b64 / me
+    // distortion window. b64Size is scs->b64_size, b64TotalCount is
+    // pcs->b64_total_count, me8x8Distortion is ppcs->me_8x8_distortion, tplEnable
+    // is ppcs->tpl_ctrls.enable (the RA warp stats gate).
+    std::uint32_t b64Size;                  // scs->b64_size
+    std::uint32_t b64TotalCount;            // pcs->b64_total_count
+    const std::uint32_t* me8x8Distortion;   // ppcs->me_8x8_distortion
+    std::uint8_t tplEnable;                 // ppcs->tpl_ctrls.enable
     PicBuf input_frame16bit;                 // pcs->input_frame16bit (the 10-bit input pic)
     PicBuf recon_8bit_pic;                   // the 8-bit recon pic (the convert wall's source)
     const std::int32_t* pcs_ref_frame_type_arr;  // the pcs->ref_frame_type_arr source (memcpy'd into refFrameTypeArr)
@@ -1840,6 +1848,18 @@ bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const Ski
 // thread as scalars/outs; the NsqSearchCtrls folds run in place.
 void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
                          std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection);
+
+// product_coding_loop.c:9229-:9260 get_enable_use_best_me: the RA-frame
+// best-me-references gate (the determine_best_references call site at :9300).
+// The 2-arm (use_best_references == 2) threads get_sb_tpl_inter_stats through
+// the caller-provided tplSeam (the RA warp stats callbacks); a null seam is the
+// default-false. The 1-arm (use_best_references == 1) is self-contained: the
+// b64_idx read over ppcs->me_8x8_distortion with the > 45000 gate.
+// product_coding_loop.c:2895-:2955 is already landed as getSbTplInterStats.
+using TplInterStatsFn = bool (*)(const FlCtx& ctx, std::uint8_t* sb_inter_selection,
+                                std::uint8_t* sb_max_list0_ref_idx,
+                                std::uint8_t* sb_max_list1_ref_idx);
+bool getEnableUseBestMe(const FlCtx& ctx, TplInterStatsFn tpl_stats_fn);
 
 // ---------------------------------------------------------------------------
 // P3-10: the md_encode_block family (product_coding_loop.c:8261-:9632).

@@ -3902,6 +3902,48 @@ void readRefineMeMvs(FlCtx* ctx, const PicBuf& input_pic, const MdMeSbResults* m
     }
 }
 
+// product_coding_loop.c:9229-:9260 get_enable_use_best_me: the RA-frame
+// best-me-references gate (the determine_best_references call site at :9300).
+// 1:1 port; the 2-arm threads get_sb_tpl_inter_stats through the caller-provided
+// seam (a null seam is the default-false, which is the non-RA call site's path).
+bool getEnableUseBestMe(const FlCtx& ctx, TplInterStatsFn tpl_stats_fn) {
+    bool enable_best_me = 0;
+    if (ctx.use_best_references && ctx.temporal_layer_index > 0) {
+        if (ctx.use_best_references == 1) {
+            const std::uint32_t b64_x = static_cast<std::uint32_t>(ctx.blk_org_x) / 64;
+            const std::uint32_t b64_y = static_cast<std::uint32_t>(ctx.blk_org_y) / 64;
+            const std::uint32_t pic_width_in_b64 =
+                (ctx.alignedWidth + ctx.b64Size - 1) / ctx.b64Size;
+            const std::uint32_t b64_idx = b64_y * pic_width_in_b64 + b64_x;
+            assert(b64_idx < ctx.b64TotalCount && "get_enable_use_best_me: out of range index");
+            const std::uint32_t me_8x8_dist = ctx.me8x8Distortion[b64_idx];
+            if (me_8x8_dist > 45000) {
+                enable_best_me = 1;
+            }
+        } else if (ctx.use_best_references == 2) {
+            if (ctx.tplEnable) {
+                // The RA warp stats callbacks thread through the caller-provided
+                // seam (get_sb_tpl_inter_stats). A null seam is the default-false.
+                if (tpl_stats_fn != nullptr) {
+                    std::uint8_t sb_inter_selection = 0;
+                    std::uint8_t sb_max_list0_ref_idx = 0;
+                    std::uint8_t sb_max_list1_ref_idx = 0;
+                    if (tpl_stats_fn(ctx, &sb_inter_selection, &sb_max_list0_ref_idx,
+                                     &sb_max_list1_ref_idx)) {
+                        if (sb_max_list0_ref_idx == 0 && sb_max_list1_ref_idx == 0) {
+                            enable_best_me = 1;
+                        }
+                    }
+                }
+            }
+        } else {
+            assert(ctx.use_best_references == 3 && "use best me err");
+            enable_best_me = 1;
+        }
+    }
+    return enable_best_me;
+}
+
 // product_coding_loop.c:2895-:2955 get_sb_tpl_inter_stats.
 bool getSbTplInterStats(const TplPcsWindow& ppcs, std::uint32_t sb_origin_x, std::uint32_t sb_origin_y,
                         std::uint8_t* sb_inter_selection, std::uint8_t* sb_max_list0_ref_idx,
@@ -8005,7 +8047,12 @@ void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockM
 
     // ref_frame_type_arr is pruned in PD for S-Frame RA mode, determine_best_references() may add back
     // some ref frame types; skip it to avoid pruned types
-    if (walls.getEnableUseBestMe && walls.getEnableUseBestMe(walls.user, ctx) && !ctx->sframe_ref_pruned) {
+    // The wall (walls.getEnableUseBestMe) is the opt-in test seam; the default
+    // path binds the real get_enable_use_best_me (product_coding_loop.c:9229-:9260).
+    const bool use_best_me = walls.getEnableUseBestMe
+                                 ? walls.getEnableUseBestMe(walls.user, ctx)
+                                 : getEnableUseBestMe(*ctx, nullptr);
+    if (use_best_me && !ctx->sframe_ref_pruned) {
         if (walls.determineBestReferences) walls.determineBestReferences(walls.user, ctx);
     }
     if (walls.initXd) walls.initXd(walls.user, ctx);
