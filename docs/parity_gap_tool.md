@@ -183,6 +183,16 @@ elapsed 46.2 s; areas file 102,812 B sha256:9CA03F18E4D42961. The 1,551 /
 58.7% / 1,091 figures above are the 2026-12-22 record and are now superseded
 (the tree gained src files since, e.g. sig_deriv + emission_atomic).
 
+**2026-12-25 re-measurement (same command, this tree):** 2,642 reference
+functions / 124 files / 250 surface files; **1,618 name-matched (61.2%)**;
+**1,024 unmatched** (17 content-evidenced, 855 unclassified); src index
+493 files / 4,833 function-like identifiers / 5,376 constant literals;
+elapsed ~52 s; areas file 102,812 B sha256:9CA03F18E4D42961. The tree gained
+the A4 full-RD family (product_coding_loop, all spans) + A3 global-motion
+family (fast9, mi-map, gm_pre_processor) between the 2026-12-23 and
+2026-12-25 measurements; the 1,578 / 59.7% figures above are the 2026-12-23
+record and are now superseded.
+
 Spot-checks done the same day: `full_loop_core` is matched, because the port
 does carry `fullLoopCore` - the older record that called it unported is the
 judgement layer being stale, not the tool being wrong. `write_modes_b`

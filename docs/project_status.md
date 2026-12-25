@@ -82,12 +82,19 @@ The numbers above (ctest 21/21 at 9c6e05e) are the 2026-12-22 measurement and
 are dated. The full suite WAS re-run at HEAD (5a9498c + in-flight WIP) on
 2026-12-23: **22/23** in 404.08 s, the single red target being `l19_encoder`
 (the P-frame restoration-descope WIP; the two-pass restoration emission is
-deliberately removed pending a reference-side trace - do not revert). The
-1,551-matched / 1,091-unmatched (58.7%; 18 content / 191 parked / 882
-unclassified) parity_gap figures above are stale; the fresh 2026-12-23
-`-Docs` run reports **1,578 matched (59.7%) / 1,064 unmatched (18 content /
-176 parked / 870 unclassified)** over 2,642 reference functions in 124 files,
-src index 459 files. Coverage re-measured 2026-12-23
+deliberately removed pending a reference-side trace - do not revert).
+**2026-12-25 addendum (this pass).** The A4 full-RD family is now fully
+wired (no named assert(0)/assert(false) gates or wall callbacks remain in
+the encoder path; every product_coding_loop span is a real function) and
+the A3 global-motion family is substantially wired (fast9 detector ported,
+correspondence_from_corners landed + CORNERS fork in gmComputeCorrespondence,
+gm_pre_processor control-field fill + detection half (GM_FULL arm), mi-map
+quartet port). The 1,578-matched / 1,064-unmatched (58.7%.../59.7%) parity_gap
+figures above are STALE; the fresh 2026-12-25 `-Docs` run reports
+**1,618 matched (61.2%) / 1,024 unmatched (17 content-evidenced / 855
+unclassified)** over 2,642 reference functions in 124 files / 250 surface
+files, src index 493 files / 4,833 function-like identifiers / 5,376 constant
+literals, elapsed ~52 s. Coverage re-measured 2026-12-23
 (`tools/coverage.ps1`, identical to the 2026-12-17 value): 74.4% = 111,418 /
 149,812 non-blank lines, WIRED SHARE 44.2% (49,240 / 111,418), INDEPENDENCE
 19 of 114 test files.
