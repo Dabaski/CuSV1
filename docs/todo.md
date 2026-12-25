@@ -3822,6 +3822,16 @@ shipped feature set (mono/color intra streams).
   The Debug build early-returns from six layout-UB golden groups noted in
   batch 7; Release runs them all. Still open: l4_intra Debug ASan did not
   finish. Not yet ASan-run: l2, l6, l17, l18, l19, cli.
+  **Ninth ASan batch 2026-12-25 (l17_inter in progress).** Debug ASan l17
+  first tripped the reference's getConvParamsNoRound Debug assert
+  (!(doAverage && !isCompound)) because the test's grid passed doAverage=1
+  for single-ref cells. The test now uses the allowed pair (single -> 0,
+  compound -> 1), still covering both arms plus the explicit doAverage=0
+  path. Full Debug ASan l17 is still not green: after earlier tests it aborts
+  at highbdConvolveYsr's round0+round1 assert (inter_prediction.cpp:1747),
+  while the compound dispatcher test alone and the whole four-test
+  inter_prediction dispatcher group pass. Open next: identify the
+  state-dependent trigger; l17 is not ASan-green yet.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

@@ -207,9 +207,13 @@ TEST_CASE("get_conv_params_no_round fills every field per the reference algebra"
             inter::ConvolveParams p;
             std::memset(&p, 0xAB, sizeof(p)); // poison
             std::uint16_t dstMem[4];
-            inter::ConvolveParams out = inter::getConvParamsNoRound(1, dstMem, 4, isCompound, bd);
+            // get_conv_params_no_round asserts !(doAverage && !isCompound);
+            // the old doAverage=1 for the single-pred grid tripped it in Debug.
+            // Use the allowed pair (compound -> doAverage 1, single -> 0).
+            const int doAverage = isCompound ? 1 : 0;
+            inter::ConvolveParams out = inter::getConvParamsNoRound(doAverage, dstMem, 4, isCompound, bd);
             // convolve.h:45-:47
-            CHECK_EQ(out.doAverage, 1);
+            CHECK_EQ(out.doAverage, doAverage);
             CHECK_EQ(out.isCompound, isCompound);
             // :48-:57: round_0 = 3; round_1 = compound ? 7 : 14 - 3; the
             // intbufrange = bd + 7 - round_0 + 2 > 16 branch adjusts both.
