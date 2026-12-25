@@ -621,6 +621,7 @@ TEST_CASE("hmeLevel2 matches the scalar oracle over the edge grid and input-MV b
     // decoy 32 to prove the constant pad); no MV rescale.
     constexpr std::uint32_t kStride = 220;
     constexpr std::uint16_t kW = 128, kH = 128, kBorder = 32;
+    constexpr std::uint32_t kBufPad = 63;  // hmeLevel2's fixed padHeight/padWidth
     std::vector<std::uint8_t> plane(kStride * 300, 0);
     for (std::uint32_t i = 0; i < plane.size(); ++i) {
         plane[i] = (std::uint8_t)((i * 71 + 3) % 256);
@@ -630,10 +631,14 @@ TEST_CASE("hmeLevel2 matches the scalar oracle over the edge grid and input-MV b
     rp.width = kW;
     rp.height = kH;
     rp.border = kBorder;
-    rp.yBuffer = plane.data() + kBorder * kStride + kBorder;
+    // The 32 border field is a decoy; hmeLevel2 uses the constant 63 pad.
+    // The buffer therefore has to place the picture origin 63 rows/cols in
+    // (a 32-pixel border overran the allocation at org=(0,0), l1=(-40,-40):
+    // ASan heap-buffer-overflow at motion.cpp:177, 2026-12-25).
+    rp.yBuffer = plane.data() + kBufPad * kStride + kBufPad;
 
     MeCtx me{};
-    me.b64SrcPtr = plane.data() + kBorder * kStride + kBorder;  // any 64x64 source
+    me.b64SrcPtr = plane.data() + kBufPad * kStride + kBufPad;  // any 64x64 source
     me.b64SrcStride = kStride;
 
     const std::int16_t orgs[] = {0, -7, -8, 60, 120, 127, 128};
@@ -2363,7 +2368,11 @@ TEST_CASE("hmeB64 orchestrates zz init, prehme, levels, final centre and MCTF co
     MeCtx me3 = me;
     me3.meEarlyExitTh = 0;
     me3.meSafeLimitZzTh = 1;
-    motion::hmeB64(me3, 192, 192, 900, false, false, 0, false);
+    // PrehmeFixture's dsRef pictures are 64x64 with an 8-px border; the zz
+    // init reads the reference at (orgX, orgY), so 192,192 indexed far past
+    // the plane (ASan heap-buffer-overflow at motion.cpp:223 via
+    // getZzSad/initZzSad, 2026-12-25). Use the picture origin.
+    motion::hmeB64(me3, 0, 0, 900, false, false, 0, false);
     const std::uint32_t zz3 = me3.zzSad[0][0];
     CHECK(zz3 != 0);  // init ran (the safe-limit gate)
 }

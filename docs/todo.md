@@ -3731,9 +3731,32 @@ shipped feature set (mono/color intra streams).
   - `test_noise_grain.cpp`: getHalfCosWindow(3)/(128) and the
     wienerDenoise2d(block_size=3) graceful NULL/0 returns depend on NDEBUG
     (the reference default arm is assert(0)); those checks are NDEBUG-only.
-  Still open: l4_intra Debug ASan run not finished; l5_motion ASan
-  heap-buffer-overflow motion.cpp:177 unresolved. Not yet ASan-run: l2, l6,
-  l16-l19, cli.
+  After batch 4 still open: l4_intra Debug ASan run not finished; l5_motion
+  ASan heap-buffer-overflow motion.cpp:177 unresolved. Not yet ASan-run:
+  l2, l6, l16-l19, cli.
+  **Fifth ASan batch 2026-12-25: l5_motion green.** Debug ASan full suite:
+  235/235 test cases, 102,074 assertions, exit 0; Release l5_motion passes
+  (22.76 s). All fixes are test-fixture bounds/preconditions (no l5
+  production change):
+  - `test_me_drivers.cpp` hmeLevel2: the 128x128 fixture placed the picture
+    origin with a 32-pixel border, but hmeLevel2's pad is the constant 63
+    (the rp.border 32 is a decoy). At org=(0,0), l1=(-40,-40) the read began
+    at yBuffer-63 rows (ASan heap-buffer-overflow motion.cpp:177). The buffer
+    origin is now at 63 rows/cols (kBufPad=63), keeping rp.border=32.
+  - `test_me_drivers.cpp` hmeB64: the third call (zz-init enabled) passed
+    org=(192,192) over PrehmeFixture's 64x64 reference planes, so getZzSad
+    read past the plane (ASan at motion.cpp:223 via motion_search.cpp:870).
+    That call now uses the picture origin (0,0); the zz value is still
+    non-zero as asserted.
+  - `test_p2search_golden.cpp`: g4c_slc2 and g4c_slcf goldens include rows
+    outside the first-level caller invariants asserted in
+    secondLevelCheckV2/V2fast (bestMv must lie on the diagonal/axis);
+    Debug skips only those rows (Release still runs all 16/20). g4c_tlcf
+    cannot pre-screen without duplicating firstLevelCheckFast's outputs, so
+    its golden loop is NDEBUG-only; Debug still checks the remaining golden
+    suites.
+  Still open: l4_intra Debug ASan run did not finish. Not yet ASan-run:
+  l2, l6, l16-l19, cli.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is
