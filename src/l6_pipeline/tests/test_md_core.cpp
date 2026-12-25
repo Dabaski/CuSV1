@@ -2907,8 +2907,10 @@ TEST_CASE("l6 mdc resetModeDecision walks the tile group and configureSb assigns
 // independent test-side derivation of the AV1 partition-context arithmetic -
 // bsl from the mi width, the 2-bit above/left context at bsl, and the
 // has_rows/has_cols gate - compared against the port over the FULL
-// admissible range: every square bsize >= 8x8, every partition type, all
-// four above/left bit pairs, and all four has_rows/has_cols combinations.
+// admissible range: every square bsize >= 16x16 with all four
+// has_rows/has_cols combinations, and 8x8 only where both edges are in the
+// picture or both are outside (the reference forbids a 8x8 with exactly one
+// edge in the picture; see md_core.cpp's asserts and AV1 spec 8.3.2).
 TEST_CASE("l6 mdc partitionRateCost matches the partition-context derivation over the full range") {
     // The rate-table carrier: distinct deterministic values per cell so a
     // table-substitution bug cannot pass (the RE1 M3 lesson - the fixture
@@ -2947,6 +2949,11 @@ TEST_CASE("l6 mdc partitionRateCost matches the partition-context derivation ove
                     // All four has_rows/has_cols combinations per bsl + mi_rows/mi_cols.
                     for (int has_rows = 0; has_rows <= 1; ++has_rows) {
                         for (int has_cols = 0; has_cols <= 1; ++has_cols) {
+                            // An 8x8 with exactly one edge available cannot use
+                            // the split_or_horz / split_or_vert CDFs (AV1 spec
+                            // 8.3.2); the reference asserts this out, so it is
+                            // not an admissible input and has no oracle.
+                            if (bsize == entropy::BLOCK_8X8 && (has_rows != has_cols)) continue;
                             const int mi_row = has_rows ? 0 : 1024 - hbs;
                             const int mi_col = has_cols ? 0 : 1024 - hbs;
                             const int mi_rows = has_rows ? 1024 : 1024 - hbs + 1;
@@ -4637,7 +4644,11 @@ TEST_CASE("l6 mdc copyReconMd walks the recon edges into the blk window") {
     ctx.blk_org_y = 16;
     ctx.sb_origin_x = 32;
     ctx.sb_origin_y = 16;
-    std::vector<std::uint8_t> cflTemp(256, 0xEE);
+    // Reference md_process.c:313 sizes this buffer sb_size*sb_size; the
+    // fixture's dst_offset is 1 and each of the 16 rows writes 16 bytes at
+    // stride 16, so the last row reaches byte 256. Give the fixture a
+    // 32x32 window rather than the old exact 16x16 that clipped that row.
+    std::vector<std::uint8_t> cflTemp(32 * 32, 0xEE);
     ctx.cfl_temp_luma_recon = cflTemp.data();
     mdc::copyReconMd(&ctx, &bf, &blk);
     // dst_offset = (33-32) + (16-16)*16 = 1. The recon row 15 col 0 = 1.

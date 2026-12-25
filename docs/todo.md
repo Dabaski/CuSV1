@@ -3863,6 +3863,35 @@ shipped feature set (mono/color intra streams).
   l19_encoder failed, 380.17 s. GATE: 442 lines, 920,805 B, diff 0 against
   expected_primitives.txt. Remaining ASan scope: l4_intra (unfinished);
   l2, l6, l19, cli not yet run.
+  **Twelfth ASan batch 2026-12-25: l6_pipeline green.** Debug ASan full suite:
+  561/561 cases, 1,009,144 assertions, exit 0. Release l6_pipeline full suite:
+  561/561 cases, 1,009,144 assertions, exit 0; Release l2_gpurt: 7/7 cases,
+  19 assertions, exit 0. All changes are test fixtures; no production file
+  changed. Fixture fixes: coding_loop_driver's reused dummy sb now holds
+  EcBlk blks[8] across the five updateB appends; coding_loop_golden skips
+  tile rows/cols whose start is at or beyond mi_rows/mi_cols
+  (test_coding_loop_golden.cpp:124, :142); the sparse-x PME search buffer is
+  ref[8*32] (test_coding_loop_helpers.cpp:1140); the D45/angle-delta intra
+  fixtures use a 72x72 recon NA (test_intra_txs.cpp:831, :890); md_core skips
+  asymmetric 8x8 partitionRateCost rows (test_md_core.cpp:2956) and pads
+  cflTemp to 32*32 (test_md_core.cpp:4651); md_core_golden skips the three
+  asymmetric 8x8 golden prc rows 2, 7, 22 and checks 37 rows
+  (test_md_core_golden.cpp:177, :195, :197); the Pd0 rig uses a padded
+  stride-66 source with its origin at row 0 (test_md_encode_block.cpp:723,
+  :724, :725, :767); partition-tree neighbor arrays are 128 bytes
+  (test_p3_9b_partition_tree.cpp:387); pd_helpers' ld_reduce oracle loops
+  over both exclusive masks 0..2 and the odd-dim CFL neighbor test uses a
+  9*11 luma fixture; the CS4 pipeline fixture uses the 2x2 amvp chroma
+  predicate and encodes the supported 8x8 chroma owner, with 4x4 luma-only
+  coverage via encodeFrameAuto4x4Q and the unsupported lumaB=4 case removed
+  (test_pipeline.cpp:5542, :5913, :6008); the TPL tests now carry the full
+  64-cell 8x8 synth grid with alignedWidth 64 and miRows/miCols 16
+  (test_src_ops.cpp:460, :475, :499, :515; src_ops.cpp:210-219, :241-247,
+  :265-272). GATE: 442 lines, 920,805 B, diff 0, SHA-256
+  8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B.
+  cite_check: 3917 total, 3898 resolved in-tree, 0 out-of-range, 19
+  unresolved external. Remaining ASan scope: l4_intra (unfinished); l19_encoder
+  (intentionally red WIP); cli.
 - The FI DC-deciding fixture (LANDED, FI1 - test_pipeline.cpp:5507; the D2
   policy stays parked, the override is test-only, the gate did not move)
 - **LANDED 2026-09-28 at `5ce0224` - the chroma bottom-left FIX. c8 is

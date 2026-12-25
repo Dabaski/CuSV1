@@ -826,7 +826,9 @@ TEST_CASE("intra TXS: av1_intra_luma_prediction (16-bit)") {
 TEST_CASE("intra TXS: av1_intra_luma_prediction (directional D45_PRED)") {
     cl::buildTxOrg();
 
-    SampleNaFixture reconFx(64, 64);
+    // D45 uses the {2,1} intra unit, reading 64 top bytes from blk origin 8;
+    // the full-mask NA must cover blk origin + tx extent (8 + 64 = 72).
+    SampleNaFixture reconFx(72, 72);
     for (std::uint32_t i = 0; i < reconFx.na.top_array_size; ++i)
         reconFx.top[i] = static_cast<std::uint8_t>(0x31 + (i & 0x0F));
     for (std::uint32_t i = 0; i < reconFx.na.left_array_size; ++i)
@@ -883,7 +885,9 @@ TEST_CASE("intra TXS: av1_intra_luma_prediction (directional D45_PRED)") {
 TEST_CASE("intra TXS: av1_intra_luma_prediction (angle_delta != 0 -> {2,2})") {
     cl::buildTxOrg();
 
-    SampleNaFixture reconFx(64, 64);
+    // angle_delta != 0 uses {2,2}, reading 64 top bytes from blk origin 8;
+    // the full-mask NA must cover blk origin + tx extent (8 + 64 = 72).
+    SampleNaFixture reconFx(72, 72);
     for (std::uint32_t i = 0; i < reconFx.na.top_array_size; ++i)
         reconFx.top[i] = static_cast<std::uint8_t>(0x41 + (i & 0x0F));
     for (std::uint32_t i = 0; i < reconFx.na.left_array_size; ++i)
@@ -1240,4 +1244,3 @@ TEST_CASE("intra TXS wiring: performTxPartitioning wires the intra-TXS gates") {
 }
 
 }  // namespace
-

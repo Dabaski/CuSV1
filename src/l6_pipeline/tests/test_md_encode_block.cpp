@@ -716,7 +716,13 @@ struct NaRig {
     }
 };
 
-static std::uint8_t gPd0SrcY[64 * 64];
+// pd_encode_block_pd0 with pd0_use_src_samples reads the top, left and
+// top-left sample neighbors (product_coding_loop.c:8286-8297), so the
+// fixture picture carries a one-sample top/left border like a real padded
+// picture buffer.
+static constexpr int gPd0SrcStride = 66;
+static std::uint8_t gPd0SrcStore[gPd0SrcStride * gPd0SrcStride];
+static std::uint8_t* const gPd0SrcY = gPd0SrcStore + gPd0SrcStride + 1;
 static std::uint8_t gPd0PredY[64 * 64];
 static std::vector<std::string> gPd0CallLog;
 static std::uint64_t gPd0FullCostSlot[4] = {0, 0, 0, 0};
@@ -754,11 +760,12 @@ struct Pd0Fixture {
     Pd0Fixture() : rigY(64, 64) {}
 
     void init() {
-        std::memset(gPd0SrcY, 0, sizeof(gPd0SrcY));
+        std::memset(gPd0SrcStore, 0, sizeof(gPd0SrcStore));
         std::memset(gPd0PredY, 0, sizeof(gPd0PredY));
-        for (int r = 0; r < 64; ++r)
-            for (int c = 0; c < 64; ++c)
-                gPd0SrcY[r * 64 + c] = static_cast<std::uint8_t>(128 + (((r * 13 + c * 7 + 3) % 45) - 22));
+        for (int r = -1; r < 64; ++r)
+            for (int c = -1; c < 64; ++c)
+                gPd0SrcY[r * gPd0SrcStride + c] =
+                    static_cast<std::uint8_t>(128 + (((r * 13 + c * 7 + 3) % 45) - 22));
 
         ctx = FlCtx{};
         ctx.geom = MdGeom{};
@@ -770,7 +777,7 @@ struct Pd0Fixture {
         ctx.geom.sq_size = 64;
         ctx.geom.bsize_uv = entropy::BLOCK_32X32;
         ctx.blk_org_x = 0;
-        ctx.blk_org_y = 1;
+        ctx.blk_org_y = 0;
         ctx.round_origin_x = 0;
         ctx.round_origin_y = 0;
         ctx.sb_origin_x = 0;
@@ -914,7 +921,7 @@ TEST_CASE("P3-10: md_encode_block_pd0 orchestration (call order + state transiti
     const EncodeBlockWalls walls = fixturePd0Walls();
     PicBuf inputPic{};
     inputPic.buf = gPd0SrcY;
-    inputPic.stride = 64;
+    inputPic.stride = gPd0SrcStride;
     inputPic.width = 64;
     inputPic.height = 64;
 
@@ -927,7 +934,7 @@ TEST_CASE("P3-10: md_encode_block_pd0 orchestration (call order + state transiti
     CHECK(gPd0CallLog[1] == "deriveMeOffsets");
     CHECK(gPd0CallLog[2] == "generateStage0CandPd0");
     // The NA write from the src wrote the neighbor arrays (top = the row above).
-    CHECK(fix.rigY.na.top_array[0] == gPd0SrcY[0]);
+    CHECK(fix.rigY.na.top_array[0] == *(gPd0SrcY - gPd0SrcStride));
     // The best-cost / mode / cnt_nz_coeff were written.
     CHECK(fix.blk.cost == 1000);   // candidate 0's full_cost
     CHECK(fix.blk.mode == 0);      // DC_PRED

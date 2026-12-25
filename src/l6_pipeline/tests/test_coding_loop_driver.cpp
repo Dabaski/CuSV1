@@ -418,7 +418,8 @@ cl::ClPcs MakeStatsPcs(std::uint8_t* sb_intra, std::uint8_t* sb_skip, std::uint8
 // the tail walk needs a real final_blk_arr slot (the S4a/S4b slices do
 // not observe it, but the reference's :1738-:1751 writes land there)
 cl::ClSb MakeDummySb() {
-    static cl::EcBlk blks[2] = {};
+    // one reused dummy sb appends across five updateB calls in the stats walk
+    static cl::EcBlk blks[8] = {};
     cl::ClSb sb{};
     sb.final_blk_arr = blks;
     sb.final_blk_cnt = 0;

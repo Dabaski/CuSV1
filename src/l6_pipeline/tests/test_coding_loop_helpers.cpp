@@ -1135,9 +1135,13 @@ TEST_CASE("l6 cl svtTplInitMvCostParams fills the TPL mv-cost params") {
 // trip 34: svt_pme_sad_loop_kernel (:1716-:1769): the col_num/search_step
 // walk pinned against a hand oracle on a small window.
 TEST_CASE("l6 cl svtPmeSadLoopKernel walks the sparse-x window with the cost oracle") {
-    std::uint8_t src[8 * 8], ref[8 * 8];
+    // The 16-wide search window reads up to ref[x_search_index + 7*8 + 7];
+    // give the fixture the caller-owned search buffer width the kernel expects.
+    std::uint8_t src[8 * 8], ref[8 * 32];
     for (int i = 0; i < 64; ++i) {
         src[i] = static_cast<std::uint8_t>(i);
+    }
+    for (int i = 0; i < 8 * 32; ++i) {
         ref[i] = static_cast<std::uint8_t>(i ^ 0x55);
     }
     std::uint32_t best_cost = 0xFFFFFFFFu;

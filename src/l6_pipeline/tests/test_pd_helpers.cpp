@@ -389,11 +389,13 @@ TEST_CASE("l6 pd ref_mgmt stored_mask + find_slot over all 8-bit masks") {
     }
 }
 
-// Full config domain for the exclusive LD-CBR mask: hier 0..4 x ld_reduce
-// 0..3 against the restated oracle.
+// Valid config domain for the exclusive LD-CBR mask: hier 0..4 x ld_reduce
+// 0..2 against the restated oracle. The reference (pd_process.c:1227-1259;
+// pd_helpers.cpp:227) asserts for ld_reduce_ref_buffs == 3, so that value is
+// outside the supported configuration domain and is not an oracle row.
 TEST_CASE("l6 pd exclusive_write_slots_mask_ld_cbr over the full config domain") {
     for (int hier = 0; hier <= 4; ++hier) {
-        for (int ld_reduce = 0; ld_reduce <= 3; ++ld_reduce) {
+        for (int ld_reduce = 0; ld_reduce <= 2; ++ld_reduce) {
             pd::PdScsCfg scs{};
             scs.hierarchical_levels = static_cast<std::uint8_t>(hier);
             scs.ld_reduce_ref_buffs = static_cast<std::uint8_t>(ld_reduce);
@@ -403,13 +405,15 @@ TEST_CASE("l6 pd exclusive_write_slots_mask_ld_cbr over the full config domain")
     }
 }
 
-// Full config domain for the storeable mask: rtc x hier x pred_structure
-// x ld_reduce (120 combinations) against the restated oracle.
+// Valid config domain for the storeable mask: rtc x hier x pred_structure
+// x ld_reduce (90 combinations) against the restated oracle. ld_reduce == 3
+// reaches the reference assertion at pd_helpers.cpp:227 via the low-delay
+// exclusive-mask call and is outside the supported domain.
 TEST_CASE("l6 pd ref_mgmt_storeable_slots_mask over the full config domain") {
     for (int rtc = 0; rtc <= 1; ++rtc) {
         for (int hier = 0; hier <= 4; ++hier) {
             for (int pred = 0; pred <= 2; ++pred) {
-                for (int ld_reduce = 0; ld_reduce <= 3; ++ld_reduce) {
+                for (int ld_reduce = 0; ld_reduce <= 2; ++ld_reduce) {
                     pd::PdScsCfg scs{};
                     scs.rtc = static_cast<std::uint8_t>(rtc);
                     scs.hierarchical_levels = static_cast<std::uint8_t>(hier);
@@ -1549,9 +1553,13 @@ TEST_CASE("l6 pd cfl luma subsampling lbd/hbd over the size domain") {
         subsamplingOracleHbd(luma16.data(), dim, want.data(), dim, dim);
         CHECK(got == want);
     }
-    // odd width: the loop steps 2, so the trailing column is dropped
+    // odd dimensions: the loop steps 2, so the trailing column and row are
+    // dropped. The reference takes even block dims; the odd fixture needs one
+    // padded rows so the j=8, i=8 iteration can still read its bottom-right
+    // neighbour (intra_prediction.c:421-431 reads input[i + stride + 1]
+    // unconditionally).
     {
-        std::vector<std::uint8_t> luma(9 * 9, 0);
+        std::vector<std::uint8_t> luma(9 * 11, 0);
         for (std::size_t i = 0; i < luma.size(); ++i) luma[i] = static_cast<std::uint8_t>(i + 1);
         std::vector<std::int16_t> got(kCflBufLine * 5, -777);
         std::vector<std::int16_t> want(got.size(), -777);

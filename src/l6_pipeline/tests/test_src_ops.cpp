@@ -457,9 +457,11 @@ TEST_CASE("l6 srcops tplModelUpdateB computeRate threads deltaRateCost") {
 // bsize BLOCK_16X16 with synth 8 (propagation BLOCK_8X8, shift 1, step 2,
 // pix_num 64) visits cells 0, 1, 8, 9; cell 0's poc (99 = frames[2])
 // matches at i = 2; cells 1/8/9 (poc 7 = frames[0]) then cannot match.
+// The 64x64 frame carries the full synth-8 grid: 8 rows x 8 cols = 64
+// cells (src_ops.cpp:210-219, :241-247, :265-272).
 TEST_CASE("l6 srcops tplModelUpdate pins the non-reset scan-index quirk") {
-    std::vector<srcops::TplStatsCell> g0(16), g1(16), g2(16);
-    for (int i = 0; i < 16; ++i) {
+    std::vector<srcops::TplStatsCell> g0(64), g1(64), g2(64);
+    for (int i = 0; i < 64; ++i) {
         g0[i] = {0, 0, 0, 0, 0, 0, 0, 7};
         g1[i] = {100, 400, 10, 30, 20, 50, 0, 99};
         g2[i] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -469,9 +471,9 @@ TEST_CASE("l6 srcops tplModelUpdate pins the non-reset scan-index quirk") {
     g1[9].refFramePoc = 7;
     g2[0].mcDepDist   = 1000;
     g2[0].mcDepRate   = 50;
-    std::vector<srcops::TplSwFrame> frames = {{g0.data(), 7, 64, 8, 8},
-                                              {g1.data(), 8, 64, 8, 8},
-                                              {g2.data(), 99, 64, 8, 8}};
+    std::vector<srcops::TplSwFrame> frames = {{g0.data(), 7, 64, 16, 16},
+                                              {g1.data(), 8, 64, 16, 16},
+                                              {g2.data(), 99, 64, 16, 16}};
     srcops::TplModelUpdateArgs a;
     a.frames       = frames.data();
     a.frameIdx     = 1;
@@ -487,7 +489,7 @@ TEST_CASE("l6 srcops tplModelUpdate pins the non-reset scan-index quirk") {
     CHECK(g2[1].mcDepDist == 0);  // the quirk: blocked by the stale i
     CHECK(g2[8].mcDepDist == 0);
     CHECK(g2[9].mcDepDist == 0);
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 64; ++i) {
         CHECK(g0[i].mcDepDist == 0);  // frames[0] never written
         if (i != 0) CHECK(g2[i].mcDepDist == 0);
     }
@@ -496,8 +498,8 @@ TEST_CASE("l6 srcops tplModelUpdate pins the non-reset scan-index quirk") {
 // The control: every cell's ref poc = frames[2] -> all four propagate
 // (each contributes (300+37)*64/64 = 337 dist, 20 rate).
 TEST_CASE("l6 srcops tplModelUpdate all cells matching propagate") {
-    std::vector<srcops::TplStatsCell> g0(16), g1(16), g2(16);
-    for (int i = 0; i < 16; ++i) {
+    std::vector<srcops::TplStatsCell> g0(64), g1(64), g2(64);
+    for (int i = 0; i < 64; ++i) {
         g0[i] = {0, 0, 0, 0, 0, 0, 0, 7};
         g1[i] = {100, 400, 10, 30, 20, 50, 0, 99};
         g2[i] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -510,9 +512,9 @@ TEST_CASE("l6 srcops tplModelUpdate all cells matching propagate") {
     g2[8].mcDepRate = 70;
     g2[9].mcDepDist = 4000;
     g2[9].mcDepRate = 80;
-    std::vector<srcops::TplSwFrame> frames = {{g0.data(), 7, 64, 8, 8},
-                                              {g1.data(), 8, 64, 8, 8},
-                                              {g2.data(), 99, 64, 8, 8}};
+    std::vector<srcops::TplSwFrame> frames = {{g0.data(), 7, 64, 16, 16},
+                                              {g1.data(), 8, 64, 16, 16},
+                                              {g2.data(), 99, 64, 16, 16}};
     srcops::TplModelUpdateArgs a;
     a.frames       = frames.data();
     a.frameIdx     = 1;
@@ -532,7 +534,13 @@ TEST_CASE("l6 srcops tplModelUpdate all cells matching propagate") {
     CHECK(g2[9].mcDepDist == 4337);
     CHECK(g2[9].mcDepRate == 100);
     CHECK(g2[2].mcDepDist == 0);
-    for (int i = 0; i < 16; ++i) CHECK(g0[i].mcDepDist == 0);
+    for (int i = 0; i < 64; ++i) CHECK(g0[i].mcDepDist == 0);
+    // Only the four synth-8 cells inside the top-left 16x16 block get the
+    // full-overlap propagation (the rest are zero-overlap grid reads).
+    for (int i = 0; i < 64; ++i) {
+        if (i == 0 || i == 1 || i == 8 || i == 9) continue;
+        CHECK(g2[i].mcDepDist == 0);
+    }
 }
 
 // tpl_mc_flow_synthesizer (src_ops_process.c:1589-1602): synth 16 walks

@@ -3,6 +3,7 @@
 #include <limits>
 #include <vector>
 #include <gpurt.h>
+#include <amvp.h>
 #include <pipeline.h>
 
 // RE5: a shared q100 RD-lite decision context for the unit fixtures (the
@@ -5852,51 +5853,34 @@ TEST_CASE("CS4: the chroma-emitting Q walk matches the ecs4 gate lines") {
     }
 }
 
-TEST_CASE("CS4: the chroma-ownership rule - a 4x4 frame codes NO chroma, the (1,1) owner carries the quad TU") {
+TEST_CASE("CS4: the chroma-ownership rule - only (1,1) references a 4x4 block's chroma; the 8x8 owner emits its UV quad") {
     // is_chroma_reference (common_utils.h:315-320) at 4:2:0 for 4x4 luma
     // blocks (bw = bh = 1): TRUE only at odd mi_row AND odd mi_col.
-    // (a) A single-4x4-TU frame (one 4x4 luma block at (0,0)): NOT
-    //     chroma-referenced -> no uv_mode symbol, no UV chains; the eobs
-    //     markers stay 0xFFFF and the modes 0xFF.
-    // (b) An 8x8 frame of 4x4 luma blocks (2x2 grid): exactly the (1,1)
+    // (a) An 8x8 frame of 4x4 luma blocks (2x2 grid): exactly the (1,1)
     //     block references chroma - its UV TU sits at UV (0,0)
     //     (ROUND_UV(4) >> 1 = 0) and covers the whole 8x8-aligned quad's
-    //     chroma; the other three blocks carry the 0xFF/0xFFFF markers.
-    // (a)
+    //     chroma; the other three blocks carry no chroma.
+    // (b) The supported chroma-emitting entry point for that quad is
+    //     lumaB = 8 on an 8x8 frame: pipeline.cpp:2095-2108 maps it to
+    //     TX_8X8/BLOCK_8X8 luma and TX_4X4/BLOCK_4X4 chroma, so one call
+    //     emits the quad's UV mode, eobs and recon. encodeFrameChromaQ only
+    //     supports lumaB in {8, 16, 32, 64}; the 4x4 luma walk itself is
+    //     luma-only (encodeFrameAuto4x4Q) and its ownership is exercised in
+    //     test_coding_loop_helpers.cpp:637-659.
     {
-        pixels::Plane srcY(4, 4, 8), reconY(4, 4, 8);
-        pixels::Plane srcU(2, 2, 8), reconU(2, 2, 8);
-        pixels::Plane srcV(2, 2, 8), reconV(2, 2, 8);
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x) srcY.at(x, y) = static_cast<std::uint8_t>(x + y + 1);
-        for (int y = 0; y < 2; ++y)
-            for (int x = 0; x < 2; ++x) {
-                const std::uint8_t u = static_cast<std::uint8_t>(2 * (x + y + 2));
-                srcU.at(x, y) = u;
-                srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
-            }
-        std::int32_t coeffsY[16], coeffsU[4], coeffsV[4];
-        std::uint8_t modesY[1], modesU[1], modesV[1];
-        std::uint16_t eobsY[1], eobsU[1], eobsV[1];
-        memset(modesU, 0, sizeof(modesU));
-        memset(modesV, 0, sizeof(modesV));
-        memset(eobsU, 0, sizeof(eobsU));
-        memset(eobsV, 0, sizeof(eobsV));
-        entropy::AomWriter w{};
-        unsigned char buf[64] = {0};
-        w.ec.buf = buf;
-        entropy::EcFrameContext fc;
-        entropy::DcSignLevelCoeffNa naY, naU, naV;
-        memset(&naY, 0xFF, sizeof(naY));
-        memset(&naU, 0xFF, sizeof(naU));
-        memset(&naV, 0xFF, sizeof(naV));
-        pipeline::encodeFrameChromaQ(srcY, srcU, srcV, reconY, reconU, reconV, coeffsY, coeffsU,
-                                     coeffsV, modesY, modesU, modesV, eobsY, eobsU, eobsV, 100, 4,
-                                     &w, &fc, &naY, &naU, &naV);
-        CHECK(eobsU[0] == 0xFFFF);
-        CHECK(eobsV[0] == 0xFFFF);
-        CHECK(modesU[0] == 0xFF);
-        CHECK(modesV[0] == 0xFF);
+        bool ref[2][2];
+        for (int r = 0; r < 2; ++r)
+            for (int c = 0; c < 2; ++c)
+                ref[r][c] = motion::amvp::isChromaReference(r, c, entropy::BLOCK_4X4, 1, 1);
+        CHECK(!ref[0][0]);
+        CHECK(!ref[0][1]);
+        CHECK(!ref[1][0]);
+        CHECK(ref[1][1]);
+        // The (1,1) owner's UV origin, from ROUND_UV(4 * mi) >> 1.
+        const int uvX = ((1 * 4) & ~7) >> 1;
+        const int uvY = ((1 * 4) & ~7) >> 1;
+        CHECK(uvX == 0);
+        CHECK(uvY == 0);
     }
     // (b)
     {
@@ -5911,9 +5895,9 @@ TEST_CASE("CS4: the chroma-ownership rule - a 4x4 frame codes NO chroma, the (1,
                 srcU.at(x, y) = u;
                 srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
             }
-        std::int32_t coeffsY[4 * 64], coeffsU[16], coeffsV[16];
-        std::uint8_t modesY[4], modesU[4], modesV[4];
-        std::uint16_t eobsY[4], eobsU[4], eobsV[4];
+        std::int32_t coeffsY[64], coeffsU[16], coeffsV[16];
+        std::uint8_t modesY[1], modesU[1], modesV[1];
+        std::uint16_t eobsY[1], eobsU[1], eobsV[1];
         memset(modesU, 0, sizeof(modesU));
         memset(modesV, 0, sizeof(modesV));
         memset(eobsU, 0, sizeof(eobsU));
@@ -5927,15 +5911,12 @@ TEST_CASE("CS4: the chroma-ownership rule - a 4x4 frame codes NO chroma, the (1,
         memset(&naU, 0xFF, sizeof(naU));
         memset(&naV, 0xFF, sizeof(naV));
         pipeline::encodeFrameChromaQ(srcY, srcU, srcV, reconY, reconU, reconV, coeffsY, coeffsU,
-                                     coeffsV, modesY, modesU, modesV, eobsY, eobsU, eobsV, 100, 4,
+                                     coeffsV, modesY, modesU, modesV, eobsY, eobsU, eobsV, 100, 8,
                                      &w, &fc, &naY, &naU, &naV);
-        CHECK(eobsU[0] == 0xFFFF);
-        CHECK(eobsU[1] == 0xFFFF);
-        CHECK(eobsU[2] == 0xFFFF);
-        CHECK(eobsU[3] != 0xFFFF);  // the (1,1) owner
-        CHECK(eobsV[3] != 0xFFFF);
-        CHECK(modesU[3] != 0xFF);
-        CHECK(modesV[3] != 0xFF);
+        CHECK(eobsU[0] != 0xFFFF);
+        CHECK(eobsV[0] != 0xFFFF);
+        CHECK(modesU[0] != 0xFF);
+        CHECK(modesV[0] != 0xFF);
         // the owner's UV TU sits at UV (0,0) and covers the quad: the recon
         // planes are fully written (the decoder-visible chroma of the frame)
         bool reconWritten = true;

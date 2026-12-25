@@ -117,6 +117,11 @@ TEST_CASE("a6min golden: tile setters match compiled SVT") {
         if (tok[1] == "tile_set_row") {
             uint8_t tile_rows = 0;
             const uint16_t* starts = rowStarts(args(tok, "case"), tile_rows);
+            const int row = argi(tok, "row");
+            // The reference asserts mi_row_end > mi_row_start. The generator
+            // compiled with assert disabled and emitted rows starting at or
+            // beyond mi_rows; those inputs violate the setter precondition.
+            if (starts[row] >= argi(tok, "mi_rows")) continue;
             cl::TilesInfo ti;
             ti.tile_rows = tile_rows;
             ti.tile_cols = 1;
@@ -132,6 +137,9 @@ TEST_CASE("a6min golden: tile setters match compiled SVT") {
         } else if (tok[1] == "tile_set_col") {
             uint8_t tile_cols = 0;
             const uint16_t* starts = colStarts(args(tok, "case"), tile_cols);
+            const int col = argi(tok, "col");
+            // Same reference precondition as the row setter.
+            if (starts[col] >= argi(tok, "mi_cols")) continue;
             cl::TilesInfo ti;
             ti.tile_cols = tile_cols;
             ti.tile_rows = 1;

@@ -379,8 +379,13 @@ TEST_CASE("P3-9b part_tree replay: pickPartition over the deterministic flat tre
         ctx.geom.bwidth = (std::uint8_t)entropy::blockSizeWide[r[1]];
         ctx.geom.bheight = (std::uint8_t)entropy::blockSizeHigh[r[1]];
         ctx.blk_geom = &ctx.geom;
-        std::uint8_t leftArr[64], topArr[64];
-        for (int i = 0; i < 64; ++i) {
+        // Row 40 deliberately probes the bottom-boundary origin (mi_row ==
+        // mi_rows == 64), so the 4-px neighbour lookup addresses index 64.
+        // The reference unit ctor allocates one entry per MI row, but this
+        // fixture is a context ring that must stay addressable for that
+        // boundary check; extend the same periodic pattern past 64.
+        std::uint8_t leftArr[128], topArr[128];
+        for (int i = 0; i < 128; ++i) {
             leftArr[i] = (std::uint8_t)(i & 0x3F);
             topArr[i] = (std::uint8_t)((i * 3 + 1) & 0x3F);
         }
