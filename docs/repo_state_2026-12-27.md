@@ -6,22 +6,24 @@ readable doc; measured values only.
 
 ## HEAD
 
-`b415fe8bb2c9a5522f5ca682719a08d81f852a26` (2026-12-27 08:01:38 -0500,
-"Docs: record 2026-12-27 working-tree state (branch up to date with origin;
-dirty tree left uncommitted)"), branch `master`. The branch is up to date
-with `origin/master` (`git log origin/master..master` is empty); nothing new
-was pushed in this round.
+`3423109b402692a0a22b42b986ec1db52228bb6d` (2026-12-27 10:35:33 -0500,
+"Docs: refresh 2026-12-27 record (HEAD b415fe8, 3095/3458, 37 untracked entries)"),
+branch `master`. The branch is up to date with `origin/master`
+(`git log origin/master..master` is empty); nothing new was pushed in this
+round.
 
 Original capture (2026-12-27 ~08:00, HEAD `abf4171`): 69 modified tracked
 files, `git diff --shortstat` 69 files changed, 2905 insertions(+),
 3457 deletions(-). Updated 2026-12-27 ~10:40 with the working tree re-measured:
 HEAD `b415fe8`, 69 files changed, 3095 insertions(+), 3458 deletions(-).
+Updated 2026-12-27 ~11:00 (this round): HEAD `3423109`, 69 files changed,
+3122 insertions(+), 3458 deletions(-).
 
 ## Modified tracked files (not committed)
 
 69 modified tracked files (`git status --short`: 69 lines of ` M`), per
-`git diff --shortstat` (re-measured 2026-12-27 ~10:40): 69 files changed,
-3095 insertions(+), 3458 deletions(-).
+`git diff --shortstat` (re-measured 2026-12-27 ~11:00): 69 files changed,
+3122 insertions(+), 3458 deletions(-).
 This is a heavily dirty tree; contents are the analyst's own WIP. Named
 highlights (no per-file diff sizes, deliberately - see the shortstat line):
 
