@@ -1,0 +1,43 @@
+name: windows-ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-release:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install CUDA 12.2 Toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.2.2'
+          method: 'local'
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Verify primitive GATE
+        shell: pwsh
+        run: |
+          $exe = "build\tools\golden_gen\Release\golden_primitives.exe"
+          $o = & $exe 2>$null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $text = (($o | Out-String) -replace "`r","")
+          [IO.File]::WriteAllText("$PWD\out_ci.txt", $text, (New-Object Text.UTF8Encoding $false))
+          $got = (Get-FileHash out_ci.txt -Algorithm SHA256).Hash
+          $want = (Get-FileHash tools\golden_gen\expected_primitives.txt -Algorithm SHA256).Hash
+          if ($got -ne $want) {
+            Write-Error "GATE mismatch: $got != $want"
+            exit 1
+          }

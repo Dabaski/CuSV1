@@ -58,6 +58,39 @@ add_subdirectory(src/l18_picmgmt)
 add_subdirectory(src/l19_encoder)
 add_subdirectory(src/l20_api)
 add_subdirectory(tools/cli)
+
+# Optional FATE regression harness (separate from AV1 specification
+# conformance and from the default suite). Register only when explicitly
+# enabled; samples are cached outside git and FFmpeg is the rebuilt sibling.
+option(AV1_ENABLE_FATE "Register the optional FATE regression harness with CTest" OFF)
+set(AV1_FATE_CACHE_DIR "build/fate_cache" CACHE STRING "FATE sample scratch cache")
+set(AV1_FATE_OUT_DIR "build/fate_results" CACHE STRING "FATE output directory")
+set(AV1_FATE_FFMPEG_ENCODE "" CACHE FILEPATH "FFmpeg executable rebuilt with av1_gpu")
+set(AV1_FATE_FFMPEG_DECODE "" CACHE FILEPATH "FFmpeg executable used for decode/probe")
+set(AV1_FATE_FFPROBE "" CACHE FILEPATH "ffprobe executable")
+set(AV1_FATE_EXTRA_ARGS "" CACHE STRING "Extra semicolon-separated arguments for run_fate_matrix.ps1")
+if(AV1_ENABLE_FATE)
+  find_program(AV1_FATE_POWERSHELL NAMES powershell pwsh)
+  if(NOT AV1_FATE_POWERSHELL)
+    message(FATAL_ERROR "AV1_ENABLE_FATE requires powershell or pwsh")
+  endif()
+  set(_av1_fate_cmd -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_SOURCE_DIR}/tools/fate/run_fate_matrix.ps1"
+      -CacheDir "${AV1_FATE_CACHE_DIR}" -OutDir "${AV1_FATE_OUT_DIR}")
+  if(AV1_FATE_FFMPEG_ENCODE)
+    list(APPEND _av1_fate_cmd -FfmpegEncode "${AV1_FATE_FFMPEG_ENCODE}")
+  endif()
+  if(AV1_FATE_FFMPEG_DECODE)
+    list(APPEND _av1_fate_cmd -FfmpegDecode "${AV1_FATE_FFMPEG_DECODE}")
+  endif()
+  if(AV1_FATE_FFPROBE)
+    list(APPEND _av1_fate_cmd -Ffprobe "${AV1_FATE_FFPROBE}")
+  endif()
+  if(AV1_FATE_EXTRA_ARGS)
+    list(APPEND _av1_fate_cmd ${AV1_FATE_EXTRA_ARGS})
+  endif()
+  add_test(NAME fate_regression COMMAND ${AV1_FATE_POWERSHELL} ${_av1_fate_cmd})
+  set_tests_properties(fate_regression PROPERTIES LABELS "fate_regression" TIMEOUT 1800)
+endif()
 endif()
 
 # benchmark tool: own target, not a ctest (tools/bench/README notes inside
@@ -77,9 +110,9 @@ add_subdirectory(tools/golden_gen)
 # public C ABI header tree. install() rules do not affect cmake --build or
 # ctest; the targets are defined in the default (BUILD_TESTING=ON) build, so
 # the rules are guarded to match. The version surface is av1_gpu_cli
-# --version (CUSV1_VERSION_* in cusv1/av1_gpu_enc.h). CI workflow and CPack
-# are deferred (a bare Windows runner lacks CUDA for the GPU tests - runner
-# strategy decision needed first).
+# --version (CUSV1_VERSION_* in cusv1/av1_gpu_enc.h). The hosted CI workflow
+# is .github/workflows/windows-ci.yml (CUDA toolkit installed; nvcuda.dll
+# delay-loaded so CPU runners skip GPU tests). CPack remains deferred.
 # ---------------------------------------------------------------------------
 if(BUILD_TESTING)
   set(AV1_CUSV1_INSTALL_LIBS

@@ -4,6 +4,12 @@
 
 #include <stdexcept>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace gpurt {
 
@@ -29,6 +35,17 @@ struct ExternalFrame {
 
 thread_local std::vector<ExternalFrame> g_externalScopes;
 
+#ifdef _WIN32
+// On a CPU-only CI runner nvcuda.dll (the NVIDIA driver) is absent.
+// av1_gpurt is delay-loaded against it (see CMakeLists.txt); probe with
+// LoadLibrary before any CUDA entry point is touched so deviceCount() can
+// report 0 and tests can print their SKIP lines instead of failing at load.
+bool cudaDriverAvailable() {
+    static const HMODULE handle = LoadLibraryW(L"nvcuda.dll");
+    return handle != nullptr;
+}
+#endif
+
 // Returns the top adopted external context (nullptr when none is installed).
 CUcontext currentExternal() {
     if (g_externalScopes.empty()) {
@@ -52,6 +69,11 @@ CUcontext context() {
     if (CUcontext ext = currentExternal(); ext != nullptr) {
         return ext;
     }
+#ifdef _WIN32
+    if (!cudaDriverAvailable()) {
+        throw std::runtime_error("CUDA driver nvcuda.dll is not available");
+    }
+#endif
     static const CUcontext ctx = []() {
         CUdevice dev = 0;
         CUcontext c = nullptr;
@@ -70,6 +92,11 @@ CUcontext context() {
 }
 
 int deviceCount() {
+#ifdef _WIN32
+    if (!cudaDriverAvailable()) {
+        return 0;
+    }
+#endif
     if (cuInit(0) != CUDA_SUCCESS) {
         return 0;
     }
