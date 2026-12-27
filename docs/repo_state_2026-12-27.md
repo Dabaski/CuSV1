@@ -6,16 +6,22 @@ readable doc; measured values only.
 
 ## HEAD
 
-`abf417114ff2d9fbbbb7b212711c92a2b3408887` (2026-12-26 08:04:40 -0500,
-"Docs: record 2026-12-26 working-tree state (push of committed work succeeded;
+`b415fe8bb2c9a5522f5ca682719a08d81f852a26` (2026-12-27 08:01:38 -0500,
+"Docs: record 2026-12-27 working-tree state (branch up to date with origin;
 dirty tree left uncommitted)"), branch `master`. The branch is up to date
 with `origin/master` (`git log origin/master..master` is empty); nothing new
 was pushed in this round.
 
+Original capture (2026-12-27 ~08:00, HEAD `abf4171`): 69 modified tracked
+files, `git diff --shortstat` 69 files changed, 2905 insertions(+),
+3457 deletions(-). Updated 2026-12-27 ~10:40 with the working tree re-measured:
+HEAD `b415fe8`, 69 files changed, 3095 insertions(+), 3458 deletions(-).
+
 ## Modified tracked files (not committed)
 
 69 modified tracked files (`git status --short`: 69 lines of ` M`), per
-`git diff --shortstat`: 69 files changed, 2905 insertions(+), 3457 deletions(-).
+`git diff --shortstat` (re-measured 2026-12-27 ~10:40): 69 files changed,
+3095 insertions(+), 3458 deletions(-).
 This is a heavily dirty tree; contents are the analyst's own WIP. Named
 highlights (no per-file diff sizes, deliberately - see the shortstat line):
 
@@ -45,7 +51,7 @@ highlights (no per-file diff sizes, deliberately - see the shortstat line):
 
 ## Untracked scratch / odd files (not committed)
 
-Top-level files and directories (31 entries):
+Top-level files and directories (37 entries; updated 2026-12-27 ~10:40):
 
 - `16` - 52,036 B
 - `Hello.txt` - 15,189 B
@@ -67,6 +73,8 @@ Top-level files and directories (31 entries):
 - `ffmpeg-n7.1.4-7-gadcf20da26-win64-lgpl-shared-7.1/` - 153,549,203 B (directory)
 - `docs/cuport_expansion_2026-12-25.md` - 15,655 B (untracked record doc,
   referenced by the dirty docs/index.md)
+- `docs/fate_validation_matrix_2026-12-27.md` - 21,956 B (untracked record doc)
+- `docs/multi_arch_gpu_upgrade_2026-12-27.md` - 37,781 B (untracked record doc)
 - `src/l3_transforms/tests/test_fdct32_n2_ref.cpp` - 1,769 B
 - `tools/cli/tests/ffmpeg_hwctx_test.cpp` - 3,336 B
 - `tools/cuport/audit.ps1` - 12,073 B
@@ -82,6 +90,8 @@ Top-level files and directories (31 entries):
 - `tools/golden_gen/grain_ref_shim.c` - 321 B
 - `tools/golden_gen/grain_wrapper_ref.c` - 2,729 B
 - `tools/golden_gen/main_grain.c` - 2,624 B
+- `tools/fate/` - 32,775 B (directory; `fate_matrix.json` 17,408 B, `run_fate_matrix.ps1` 15,367 B)
+- `tools/ffmpeg_plugin/` - 18,321 B (directory; `av1_gpuenc.c` 12,482 B, `README.md` 5,839 B)
 
 ## Rule
 
