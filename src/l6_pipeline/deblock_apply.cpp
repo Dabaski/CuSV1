@@ -61,7 +61,8 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out) {
 
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
-                          std::int32_t levelsOut[4]) {
+                          std::int32_t levelsOut[4],
+                          const l10_filters::deblock::DlfWalls* meSkipWalls) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     if (yStride < width || cStride < width / 2) return false;
@@ -69,14 +70,24 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     // The reference level pick: q = svt_aom_ac_quant_qtx(qindex, 0, bd)
     // threaded as `q`; no reference rows (single-frame keyframe).
     l10_filters::deblock::PickQParams pq{};
-    pq.isKeyFrame = true;
-    pq.inputResolution = 0;  // the key guess is resolution-independent
-    pq.boosted = false;
-    pq.doY = true;           // me_based_dlf_skip parked -> no skip
-    pq.doUv = true;
+    l10_filters::deblock::DlfWalls defaultWalls{};
+    defaultWalls.intraSlice = true;
+    defaultWalls.isKeyFrame = true;
+    const l10_filters::deblock::DlfWalls* walls = meSkipWalls ? meSkipWalls : &defaultWalls;
+    bool doY = true;
+    bool doUv = true;
+    // svt_av1_pick_filter_level_by_q (deblocking_filter.c:1078-1087):
+    // me_based_dlf_skip(pcs, 0, &do_y, &do_uv) zeroes the luma/chroma guess
+    // before the clamp.
+    l10_filters::deblock::meBasedDlfSkip(*walls, 0, &doY, &doUv);
+    pq.isKeyFrame = walls->isKeyFrame;
+    pq.inputResolution = walls->inputResolution;
+    pq.boosted = walls->boosted;
+    pq.doY = doY;
+    pq.doUv = doUv;
+    pq.refs = walls->refLevels;
+    pq.refCount = walls->refLevelCount;
     pq.bitDepth = 8;
-    pq.refs = nullptr;
-    pq.refCount = 0;
     const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, 8);
     l10_filters::deblock::pickFilterLevelByQ(pq, q, levelsOut);
 

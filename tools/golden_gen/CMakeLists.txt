@@ -352,5 +352,18 @@ if(MSVC)
   target_compile_options(replay_svt_b2a_s4 PRIVATE /Gy /GL)
   target_link_options(replay_svt_b2a_s4 PRIVATE /LTCG /OPT:REF)
 
+  # INV-06: compiled-vendor deblocking_filter.c me_based_dlf_skip oracle.
+  add_executable(golden_deblock_me_skip
+    main_deblock_me_skip.c
+    deblock_me_skip_bridge.c
+    deblock_me_skip_stubs.c)
+  target_include_directories(golden_deblock_me_skip PRIVATE
+    ${INTRA_VENDOR}
+    ${INTRA_VENDOR}/../Globals
+    ${INTRA_VENDOR}/../../API
+    ${INTRA_VENDOR}/../C_DEFAULT
+    ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_options(golden_deblock_me_skip PRIVATE /Gy /GL)
+  target_link_options(golden_deblock_me_skip PRIVATE /LTCG /OPT:REF)
 endif()
 target_include_directories(golden_p4hbd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

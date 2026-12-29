@@ -223,6 +223,20 @@ The port's `transforms::fwdTxfmSupported` rejects
   at an SVT-test-matrix-only combination, not a production-signalable path
   and not a missing kernel.
 No production code was changed for it.
+- `main_deblock_me_skip.c` / `deblock_me_skip_bridge.c` /
+  `deblock_me_skip_stubs.c` / `deblock_me_skip_vendor.txt` - INV-06
+  compiled-vendor `me_based_dlf_skip` oracle.
+The bridge compiles pinned
+  `deblocking_filter.c` and calls its static `me_based_dlf_skip` on explicit
+  PCS-like fields (I-slice early return, leaf/default/hierarchical multipliers,
+  threshold boundary, prior DLF distance gate).
+Golden: `deblock_me_skip_vendor_v1`
+  plus 6 rows, 7 lines, 326 bytes, SHA-256
+  `5762BFA5AB095A4EAA286EF687A16DBD9E4D20D77FF629FB182BBDAD62241406`.
+  The replay test is in `src/l6_pipeline/tests/test_p5_3_deblock_apply.cpp`.
+  `applyDeblockToRecon8` has an optional `DlfWalls*` overload that routes
+  `doY`/`doUv` through `l10_filters::deblock::meBasedDlfSkip`; the null path
+  uses an I-slice wall, preserving the keyframe behavior.
 - `main_intra_prediction.cpp` / `intra_prediction_bridge.c` /
   `svt_intra_prediction_tables.c` / `expected_intra_prediction.txt` - the
   compiled-vendor prediction part of Slice B1. Includes the existing verbatim

@@ -17,6 +17,9 @@
 
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include <deblock_driver.h>
@@ -52,23 +55,15 @@ void fillRecon(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v) {
 }
 
 // The hand-filled reference-contract run (the oracle side).
-void handRun(const std::uint8_t* y, const std::uint8_t* u, const std::uint8_t* v,
-             int qindex, std::uint8_t* yOut, std::uint8_t* uOut, std::uint8_t* vOut,
-             std::int32_t levelsOut[4]) {
+void handRunWithParams(const std::uint8_t* y, const std::uint8_t* u, const std::uint8_t* v,
+                        int qindex, const l10_filters::deblock::PickQParams& pq,
+                        std::uint8_t* yOut, std::uint8_t* uOut, std::uint8_t* vOut,
+                        std::int32_t levelsOut[4]) {
     std::memcpy(yOut, y, kYBytes);
     std::memcpy(uOut, u, kCBytes);
     std::memcpy(vOut, v, kCBytes);
 
     // Independent level pick (the reference input: q = ac_quant_qtx(qi,0,8)).
-    l10_filters::deblock::PickQParams pq{};
-    pq.isKeyFrame = true;
-    pq.inputResolution = 0;
-    pq.boosted = false;
-    pq.doY = true;
-    pq.doUv = true;
-    pq.bitDepth = 8;
-    pq.refs = nullptr;
-    pq.refCount = 0;
     const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, 8);
     l10_filters::deblock::pickFilterLevelByQ(pq, q, levelsOut);
 
@@ -117,6 +112,80 @@ void handRun(const std::uint8_t* y, const std::uint8_t* u, const std::uint8_t* v
     std::uint8_t* bufs[3] = {yOut, uOut, vOut};
     int strides[3] = {kYStride, kCStride, kCStride};
     l10_filters::deblock::loopFilterFrame(bufs, strides, 8, ctx, kW, kH, 0, 3, true);
+}
+
+void handRun(const std::uint8_t* y, const std::uint8_t* u, const std::uint8_t* v,
+             int qindex, std::uint8_t* yOut, std::uint8_t* uOut, std::uint8_t* vOut,
+             std::int32_t levelsOut[4]) {
+    l10_filters::deblock::PickQParams pq{};
+    pq.isKeyFrame = true;
+    pq.inputResolution = 0;
+    pq.boosted = false;
+    pq.doY = true;
+    pq.doUv = true;
+    pq.bitDepth = 8;
+    pq.refs = nullptr;
+    pq.refCount = 0;
+    handRunWithParams(y, u, v, qindex, pq, yOut, uOut, vOut, levelsOut);
+}
+
+struct MeSkipRow {
+    int sliceType = 0, inputRes = 0, zeroLvl = 0, hierarchical = 0, temporal = 0;
+    int frameType = 0, updateType = 0, b64Count = 0, prevTh = 0, refCount = 0;
+    std::uint32_t sad[4] = {0, 0, 0, 0};
+    std::int32_t refDist[2] = {0, 0};
+    std::uint8_t refLayer[2] = {0, 0};
+    int doY = 0, doUv = 0;
+};
+
+std::vector<MeSkipRow> loadMeSkipOracle() {
+    std::vector<MeSkipRow> out;
+    std::ifstream in(std::string(REPO_ROOT) + "/tools/golden_gen/deblock_me_skip_vendor.txt");
+    REQUIRE_MESSAGE(in.good(), "missing tools/golden_gen/deblock_me_skip_vendor.txt");
+    std::string line;
+    REQUIRE(std::getline(in, line));
+    REQUIRE(line == "deblock_me_skip_vendor_v1");
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        std::istringstream ss(line);
+        std::string tag;
+        ss >> tag;
+        REQUIRE(tag == "row");
+        MeSkipRow r;
+        unsigned l0 = 0, l1 = 0;
+        ss >> r.sliceType >> r.inputRes >> r.zeroLvl >> r.hierarchical >> r.temporal >>
+            r.frameType >> r.updateType >> r.b64Count >> r.prevTh >> r.refCount >> r.sad[0] >>
+            r.sad[1] >> r.sad[2] >> r.sad[3] >> r.refDist[0] >> r.refDist[1] >> l0 >> l1 >>
+            r.doY >> r.doUv;
+        REQUIRE(!ss.fail());
+        r.refLayer[0] = static_cast<std::uint8_t>(l0);
+        r.refLayer[1] = static_cast<std::uint8_t>(l1);
+        out.push_back(r);
+    }
+    return out;
+}
+
+l10_filters::deblock::DlfWalls makeMeSkipWalls(const MeSkipRow& r, std::uint32_t sad[4],
+                                                l10_filters::deblock::DlfRefStat refs[2]) {
+    for (int i = 0; i < 4; ++i) sad[i] = r.sad[i];
+    for (int i = 0; i < 2; ++i) {
+        refs[i].dlfDistDev = r.refDist[i];
+        refs[i].tmpLayerIdx = r.refLayer[i];
+    }
+    l10_filters::deblock::DlfWalls w{};
+    w.intraSlice = (r.sliceType == 1);
+    w.inputResolution = r.inputRes;
+    w.zeroFilterStrengthLvl = r.zeroLvl;
+    w.hierarchicalLevels = r.hierarchical;
+    w.temporalLayerIndex = r.temporal;
+    w.isKeyFrame = (r.frameType == 0);
+    w.boosted = (r.frameType == 0 || r.frameType == 2 || r.updateType == 2 || r.updateType == 3);
+    w.leaf = (r.updateType == 1);
+    w.rcMeDistortion = sad;
+    w.b64TotalCount = r.b64Count;
+    w.dlfRefs = refs;
+    w.dlfRefCount = r.refCount;
+    return w;
 }
 
 }  // namespace
@@ -206,4 +275,114 @@ TEST_CASE("P5-3d: the deblock mi-grid rebuilds the forced keyframe tree") {
     CHECK(g[32 * miCols + 0] == 6);   // miRow 32 = y=128, x=0
     // bottom-right corner (x=160, y=140): 16x16.
     CHECK(g[35 * miCols + 40] == 6);  // miRow 35 = y=140
+}
+
+TEST_CASE("INV-06: applyDeblockToRecon8 uses compiled-vendor me_based_dlf_skip decisions") {
+    const std::vector<MeSkipRow> rows = loadMeSkipOracle();
+    REQUIRE(rows.size() == 6);
+
+    // The port's landed meBasedDlfSkip must equal each compiled-vendor row.
+    for (const MeSkipRow& r : rows) {
+        std::uint32_t sad[4];
+        l10_filters::deblock::DlfRefStat refs[2];
+        const l10_filters::deblock::DlfWalls walls = makeMeSkipWalls(r, sad, refs);
+        bool doY = true, doUv = true;
+        l10_filters::deblock::meBasedDlfSkip(walls, static_cast<std::uint16_t>(r.prevTh), &doY,
+                                              &doUv);
+        CHECK((int)doY == r.doY);
+        CHECK((int)doUv == r.doUv);
+    }
+
+    std::vector<std::uint8_t> yBase(kYBytes, 0), uBase(kCBytes, 0), vBase(kCBytes, 0);
+    fillRecon(yBase.data(), uBase.data(), vBase.data());
+
+    // Row 1: avg=100, mult=3, threshold=300 -> doY=false, doUv=false.
+    // The Y plane must be left untouched and every level must be zero.
+    {
+        const MeSkipRow& r = rows[1];
+        REQUIRE(r.doY == 0);
+        REQUIRE(r.doUv == 0);
+        std::uint32_t sad[4];
+        l10_filters::deblock::DlfRefStat refs[2];
+        const l10_filters::deblock::DlfWalls walls = makeMeSkipWalls(r, sad, refs);
+        std::vector<std::uint8_t> y = yBase, u = uBase, v = vBase;
+        std::int32_t levels[4] = {-1, -1, -1, -1};
+        REQUIRE(pipeline::applyDeblockToRecon8(y.data(), u.data(), v.data(), kW, kH, kYStride,
+                                                kCStride, 100, levels, &walls));
+        CHECK(levels[0] == 0);
+        CHECK(levels[1] == 0);
+        CHECK(levels[2] == 0);
+        CHECK(levels[3] == 0);
+        CHECK(std::memcmp(y.data(), yBase.data(), kYBytes) == 0);
+        CHECK(std::memcmp(u.data(), uBase.data(), kCBytes) == 0);
+        CHECK(std::memcmp(v.data(), vBase.data(), kCBytes) == 0);
+    }
+
+    // Row 2: avg=300 exactly on the luma threshold -> doY=true, doUv=false.
+    // Luma is filtered; chroma is skipped.
+    {
+        const MeSkipRow& r = rows[2];
+        REQUIRE(r.doY == 1);
+        REQUIRE(r.doUv == 0);
+        std::uint32_t sad[4];
+        l10_filters::deblock::DlfRefStat refs[2];
+        const l10_filters::deblock::DlfWalls walls = makeMeSkipWalls(r, sad, refs);
+        l10_filters::deblock::PickQParams pq{};
+        pq.isKeyFrame = false;
+        pq.inputResolution = r.inputRes;
+        pq.boosted = walls.boosted;
+        pq.doY = true;
+        pq.doUv = false;
+        pq.bitDepth = 8;
+        pq.refs = nullptr;
+        pq.refCount = 0;
+        std::vector<std::uint8_t> yExp(kYBytes, 0), uExp(kCBytes, 0), vExp(kCBytes, 0);
+        std::int32_t levelsExp[4] = {-1, -1, -1, -1};
+        handRunWithParams(yBase.data(), uBase.data(), vBase.data(), 100, pq, yExp.data(),
+                           uExp.data(), vExp.data(), levelsExp);
+        std::vector<std::uint8_t> y = yBase, u = uBase, v = vBase;
+        std::int32_t levels[4] = {-1, -1, -1, -1};
+        REQUIRE(pipeline::applyDeblockToRecon8(y.data(), u.data(), v.data(), kW, kH, kYStride,
+                                                kCStride, 100, levels, &walls));
+        CHECK(levels[0] > 0);
+        CHECK(levels[1] > 0);
+        CHECK(levels[2] == 0);
+        CHECK(levels[3] == 0);
+        CHECK(std::memcmp(y.data(), yExp.data(), kYBytes) == 0);
+        CHECK(std::memcmp(u.data(), uExp.data(), kCBytes) == 0);
+        CHECK(std::memcmp(v.data(), vExp.data(), kCBytes) == 0);
+        for (int i = 0; i < 4; ++i) CHECK(levels[i] == levelsExp[i]);
+    }
+
+    // Row 3: avg=600 -> doY=true, doUv=true.
+    // The output must match the hand-driven l10 path using the same picked levels.
+    {
+        const MeSkipRow& r = rows[3];
+        REQUIRE(r.doY == 1);
+        REQUIRE(r.doUv == 1);
+        std::uint32_t sad[4];
+        l10_filters::deblock::DlfRefStat refs[2];
+        const l10_filters::deblock::DlfWalls walls = makeMeSkipWalls(r, sad, refs);
+        l10_filters::deblock::PickQParams pq{};
+        pq.isKeyFrame = false;
+        pq.inputResolution = r.inputRes;
+        pq.boosted = walls.boosted;
+        pq.doY = true;
+        pq.doUv = true;
+        pq.bitDepth = 8;
+        pq.refs = nullptr;
+        pq.refCount = 0;
+        std::vector<std::uint8_t> yExp(kYBytes, 0), uExp(kCBytes, 0), vExp(kCBytes, 0);
+        std::int32_t levelsExp[4] = {-1, -1, -1, -1};
+        handRunWithParams(yBase.data(), uBase.data(), vBase.data(), 100, pq, yExp.data(),
+                           uExp.data(), vExp.data(), levelsExp);
+        std::vector<std::uint8_t> y = yBase, u = uBase, v = vBase;
+        std::int32_t levels[4] = {-1, -1, -1, -1};
+        REQUIRE(pipeline::applyDeblockToRecon8(y.data(), u.data(), v.data(), kW, kH, kYStride,
+                                                kCStride, 100, levels, &walls));
+        CHECK(std::memcmp(y.data(), yExp.data(), kYBytes) == 0);
+        CHECK(std::memcmp(u.data(), uExp.data(), kCBytes) == 0);
+        CHECK(std::memcmp(v.data(), vExp.data(), kCBytes) == 0);
+        for (int i = 0; i < 4; ++i) CHECK(levels[i] == levelsExp[i]);
+    }
 }

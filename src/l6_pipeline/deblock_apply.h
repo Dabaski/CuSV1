@@ -9,6 +9,12 @@
 #include <cstdint>
 #include <vector>
 
+namespace l10_filters {
+namespace deblock {
+struct DlfWalls;
+}
+}  // namespace l10_filters
+
 namespace pipeline {
 
 // P5-3d: the forced keyframe partition tree (encodeKeyframeGridNode,
@@ -39,6 +45,7 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 // named follow-up.
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
-                          std::int32_t levelsOut[4]);
+                          std::int32_t levelsOut[4],
+                          const l10_filters::deblock::DlfWalls* meSkipWalls = nullptr);
 
 }  // namespace pipeline
