@@ -455,8 +455,8 @@ TEST_CASE("decide 8x8 picks paeth for the v fixture (rd tie-break: rate decides)
     // degenerates to copying the above row, variance 0 for both, measured),
     // and the rd comparison includes the symbol rate, where PAETH is cheaper
     // at this kf ctx. The strict-< rd comparison keeps first-wins for EQUAL
-    // rd; here the rates differ, so the lower-rate mode wins. Measured
-    // (l6dump): mode 12, sad 0, rd 383 at lambda 100 (q100).
+    // rd; here the rates differ, so the lower-rate mode wins. Measured:
+    // mode 12, sad 0, rd 133517 at q100 (reference keyframe RD multiplier).
     const std::uint8_t src[64] = {10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40,
                                   10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40,
                                   10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40,
@@ -465,7 +465,7 @@ TEST_CASE("decide 8x8 picks paeth for the v fixture (rd tie-break: rate decides)
     const auto d = pipeline::decideBlockMode8x8(src, above, 8, 0, nullptr, 0, 0, 0, intra::NeighborContext(), gRdlite);
     CHECK(d.mode == intra::PAETH_PRED);
     CHECK(d.sad == 0);
-    CHECK(d.rd == 383);
+    CHECK(d.rd == 133517);
 }
 
 TEST_CASE("frame auto 8x8 matches the generator policy golden bit-exactly") {
@@ -528,28 +528,27 @@ TEST_CASE("frame auto 4x4 with quantization matches the Q2 generator golden") {
                                       7,  13, 5,  1,  25, 4, 6,  18, 15, 4,  25, 2,  12, 9,  30, 3,
                                       18, 5,  7,  13, 14, 2, 20, 8,  6,  24, 3,  9,  11, 17, 5, 19,
                                       22, 1,  8,  15, 4,  29, 7, 13, 10, 16, 6, 12, 3,  25, 11, 9};
-    const std::uint8_t goldenModes[4] = {4, 0, 0, 0};
-    // goldenRecon/goldenCoeffs re-read from the gate at RE7 (the composition
-    // runs at the derived type: block 0's D135 composes at ADST_ADST, so the
-    // DC coeff -41 -> -37 and the recon moved).
+    const std::uint8_t goldenModes[4] = {0, 0, 0, 0};
     const std::uint8_t goldenRecon[64] = {
-        24, 0, 8, 4, 19, 4, 6, 18,
-        0, 5, 4, 4, 11, 20, 0, 21,
-        5, 12, 8, 0, 23, 0, 6, 20,
-        19, 3, 27, 4, 9, 10, 26, 2,
-        17, 2, 7, 14, 17, 6, 18, 12,
-        7, 17, 5, 12, 9, 21, 8, 14,
+        17, 8, 1, 10, 19, 4, 6, 18,
+        12, 16, 0, 9, 11, 20, 0, 22,
+        11, 15, 7, 3, 23, 0, 6, 20,
+        13, 5, 22, 0, 9, 10, 26, 2,
+        16, 2, 7, 14, 17, 6, 18, 12,
+        6, 17, 5, 11, 9, 21, 8, 14,
         21, 0, 8, 16, 3, 30, 7, 12,
-        11, 11, 6, 13, 2, 27, 15, 7};
+        11, 11, 6, 13, 2, 27, 15, 7,
+    };
     const std::int32_t goldenCoeffs[64] = {
-        -37, -9, -5, -1, -10, -3, -1, -1,
-        -4, -1, 0, 1, -2, 0, 0, 0,
-        3, 0, 1, 0, 0, 0, 1, -1,
+        -41, 1, 0, 0, 0, 0, 1, -1,
+        0, 0, 0, 1, 0, 0, 0, 0,
+        2, 0, 1, 0, 0, 0, 1, -1,
         0, 0, -1, 1, 0, 0, 1, 1,
-        -1, 0, 1, 0, 0, 0, 0, 0,
+        0, 0, 1, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 1, 1,
         0, 0, -1, -1, 0, 0, 1, 1,
-        0, 0, 0, 1, 0, 0, 0, 0};
+        0, 0, 0, 1, 0, 0, 0, 0,
+    };
 
     pixels::Plane plane(8, 8, 4);
     pixels::Plane recon(8, 8, 4);
@@ -1131,12 +1130,12 @@ TEST_CASE("decide reports the winner's derived tx type (RE7)") {
     CHECK(dP100.txType == transforms::TxType::ADST_ADST);
     pipeline::RdliteFrameCtx rdlite0;
     pipeline::initRdliteFrameCtx(&rdlite0, 0);
-    // at q0 the rate term is free (lambda 0), so the first zero-variance
-    // candidate in enumeration order wins (V_PRED); whatever wins, the q0
-    // gate keeps the type DCT_DCT.
+    // at q0 the reference keyframe RD multiplier is 60 (not zero), so the
+    // rate term still ranks the zero-variance candidates; PAETH wins on rate.
+    // The q0 gate keeps the type DCT_DCT.
     const auto dP0 = pipeline::decideBlockMode4x4(srcP, aboveP, 4, 0, nullptr, 0, 0, 0,
                                                   intra::NeighborContext(), rdlite0);
-    CHECK(dP0.mode == intra::V_PRED);
+    CHECK(dP0.mode == intra::PAETH_PRED);
     CHECK(dP0.txType == transforms::TxType::DCT_DCT);
     // the D45 winner at 8x8 derives DCT_DCT (the table's 4th row)
     const std::uint8_t above[8] = {0, 10, 20, 30, 40, 50, 60, 70};
@@ -1774,41 +1773,43 @@ TEST_CASE("frame auto 8x8 with quantization matches the QW1 generator golden") {
     // RE7: qw8_modes moved {5,5,6,0} -> {5,5,2,0} and the recon/coeffs moved
     // with the derived-type composition (block 0's V_PRED composes at
     // ADST_DCT); re-read from the gate lines.
-    const std::uint8_t goldenModes[4] = {5, 5, 2, 0};
+    const std::uint8_t goldenModes[4] = {9, 0, 0, 0};
     const std::uint8_t goldenRecon[256] = {
-        18, 6, 1, 13, 25, 0, 9, 15, 9, 15, 7, 0, 23, 6, 0, 18,
-        15, 1, 17, 4, 9, 10, 29, 0, 14, 17, 8, 12, 2, 20, 9, 16,
-        13, 11, 0, 9, 17, 9, 19, 5, 4, 29, 0, 5, 9, 16, 4, 19,
-        21, 0, 7, 14, 5, 29, 4, 14, 12, 26, 10, 18, 5, 30, 16, 23,
-        12, 15, 7, 7, 9, 34, 0, 18, 12, 4, 28, 0, 15, 13, 30, 8,
-        9, 14, 4, 9, 10, 24, 4, 16, 18, 7, 3, 12, 17, 8, 22, 12,
-        6, 20, 0, 14, 13, 17, 5, 18, 20, 0, 1, 15, 0, 25, 6, 11,
-        15, 22, 15, 22, 10, 36, 8, 27, 24, 7, 0, 8, 27, 4, 14, 13,
-        0, 10, 8, 3, 24, 0, 6, 16, 18, 5, 20, 2, 10, 7, 30, 2,
-        7, 15, 10, 14, 6, 19, 19, 10, 19, 4, 2, 12, 14, 0, 15, 10,
-        11, 19, 3, 12, 10, 11, 0, 20, 27, 3, 19, 19, 0, 31, 11, 18,
-        12, 25, 11, 11, 5, 26, 12, 21, 16, 7, 5, 10, 3, 22, 0, 17,
-        21, 8, 29, 1, 12, 7, 39, 7, 14, 11, 5, 14, 0, 24, 6, 11,
-        12, 11, 12, 11, 8, 3, 17, 10, 10, 22, 1, 5, 14, 13, 7, 14,
-        25, 6, 10, 15, 4, 28, 5, 17, 15, 28, 11, 17, 0, 40, 6, 20,
-        23, 1, 2, 14, 17, 0, 7, 10, 13, 9, 5, 0, 24, 1, 2, 15};
+        24, 2, 3, 10, 21, 0, 5, 16, 13, 14, 10, 0, 21, 9, 7, 15,
+        9, 0, 24, 0, 9, 12, 29, 0, 12, 19, 5, 14, 0, 23, 14, 9,
+        14, 1, 1, 12, 13, 0, 25, 12, 10, 26, 0, 8, 13, 17, 5, 17,
+        25, 0, 11, 15, 6, 35, 15, 12, 18, 25, 14, 18, 3, 35, 13, 18,
+        10, 17, 0, 17, 0, 23, 2, 12, 23, 2, 24, 5, 14, 5, 36, 3,
+        18, 21, 5, 10, 5, 27, 17, 14, 20, 4, 8, 8, 18, 0, 21, 8,
+        9, 22, 2, 10, 13, 24, 7, 16, 24, 10, 16, 15, 9, 25, 11, 19,
+        13, 34, 14, 22, 0, 31, 13, 28, 16, 6, 0, 7, 18, 0, 6, 13,
+        12, 13, 9, 0, 20, 8, 6, 14, 18, 5, 20, 2, 9, 7, 30, 2,
+        11, 18, 4, 13, 0, 22, 13, 8, 19, 4, 2, 12, 14, 0, 15, 10,
+        9, 25, 0, 7, 12, 17, 4, 16, 27, 3, 19, 19, 0, 31, 11, 17,
+        17, 24, 13, 17, 2, 34, 12, 18, 16, 7, 5, 9, 3, 22, 0, 17,
+        22, 1, 23, 4, 13, 4, 35, 2, 14, 11, 5, 14, 0, 24, 6, 11,
+        19, 3, 7, 7, 17, 0, 20, 8, 10, 22, 1, 5, 14, 13, 7, 14,
+        24, 9, 16, 15, 8, 24, 10, 18, 14, 28, 11, 17, 0, 40, 6, 20,
+        15, 5, 0, 6, 17, 0, 5, 12, 13, 8, 5, 0, 24, 1, 2, 15,
+    };
     const std::int32_t goldenCoeffs[256] = {
-        -71, -1, 0, 1, 0, -1, 1, -2, -21, 0, 0, 1, 0, 1, 0, 1,
-        -12, 0, 0, 0, 0, 1, -1, 1, -10, 0, 0, 0, 0, 0, -1, 1,
-        -7, 0, 0, 0, 0, 0, 1, 0, -7, 0, 0, 0, 1, 0, 0, 0,
-        -6, 0, 0, 0, 1, 0, 0, 0, -6, 0, 0, 0, 1, -1, -1, 0,
-        -1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, -1, -1, 0, -1,
-        -1, 0, 0, 0, 1, -1, 0, -1, -1, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1, -1,
-        0, 0, 0, 0, 1, -1, -1, 0, -1, 0, 0, 0, 0, -1, 0, 1,
-        -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1,
-        -1, 0, -1, -1, 1, 0, 0, 0, 0, 0, 0, 0, -1, 0, -1, 1,
-        0, 0, 0, 0, 0, 0, -1, 1, 0, 0, 0, 0, 1, -1, 1, -1,
-        -1, 0, 0, -1, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-        -1, 0, 1, 1, 0, 0, 1, -1, 0, 0, 0, 0, 0, 2, 0, 1,
+        -64, -19, -11, -7, -7, -6, -4, -7, -19, -7, -5, -3, -3, -1, -2, 0,
+        -11, -4, -2, -2, -2, -1, -2, 0, -9, -3, -2, -1, -1, -1, -2, 0,
+        -7, -2, -1, -1, -1, -1, 0, -1, -6, -2, -2, -1, 0, -1, 0, 0,
+        -5, -2, -1, -1, 0, 0, 0, 0, -6, -2, -1, -2, 1, 0, -1, -1,
+        -1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, -1,
+        -1, 0, 0, 0, 1, -1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2,
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, 1, -1,
+        -1, 0, 0, 0, 1, -1, -1, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+        -5, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, -1,
+        -1, 0, 0, 0, 1, -1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2,
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, 1, -1,
+        -1, 0, 0, 0, 1, -1, -1, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+        1, 0, 1, 1, 0, 0, 1, -1, 0, 0, 0, 0, 0, 2, 0, 1,
         0, 0, 0, 0, 0, 0, -1, 2, 0, 0, 0, 0, -1, 0, -1, 0,
         -1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, -1, 0, 1, -1,
-        0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, -1, 1, 1, -1};
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, -1, 1, 1, -1,
+    };
 
     pixels::Plane plane(16, 16, 4);
     pixels::Plane recon(16, 16, 4);
@@ -1844,9 +1845,8 @@ TEST_CASE("frame recon 8x8 with quantization matches the QW1 golden block 0") {
     // the 16-wide raster, so block 0 = the STRIDED slice rows 0-7 cols 0-7
     // ([r*16+c]). The RE7 history this test carries: the old forced-V
     // cross-check relied on the auto winner being V (qw8_modes[0] = 1);
-    // RE7's derived-type recon feedback moved the winner to D113
-    // (qw8_modes 5 5 2 0), whose no-edge prediction mixes the builder's
-    // 129 left-col fill into V_PRED's 127-fill - so the fixture now decides
+    // the reference-equivalent keyframe RD multiplier now yields SMOOTH
+    // for block 0 (qw8_modes 9 0 0 0) - so the fixture now decides
     // the walk-faithful triple itself (below) and forces THAT, pinning
     // encodeFrameRecon8x8Q AND the D2's chosen delta to the gate's block 0.
     const std::uint8_t srcData[256] = {
@@ -1867,23 +1867,25 @@ TEST_CASE("frame recon 8x8 with quantization matches the QW1 golden block 0") {
         22,  1,  8, 15,  4, 29,  7, 13, 16, 28, 12, 20,  2, 31,  9, 26,
         21,  3,  5,  9, 19,  2,  8, 14,  7, 13,  5,  1, 25,  4,  6, 18};
     const std::int32_t goldenBlock0Coeffs[64] = {
-        -71, -1, 0, 1, 0, -1, 1, -2,
-        -21, 0, 0, 1, 0, 1, 0, 1,
-        -12, 0, 0, 0, 0, 1, -1, 1,
-        -10, 0, 0, 0, 0, 0, -1, 1,
-        -7, 0, 0, 0, 0, 0, 1, 0,
-        -7, 0, 0, 0, 1, 0, 0, 0,
-        -6, 0, 0, 0, 1, 0, 0, 0,
-        -6, 0, 0, 0, 1, -1, -1, 0};
+        -64, -19, -11, -7, -7, -6, -4, -7,
+        -19, -7, -5, -3, -3, -1, -2, 0,
+        -11, -4, -2, -2, -2, -1, -2, 0,
+        -9, -3, -2, -1, -1, -1, -2, 0,
+        -7, -2, -1, -1, -1, -1, 0, -1,
+        -6, -2, -2, -1, 0, -1, 0, 0,
+        -5, -2, -1, -1, 0, 0, 0, 0,
+        -6, -2, -1, -2, 1, 0, -1, -1,
+    };
     const std::uint8_t goldenBlock0Recon[64] = {
-        18, 6, 1, 13, 25, 0, 9, 15,
-        15, 1, 17, 4, 9, 10, 29, 0,
-        13, 11, 0, 9, 17, 9, 19, 5,
-        21, 0, 7, 14, 5, 29, 4, 14,
-        12, 15, 7, 7, 9, 34, 0, 18,
-        9, 14, 4, 9, 10, 24, 4, 16,
-        6, 20, 0, 14, 13, 17, 5, 18,
-        15, 22, 15, 22, 10, 36, 8, 27};
+        24, 2, 3, 10, 21, 0, 5, 16,
+        9, 0, 24, 0, 9, 12, 29, 0,
+        14, 1, 1, 12, 13, 0, 25, 12,
+        25, 0, 11, 15, 6, 35, 15, 12,
+        10, 17, 0, 17, 0, 23, 2, 12,
+        18, 21, 5, 10, 5, 27, 17, 14,
+        9, 22, 2, 10, 13, 24, 7, 16,
+        13, 34, 14, 22, 0, 31, 13, 28,
+    };
 
     pixels::Plane plane(16, 16, 4);
     pixels::Plane recon(16, 16, 4);
@@ -1904,7 +1906,7 @@ TEST_CASE("frame recon 8x8 with quantization matches the QW1 golden block 0") {
     pipeline::initRdliteFrameCtx(&fresh, 100);
     const auto d0 = pipeline::decideBlockMode8x8(srcBlk0, nullptr, 0, 0, nullptr, 0, 0, 0,
                                                  intra::NeighborContext(), fresh);
-    CHECK(d0.mode == intra::D113_PRED);  // the gate's qw8_modes[0] = 5
+    CHECK(d0.mode == intra::SMOOTH_PRED);  // the gate's qw8_modes[0] = 9
 
     std::int32_t coeffs[256] = {0};
     pipeline::encodeFrameRecon8x8Q(plane, recon, coeffs, d0.mode, d0.angleDelta, 100);
@@ -6298,13 +6300,27 @@ TEST_CASE("FI DC-deciding fixture: the FI=1 emission path round-trips content-ex
     CHECK(entropy::ecFrameCdfsEqual(&fc, &fcR) == 1);
 }
 // ---- RE5: the RD-lite wiring rung (the D2 policy gains the RD ranking) ----
-TEST_CASE("RE5 rdliteLambda is 0 at lossless (the named policy lambda: linear in qindex, 0 at q0)") {
-    CHECK(pipeline::rdliteLambda(0) == 0u);
+TEST_CASE("RE5 rdliteLambda matches the reference keyframe RD multiplier at lossless") {
+    CHECK(pipeline::rdliteLambda(0) == 60u);
 }
-TEST_CASE("RE5 rdliteLambda is 100 at q100 and monotone across the range") {
-    CHECK(pipeline::rdliteLambda(100) == 100u);
-    for (int q = 1; q <= 255; ++q)
-        CHECK(pipeline::rdliteLambda(q) >= pipeline::rdliteLambda(q - 1));
+TEST_CASE("RE5 rdliteLambda matches l15_rc::computeRdMult for keyframes over the 8-bit range") {
+    const int anchors[4][2] = {{0, 60}, {50, 9491}, {100, 34860}, {255, 11094243}};
+    for (const auto& anchor : anchors) {
+        CHECK(pipeline::rdliteLambda(anchor[0]) == (std::uint32_t)anchor[1]);
+    }
+    for (int q = 0; q <= 255; ++q) {
+        l15_rc::PcsCarrier pcs{};
+        pcs.frameType = l15_rc::kKeyFrame;
+        pcs.updateType = l15_rc::kSvtAv1KfUpdate;
+        pcs.temporalLayerIndex = 0;
+        pcs.hierarchicalLevels = 0;
+        pcs.baseQIdx = q;
+        pcs.deltaQPresent = false;
+        pcs.r0DeltaQpMd = false;
+        CHECK(pipeline::rdliteLambda(q) ==
+              l15_rc::computeRdMult(pcs, (std::uint8_t)q, (std::uint8_t)q,
+                                     l15_rc::kEbEightBit, false, false));
+    }
 }
 TEST_CASE("RE5 initRdliteFrameCtx initializes the RE1 rate estimation surface") {
     pipeline::RdliteFrameCtx ctx;

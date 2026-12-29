@@ -487,9 +487,11 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // Sum of squared sample differences over the full frame (integer, exact).
 std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b);
 
-// RE5: the RD-lite lambda policy - OURS (the rc-walled svt_aom_compute_rd_mult
-// chain stays parked): lambda(q) = 0 at lossless (q0, the rate term is free),
-// else linear in qindex, 100 at q100. Monotone non-decreasing in qindex.
+// RE5: RD-lite keyframe multiplier. Reference-equivalent to
+// svt_aom_compute_rd_mult for the production 8-bit KEY_FRAME configuration
+// (l15_rc::computeRdMult: KF update, rtc=false, stats-based modulation=false).
+// The historical name rdliteLambda is retained for callers; it is no longer a
+// custom linear approximation.
 std::uint32_t rdliteLambda(std::int32_t qindex);
 
 ModeDecision decideBlockMode4x4(const std::uint8_t* src, const std::uint8_t* aboveRef, int nTopPx,

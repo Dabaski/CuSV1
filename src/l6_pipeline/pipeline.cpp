@@ -210,8 +210,8 @@ std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b) {
 //   at 8x8+ directional candidates, 0 elsewhere - see rdliteDecide), hasUv
 //   FALSE for the luma ranking (the chroma D2 stays SAD this rung - the
 //   ratified rung boundary).
-// - LAMBDA: rdliteLambda (ours, named; the rc-walled
-//   svt_aom_compute_rd_mult chain stays parked).
+// - LAMBDA: rdliteLambda, now the reference-equivalent 8-bit KEY_FRAME
+//   compute_rd_mult / update_lambda value from l15_rc::computeRdMult.
 // - TIE-BREAK: strict < on rd - the reference's candidate preference rule
 //   (product_coding_loop.c:1458: if (*cand_bf->fast_cost <
 //   ctx->mds0_best_cost)), first candidate in the enumeration order wins
@@ -450,7 +450,19 @@ void initRdliteFrameCtx(RdliteFrameCtx* ctx, std::int32_t qindex) {
 }
 
 std::uint32_t rdliteLambda(std::int32_t qindex) {
-    return qindex <= 0 ? 0u : (std::uint32_t)qindex;
+    // Reference-equivalent keyframe RD multiplier; see the declaration note.
+    const int q = qindex < 0 ? 0 : (qindex > 255 ? 255 : qindex);
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = l15_rc::kKeyFrame;
+    pcs.updateType = l15_rc::kSvtAv1KfUpdate;
+    pcs.temporalLayerIndex = 0;
+    pcs.hierarchicalLevels = 0;
+    pcs.baseQIdx = q;
+    pcs.deltaQPresent = false;
+    pcs.r0DeltaQpMd = false;
+    return l15_rc::computeRdMult(pcs, static_cast<std::uint8_t>(q),
+                                  static_cast<std::uint8_t>(q), l15_rc::kEbEightBit,
+                                  false, false);
 }
 
 ModeDecision decideBlockMode4x4(const std::uint8_t* src, const std::uint8_t* aboveRef, int nTopPx,

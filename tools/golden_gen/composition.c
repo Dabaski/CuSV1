@@ -871,8 +871,10 @@ static void svtd_gather_above(uint8_t* above, const uint8_t* recon, int fstride,
 // reference citations: product_coding_loop.c:1008-:1016 the variance<<4
 // distortion, rd_cost.c:526-:640 the rate, rd_cost.h:36-:38 RDCOST, the
 // strict-< tie product_coding_loop.c:1458). The lambda is the l6 NAMED
-// POLICY rdliteLambda: q == 0 ? 0 : q (the rc-walled svt_aom_compute_rd_mult
-// chain stays parked). Rate ctx = the l6 initRdliteFrameCtx syntax side: the
+// POLICY rdliteLambda: mirrors l6's reference-equivalent keyframe RD
+// multiplier (rc_process.c: compute_rd_mult -> update_lambda, 8-bit KEY_FRAME:
+// (int)((3.3 + 0.0015*qstep)*qstep*qstep) * 150 >> 7, minimum 1).
+// Rate ctx = the l6 initRdliteFrameCtx syntax side: the
 // kf-y table from svt_aom_default_kf_y_mode_cdf (md_rate_estimation.c:120-:
 // 123) and the angle-delta table from default_angle_delta_cdf (:232-:234)
 // via svtd_get_syntax_rate_from_cdf. The chroma UV decisions stay SAD this
@@ -901,7 +903,10 @@ static int svtd_rdlite_decide(int B, int qindex, const uint8_t* src, const uint8
                               int n_bottomleft, uint8_t al, int above_mode, int left_mode,
                               uint32_t* best_sad_out, int* best_delta_out) {
     svtd_rdlite_init();
-    const uint32_t lambda = qindex == 0 ? 0 : (uint32_t)qindex;
+    const int qstep = svt_aom_dc_quant_qtx(qindex, 0, EB_EIGHT_BIT);
+    int64_t rdmult = (int64_t)((3.3 + 0.0015 * qstep) * qstep * qstep);
+    rdmult = (rdmult * 150) >> 7;
+    const uint32_t lambda = (uint32_t)(rdmult > 0 ? rdmult : 1);
     // get_kf_y_mode_ctx shape (entropy_coding.c:1004-1021): unavailable
     // neighbors arrive as DC_PRED (the caller seeds them).
     const int top_ctx = intra_mode_context[above_mode];
