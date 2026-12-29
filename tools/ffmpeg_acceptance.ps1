@@ -216,7 +216,26 @@ $ll2Out = & $CliPath -i $ll2Y4m -o $ll2Obu --lossless 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("lossless 2-frame encode exit " + $LASTEXITCODE + ": " + ($ll2Out -join " "))
 }
-Write-Output ("enc lossless: mono " + (Get-Item $llMonoObu).Length + " bytes, 2-frame " + (Get-Item $ll2Obu).Length + " bytes")
+
+$llPartY4m = Join-Path $scratch 'll_partial176x144.y4m'
+$llPart = New-Object System.Collections.Generic.List[byte]
+$llPart.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W176 H144 F30:1 Ip A1:1 C420`nFRAME`n"))
+for ($r = 0; $r -lt 144; $r++) {
+    for ($c = 0; $c -lt 176; $c++) { $llPart.Add([byte](($c * 3 + $r * 5 + 11) -band 255)) }
+}
+for ($r = 0; $r -lt 72; $r++) {
+    for ($c = 0; $c -lt 88; $c++) { $llPart.Add([byte](($c * 7 + $r * 3 + 29) -band 255)) }
+}
+for ($r = 0; $r -lt 72; $r++) {
+    for ($c = 0; $c -lt 88; $c++) { $llPart.Add([byte](255 - (($c * 7 + $r * 3 + 29) -band 255))) }
+}
+[IO.File]::WriteAllBytes($llPartY4m, $llPart.ToArray())
+$llPartObu = Join-Path $scratch 'll_partial176x144.obu'
+$llPartOut = & $CliPath -i $llPartY4m -o $llPartObu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless partial-edge encode exit " + $LASTEXITCODE + ": " + ($llPartOut -join " "))
+}
+Write-Output ("enc lossless: mono " + (Get-Item $llMonoObu).Length + " bytes, 2-frame " + (Get-Item $ll2Obu).Length + " bytes, partial 176x144 " + (Get-Item $llPartObu).Length + " bytes")
 
 # ---- fixture identity (shared by both modes) -------------------------------
 $magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
@@ -239,7 +258,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu) + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

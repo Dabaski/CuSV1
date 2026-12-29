@@ -2417,10 +2417,12 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     const std::filesystem::path in64 = dir / "ll_bad64.y4m";
     const std::filesystem::path in128 = dir / "ll_bad128.y4m";
     const std::filesystem::path in176 = dir / "ll_bad176.y4m";
+    const std::filesystem::path in72 = dir / "ll_bad72.y4m";
     const std::filesystem::path out = dir / "ll_bad.obu";
     writeFile(in64.string(), fixtureY4m420());
     writeFile(in128.string(), fixtureGridY4m420(128, 128));
     writeFile(in176.string(), fixtureGridY4m420(176, 144));
+    writeFile(in72.string(), fixtureGridY4m420(72, 64));
 
     // usage: --lossless conflicts with a non-zero --qp
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
@@ -2430,7 +2432,7 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
                      "--qp", "1"}),
              2);
     // create refusals (exit 4): non-multiple-of-64 geometry, tiles, low-delay P
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--lossless"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in72.string(), "-o", out.string(), "--lossless"}), 4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
                      "--tiles", "2x1"}),
              4);
@@ -2453,8 +2455,7 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
         void (*mutate)(Av1GpuCfg*);
     };
     static const BadCfg bad[] = {
-        {"qp 0 176x144", [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
-        {"qp 0 48x48", [](Av1GpuCfg* c) { c->width = 48; c->height = 48; }},
+        {"qp 0 72x64", [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
         {"qp 0 tiles", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
         {"qp 0 gop 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
         {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
@@ -2470,6 +2471,7 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
     std::filesystem::remove(in176);
+    std::filesystem::remove(in72);
     std::filesystem::remove(out);
 }
 

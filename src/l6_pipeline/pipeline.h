@@ -316,15 +316,18 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // pinned 64x64 decision walk stays byte-identical).
 bool keyframeGridGeometryValid(int w, int h, std::string* reason);
 int keyframeGridLeafCount(int w, int h);
-// P4-9: lossless surface. Lossless keyframes use the same forced recursive
-// keyframe tree but code every 64x64 leaf's luma 64x64 and chroma 32x32
-// planes as TX_4X4 units (ONLY_4X4 derived from coded_lossless; the header
-// writes no tx_mode bit and no tx_type symbol), each TU a reversible 4x4
-// WHT (reference svt_aom_estimate_transform lossless branch,
-// transforms.c:3440-3451) with the qindex-0 quantizer output levels =
-// transposed fwdFwht4x4 / 4 and dequant 4*levels. Full-SB multiple-of-64
-// geometries only (same surface as the multi-tile walk) so every leaf is a
-// 64x64 leaf, no 16x16 partial-edge leaves.
+// P4-9: lossless surface.
+// Lossless keyframes use the same forced recursive
+// keyframe tree and generic grid geometry as lossy keyframes.
+// Each leaf codes
+// its visible area as TX_4X4 units (ONLY_4X4 derived from coded_lossless; the
+// header writes no tx_mode bit and no tx_type symbol): a 64x64 leaf codes up to
+// its visible 64x64 luma / 32x32 chroma extent and a 16x16 partial-edge leaf
+// codes 16x16 luma / 8x8 chroma.
+// Each TU is a reversible 4x4 WHT (reference
+// svt_aom_estimate_transform lossless branch, transforms.c:3440-3451) with the
+// qindex-0 quantizer output levels = transposed fwdFwht4x4 / 4 and dequant
+// 4*levels.
 bool keyframeLosslessGeometryValid(int w, int h);
 // Lossless 4x4 WHT TU helper: residual[16] (raster) -> encoded levels[16]
 // (raster coefficient-buffer layout: transposed fwdFwht4x4 / 4, i.e. the

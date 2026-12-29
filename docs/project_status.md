@@ -28,7 +28,11 @@ Direct script run exited 0 (69 output lines): ffmpeg/libdav1d decoded accept.obu
 `av1_gpu_enc_create` now accepts qp 1..255 and any positive fps for low-delay P; the obsolete qp50/60fps refusal test entries were replaced by the positive test `P4-6 F1: low-delay P accepts non-30 fps and non-100 qp`.
 Measured: new test 1 case / 12 assertions; full CLI 39/39 cases, 948,495 assertions; P4-6 focused 4 cases, 49,789 assertions; full l6 569/569 cases, 1,141,145 assertions; full Release CTest 25/25 in 216.98 s; full Debug ASan CTest 25/25 in 802.88 s.
 An externally decoded qp50/25fps 4-frame low-delay P OBU decoded as 4 frames with ffmpeg/libdav1d exit 0; a level40/SPS-max128x64 25fps 4-frame OBU also decoded as 4 frames with libdav1d exit 0.
-Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile (explicit level and SPS max thread within single-tile limits); complete every-size encode proof remains open.
+- Checkpoint 1 partial-edge lossless keyframes (2026-12-29): `keyframeLosslessGeometryValid` now uses the generic keyframe grid predicate; the 64x64 lossless leaf loops are bounded to the visible extent and the 16x16 leaf has a lossless branch (4x4 WHT TUs for luma 16x16 / chroma 8x8; lossless CFL uses the decoder rule cbw4==1&&cbh4==1 so 16x16 writes cfl_allowed=0).
+RED: the new test failed at `test_p4_9_lossless.cpp:208` (`REQUIRE(keyframeLosslessGeometryValid(16,16))` = false).
+GREEN: `P4-9:*` 4 cases / 467 assertions; 176x144 lossless CLI stream decoded byte-identically to source (38,016 bytes) and 16x16/48x48/176x144 mono also matched; FFmpeg acceptance includes `ll_partial176x144.obu`; full Release CTest 25/25 in 221.86 s; full Debug ASan CTest 25/25 in 826.89 s.
+Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile (explicit level and SPS max thread within single-tile limits); lossless low-delay P remains refused; complete every-size encode proof remains open.
+Partial-edge lossless keyframes are now supported.
 
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,

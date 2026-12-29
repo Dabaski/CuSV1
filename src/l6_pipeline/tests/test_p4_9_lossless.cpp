@@ -178,16 +178,41 @@ TEST_CASE("P4-9: lossless keyframe walk recon equals source exactly") {
     }
 }
 
-TEST_CASE("P4-9: lossless geometry gate is the full-SB multiple-of-64 surface") {
+TEST_CASE("P4-9: lossless geometry gate is the generic keyframe grid surface") {
     CHECK(pipeline::keyframeLosslessGeometryValid(64, 64));
     CHECK(pipeline::keyframeLosslessGeometryValid(128, 128));
     CHECK(pipeline::keyframeLosslessGeometryValid(128, 64));
     CHECK(pipeline::keyframeLosslessGeometryValid(192, 128));
     CHECK(pipeline::keyframeLosslessGeometryValid(256, 128));
-    CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(176, 144));
-    CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(64, 96));
+    CHECK(pipeline::keyframeLosslessGeometryValid(16, 16));
+    CHECK(pipeline::keyframeLosslessGeometryValid(48, 48));
+    CHECK(pipeline::keyframeLosslessGeometryValid(176, 144));
+    CHECK(pipeline::keyframeLosslessGeometryValid(64, 96));
     CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(72, 64));
-    CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(48, 48));
     CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(0, 64));
     CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(4096 + 64, 64));
+}
+
+TEST_CASE("P4-9: partial-edge lossless keyframe walk reconstructs exactly") {
+    struct Cell {
+        int W, H;
+        bool mono;
+    };
+    static const Cell cells[] = {
+        {16, 16, false}, {16, 16, true}, {40, 48, false}, {48, 48, false},
+        {80, 64, true},  {176, 144, false}, {176, 144, true},
+    };
+    for (const Cell& c : cells) {
+        CAPTURE(c.W);
+        CAPTURE(c.H);
+        CAPTURE(c.mono);
+        REQUIRE(pipeline::keyframeLosslessGeometryValid(c.W, c.H));
+        const LosslessOut o = runLossless(c.W, c.H, c.mono);
+        CHECK(o.tile.size() > 0);
+        CHECK(diffBytes(o.reconY, o.srcY) == 0);
+        if (!c.mono) {
+            CHECK(diffBytes(o.reconU, o.srcU) == 0);
+            CHECK(diffBytes(o.reconV, o.srcV) == 0);
+        }
+    }
 }

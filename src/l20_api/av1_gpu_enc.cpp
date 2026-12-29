@@ -977,7 +977,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (!pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)) {
             createError() =
-                "lossless keyframe walk requires width/height multiples of 64 (full-SB surface)";
+                "lossless keyframe walk requires a valid generic keyframe grid geometry";
             return nullptr;
         }
     }

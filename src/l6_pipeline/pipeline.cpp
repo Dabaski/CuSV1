@@ -2678,11 +2678,9 @@ int keyframeGridLeafCount(int w, int h) {
     return n;
 }
 
-// P4-9: full-SB multiple-of-64 lossless surface (every leaf is a 64x64
-// leaf; no 16x16 partial-edge leaves), bounded by the 4096-px walk limit.
+// P4-9: lossless keyframes use the generic keyframe grid surface, including
+// partial-edge 64x64 and 16x16 leaves, bounded by the 4096-px walk limit.
 bool keyframeLosslessGeometryValid(int w, int h) {
-    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
-    if ((w % 64) != 0 || (h % 64) != 0) return false;
     return keyframeGridGeometryValid(w, h, nullptr);
 }
 
@@ -2890,8 +2888,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
             }
         }
         if (g.eobsY) g.eobsY[idx] = 0xFFFF;
-        for (int ty = 0; ty < 64; ty += 4)
-            for (int tx = 0; tx < 64; tx += 4)
+        for (int ty = 0; ty < vh; ty += 4)
+            for (int tx = 0; tx < vw; tx += 4)
                 emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty,
                                   miRow + ty / 4, miCol + tx / 4, entropy::BLOCK_64X64,
                                   entropy::COMPONENT_LUMA, g.naY, g.lumaMiCols,
@@ -2903,6 +2901,7 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
         }
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        const int uvW = vw / 2, uvH = vh / 2;
         // dav1d recon_b_intra: chroma pl = 0 then pl = 1 (all U 4x4 TUs in
         // raster order, then all V TUs), after the luma TUs; each chroma TU
         // is predicted from the current chroma recon with TU-relative
@@ -2911,8 +2910,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
             const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
             pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
             entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
-            for (int ty = 0; ty < 32; ty += 4)
-                for (int tx = 0; tx < 32; tx += 4)
+            for (int ty = 0; ty < uvH; ty += 4)
+                for (int tx = 0; tx < uvW; tx += 4)
                     emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty,
                                       uvmiRow + ty / 4, uvmiCol + tx / 4,
                                       entropy::BLOCK_32X32,
@@ -3044,6 +3043,55 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
     std::uint8_t pred[256] = {0};
     intra::buildIntraPredictors(pred, 16, intra::DC_PRED, 0, 16, 16, aboveLeft, above, nTopPx, 0,
                                 left, nLeftPx, 0, nctx);
+    if (g.lossless) {
+        if (g.emit) {
+            int topCtx = 0, leftCtx = 0;
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                                   hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+                                   &leftCtx);
+            entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_16X16, entropy::DC_PRED, topCtx,
+                                     leftCtx, 0);
+            if (!g.monochrome) {
+                // dav1d decode.c:1074-1075 / libaom: lossless CFL is allowed
+                // only for 4x4 chroma blocks (luma 8x8); a 16x16 leaf has
+                // 8x8 chroma, so cfl_allowed is 0 in lossless mode.
+                entropy::writeUvMode(g.w, g.fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
+            }
+            if (entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
+                                            static_cast<std::uint32_t>(entropy::DC_PRED))) {
+                entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_16X16], 2);
+            }
+        }
+        if (g.eobsY) g.eobsY[idx] = 0xFFFF;
+        for (int ty = 0; ty < 16; ty += 4)
+            for (int tx = 0; tx < 16; tx += 4)
+                emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty,
+                                  miRow + ty / 4, miCol + tx / 4, entropy::BLOCK_16X16,
+                                  entropy::COMPONENT_LUMA, g.naY, g.lumaMiCols,
+                                  g.lumaMiRows, g.tileX0, g.tileY0, false);
+        if (g.monochrome) {
+            if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+            if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+            return;
+        }
+        const int uvX = px / 2, uvY = py / 2;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            for (int ty = 0; ty < 8; ty += 4)
+                for (int tx = 0; tx < 8; tx += 4)
+                    emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty,
+                                      uvmiRow + ty / 4, uvmiCol + tx / 4,
+                                      entropy::BLOCK_8X8,
+                                      entropy::COMPONENT_CHROMA, cna, g.chromaMiCols,
+                                      g.chromaMiRows, g.tileX0 / 2, g.tileY0 / 2, true);
+        }
+        if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+        if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+        return;
+    }
     std::int16_t residual[256] = {0};
     for (int y = 0; y < 16; ++y)
         for (int x = 0; x < 16; ++x)
