@@ -635,6 +635,11 @@ The former 9,301-assertion count was an
     equal to `tools/golden_gen/expected_primitives.txt`
 - FATE (`tools/fate/run_fate_matrix.ps1 -CacheDir build/fate_samples
     -OutDir build/fate_results -NoDownload`): **PASS 32 / FAIL 0**
+- Local commit series before push: **10 local commits** from `8ff8a02` through
+  `8dd593e` (`8ff8a02`, `6a99455`, `3617eb2`, `d74ff81`, `d87f148`,
+  `1f6c4ba`, `b4d7352`, `a877832`, `9bfc44c`, `8dd593e`), all on local
+  `master` without pushing; this docs-only follow-up commit records the final
+  status and changes no code.
 - Checkpoint 4 remains **PARTIAL** per owner instruction.
 Remaining limits
   include `subpelTreeBinding` always using the pruned tree, unconsumed
