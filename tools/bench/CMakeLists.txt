@@ -39,6 +39,18 @@ target_include_directories(av1_gpu_c2_profile PRIVATE
 target_link_libraries(av1_gpu_c2_profile PRIVATE
   av1_pipeline av1_intra av1_transforms av1_motion av1_gpurt)
 
+add_executable(av1_ptxas_report ptxas_report.cpp)
+target_include_directories(av1_ptxas_report PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/l0_core
+  ${PROJECT_SOURCE_DIR}/src/l1_pixels
+  ${PROJECT_SOURCE_DIR}/src/l2_gpurt
+  ${PROJECT_SOURCE_DIR}/src/l3_transforms
+  ${PROJECT_SOURCE_DIR}/src/l4_intra
+  ${PROJECT_SOURCE_DIR}/src/l5_motion
+  ${PROJECT_SOURCE_DIR}/src/l6_pipeline)
+target_link_libraries(av1_ptxas_report PRIVATE
+  av1_pipeline av1_intra av1_transforms av1_motion av1_gpurt)
+
 if(BUILD_TESTING AND WIN32)
   find_program(AV1_BENCH_VERIFY_POWERSHELL NAMES powershell pwsh)
   if(AV1_BENCH_VERIFY_POWERSHELL)

@@ -49,6 +49,7 @@ pointer. Nothing here is required reading except the first two files.
 | [ci_github_actions_2026-12-27.md](ci_github_actions_2026-12-27.md) | CI audit record: CPU-only Windows workflow, no-driver gpurt behavior, explicit GPU skips, and actual GitHub Actions run `52136694814` success. |
 | [fate_validation_matrix_2026-12-27.md](fate_validation_matrix_2026-12-27.md) | Proposed official FATE sample regression matrix for native `av1_gpu`; separate from AV1 specification conformance, with provenance/hashes and feasibility smoke results. |
 | [ffmpeg_benchmarks_2026-12-27.md](ffmpeg_benchmarks_2026-12-27.md) | `-benchmark` fps/runtime measurements for the native FFmpeg `av1_gpu` adapter on complete multi-frame FATE clips. |
+| [ffmpeg_b5_b6_2026-12-29.md](ffmpeg_b5_b6_2026-12-29.md) | B5/B6 closure evidence: full FATE run and no-GPU-CI finding, ptxas -v resource report for all 16 kernel sources, and 33 real-clip FFmpeg benchmark rows. |
 | [cuport_design_2026-12-22.md](cuport_design_2026-12-22.md) | Design for CuPort, the automated source-to-source porting generator for CuSV1; see the expansion record for what exists now. |
 | [cuport_m1_2026-12-22.md](cuport_m1_2026-12-22.md) | M1 record: the CuPort reference-function inventory + classification engine as implemented. |
 | [cuport_expansion_2026-12-25.md](cuport_expansion_2026-12-25.md) | Record: M4 CUDA candidates, M5 hybrid candidates, M6 ledger audit, parity pipeline (working-tree slice, not committed). |

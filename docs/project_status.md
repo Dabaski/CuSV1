@@ -15,7 +15,7 @@ software-encode support. Correctness comes first; speed is a later phase.
 The separately named items are INV-01 (subpel binding: pruned tree always used; `min_blk_sz`/`mvp_th`/`hp_mv_th` not consumed in real `readRefineMeMvs`) and INV-20 (inter-intra top-left-only neighbours), both accepted scope limits, plus the parked/not-ported groups recorded in `docs/named_deviation_ledger_2026-12-27.md`.
 Measured evidence: Release CTest **25/25** in **215.21 s**; Debug ASan CTest **25/25** in **779.51 s**; GATE **920,796 bytes / 442 lines**, SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`; FATE **PASS 32 / FAIL 0**; TD0 ladder rungs **a-g all PASS byte-exact**, `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
 Earlier dated PARTIAL statements below are historical.
-Checkpoint 1 remains PARTIAL; FFmpeg B3/B6 remain open (B2 landed 2026-12-29).
+Checkpoint 1 remains PARTIAL; FFmpeg B3 remains open (B2 landed 2026-12-29; B5/B6 measured 2026-12-29).
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
 production-ready encoder (every mode, tool and setting); FFmpeg integration
