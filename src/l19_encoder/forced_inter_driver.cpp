@@ -1896,7 +1896,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                                    pixels::Plane* reconY, pixels::Plane* reconU,
                                    pixels::Plane* reconV, F1FrameDecision* result,
                                    std::uint8_t baseQIdx, std::uint32_t fullLambda,
-                                   double frameRate) {
+                                   double frameRate, int maxWidth, int maxHeight, int level) {
     if (enc == nullptr || dst == nullptr || reconY == nullptr || reconU == nullptr ||
         reconV == nullptr)
         return 0;
@@ -2201,8 +2201,9 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     bitstream::StreamConfig sc{};
     sc.width = 64;
     sc.height = 64;
-    sc.maxWidth = 64;
-    sc.maxHeight = 64;
+    sc.maxWidth = maxWidth;
+    sc.maxHeight = maxHeight;
+    sc.level = level;
     sc.stillPicture = 0;
     sc.monochrome = 0;
     sc.frameRate = frameRate;

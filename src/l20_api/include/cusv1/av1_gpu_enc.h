@@ -45,8 +45,8 @@
  *     frames, full-RD searched single 64x64 leaf emitted as carried
  *     TX_MODE_SELECT syntax). Same queue/flush/EOF contract as gop_size == 0
  *     (multi-frame: one TU per sent frame, AGAIN until the flush marker, EOF).
-*     F1 surface: 64x64, 4:2:0, 8-bit, qp 1..255, any positive fps, level 0
-*     (auto), SPS max <= 64x64; other configs are refused at create.
+*     F1 surface: 64x64, 4:2:0, 8-bit, qp 1..255, any positive fps, level 0..63,
+*     SPS max within the single-tile limits; other configs are refused at create.
  *   - P4-4 additive (tile_cols_log2/tile_rows_log2 at the tail): uniform
  *     multi-tile keyframe encoding (reference get_tile_limits / setTileInfo /
  *     write_tile_info / tile group layout). 0/0 keeps the single-tile path

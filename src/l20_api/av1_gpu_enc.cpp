@@ -262,8 +262,8 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
 // P4-6 F1: encode one low-delay P frame (gop_size > 1) through the l19
 // carried-CDF chain (keyframe on every gop boundary, P frames otherwise) and
 // queue its temporal unit. The session config is validated at create to the
-// F1 surface (64x64 4:2:0 8-bit, qp 1..255, positive fps, level auto, max
-// 64x64); the recon update is the frame's decode-
+// F1 surface (64x64 4:2:0 8-bit, qp 1..255, positive fps, level/max dims threaded);
+// the recon update is the frame's decode-
 // side reconstruction (most recent frame until the next send).
 bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
@@ -311,7 +311,9 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     }
     const std::uint32_t n = l19_encoder::lowDelayPEncodeFrame(
         enc->lowDelay, srcY, srcU, srcV, out.data(), static_cast<std::uint32_t>(out.size()),
-        &recY, &recU, &recV, &dec, frameQIdx, frameLambda, fps);
+        &recY, &recU, &recV, &dec, frameQIdx, frameLambda, fps,
+        enc->cfg.max_width > 0 ? enc->cfg.max_width : enc->cfg.width,
+        enc->cfg.max_height > 0 ? enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
     enc->reconY.resize(static_cast<std::size_t>(kKeyWidth) * kKeyHeight);
@@ -1155,22 +1157,14 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->gop_size > 1) {
         // P4-6 F1 surface: the carried-CDF low-delay P chain is the 64x64
-        // 4:2:0 8-bit fixture (level auto, SPS max 64x64); any positive fps
-        // and qp 1..255 are accepted, with the P-frame lambda derived from qp.
+        // 4:2:0 8-bit fixture; explicit level and SPS max dims are threaded;
+        // any positive fps and qp 1..255 are accepted.
         if (!isPinned64(cfg->width, cfg->height)) {
             createError() = "gop_size > 1 (low-delay P) supports the 64x64 fixture only (P4-6 F1)";
             return nullptr;
         }
         if (cfg->chroma != AV1_GPU_CHROMA_420) {
             createError() = "gop_size > 1 (low-delay P) is 4:2:0 only (P4-6 F1)";
-            return nullptr;
-        }
-        if (cfg->level != 0) {
-            createError() = "gop_size > 1 (low-delay P) requires level 0 (auto) (P4-6 F1)";
-            return nullptr;
-        }
-        if (cfg->max_width > kKeyWidth || cfg->max_height > kKeyHeight) {
-            createError() = "gop_size > 1 (low-delay P) supports SPS max 64x64 only (P4-6 F1)";
             return nullptr;
         }
     }

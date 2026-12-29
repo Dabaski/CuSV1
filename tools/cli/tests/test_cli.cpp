@@ -1681,12 +1681,16 @@ TEST_CASE("P4-6 F1: C ABI low-delay P session (gop_size=4) == structural_f1_4fra
 TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
     std::vector<std::vector<std::uint8_t>> ys, us, vs;
     f0Sources(&ys, &us, &vs);
-    auto run = [&](int qp, int fn, int fd, std::vector<std::uint8_t>* packets,
+    auto run = [&](int qp, int fn, int fd, int maxW, int maxH, int level,
+                   std::vector<std::uint8_t>* packets,
                    std::vector<std::uint8_t>* recon) -> bool {
         Av1GpuCfg cfg;
         std::memset(&cfg, 0, sizeof(cfg));
         cfg.width = 64;
         cfg.height = 64;
+        cfg.max_width = maxW;
+        cfg.max_height = maxH;
+        cfg.level = level;
         cfg.fps_num = fn;
         cfg.fps_den = fd;
         cfg.qp = qp;
@@ -1725,14 +1729,19 @@ TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
         return true;
     };
     std::vector<std::uint8_t> p100, r100, p50, r50, p25, r25, p60, r60;
-    REQUIRE(run(100, 30, 1, &p100, &r100));
-    REQUIRE(run(50, 30, 1, &p50, &r50));
-    REQUIRE(run(100, 25, 1, &p25, &r25));
-    REQUIRE(run(100, 60, 1, &p60, &r60));
+    std::vector<std::uint8_t> pmax, rmax, plevel, rlevel;
+    REQUIRE(run(100, 30, 1, 0, 0, 0, &p100, &r100));
+    REQUIRE(run(50, 30, 1, 0, 0, 0, &p50, &r50));
+    REQUIRE(run(100, 25, 1, 0, 0, 0, &p25, &r25));
+    REQUIRE(run(100, 60, 1, 0, 0, 0, &p60, &r60));
+    REQUIRE(run(100, 30, 1, 128, 64, 0, &pmax, &rmax));
+    REQUIRE(run(100, 30, 1, 0, 0, 40, &plevel, &rlevel));
     CHECK(p50 != p100);
     CHECK(r50 != r100);
     CHECK(!p25.empty());
     CHECK(!p60.empty());
+    CHECK(!pmax.empty());
+    CHECK(!plevel.empty());
 }
 
 TEST_CASE("P4-10: C ABI 10-bit all-intra multi-frame queues complete frames") {
@@ -1861,8 +1870,6 @@ TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
         {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
         {"gop_size 4 mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
         {"gop_size 4 128x64", [](Av1GpuCfg* c) { c->width = 128; }},
-        {"gop_size 4 level 40", [](Av1GpuCfg* c) { c->level = 40; }},
-        {"gop_size 4 sps max 128x64", [](Av1GpuCfg* c) { c->max_width = 128; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);

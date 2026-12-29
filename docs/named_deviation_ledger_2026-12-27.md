@@ -180,7 +180,7 @@ this inventory:
 
 - 10-bit low-delay P is refused (`src/l20_api/av1_gpu_enc.cpp:915` current
   working tree).
-- Low-delay P is limited to 64x64, 8-bit, 4:2:0, single tile, level auto; as of 2026-12-29 qp 1..255 and any positive fps are accepted (P-frame lambda derives from qp; at q100 it remains 33,847).
+- Low-delay P is limited to 64x64, 8-bit, 4:2:0, single tile, level 0..63, SPS max within single-tile limits; as of 2026-12-29 qp 1..255 and any positive fps are accepted (P-frame lambda derives from qp; at q100 it remains 33,847).
 - `AV_PIX_FMT_CUDA` frames are copied to host with `av_hwframe_transfer_data`
   in `tools/ffmpeg_plugin/av1_gpuenc.c`; zero-copy device-buffer ABI does not
   exist.
