@@ -440,3 +440,24 @@ TEST_CASE("P4-3: minimum and boundary keyframe grids round-trip (16x16, 40x48, 4
         readBack(o, true);
     }
 }
+
+TEST_CASE("P4-3: every accepted residue class round-trips") {
+    const int residues[6] = {0, 16, 32, 40, 48, 56};
+    const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };
+    const auto leafOk = [](int r) { return r == 0 || r == 40 || r == 48 || r == 56; };
+    int cases = 0;
+    for (int rw : residues) {
+        for (int rh : residues) {
+            if (!((splitOk(rw) && splitOk(rh)) || (leafOk(rw) && leafOk(rh)))) continue;
+            const int W = rw == 0 ? 64 : rw;
+            const int H = rh == 0 ? 64 : rh;
+            CAPTURE(W);
+            CAPTURE(H);
+            WalkOut o = runWalk(W, H, false);
+            CHECK(o.tileSize > 0);
+            readBack(o, false);
+            ++cases;
+        }
+    }
+    CHECK(cases == 28);
+}
