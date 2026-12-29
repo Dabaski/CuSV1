@@ -347,6 +347,30 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Output ("enc lossless: mono " + (Get-Item $llMonoObu).Length + " bytes, 2-frame " + (Get-Item $ll2Obu).Length + " bytes, partial 176x144 " + (Get-Item $llPartObu).Length + " bytes")
 
+# Multi-tile all-intra multi-frame: 128x128 2 frames with 2x1 tiles.
+$mtF0Y4m = Join-Path $scratch 'mt_f0_2f.y4m'
+$mtF0 = New-Object System.Collections.Generic.List[byte]
+$mtF0.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420`n"))
+for ($f = 0; $f -lt 2; $f++) {
+    $mtF0.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) { $mtF0.Add([byte](($c * 3 + $r * 5 + $f * 7 + 11) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $mtF0.Add([byte](($c * 7 + $r * 3 + $f * 5 + 29) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $mtF0.Add([byte](255 - (($c * 7 + $r * 3 + $f * 5 + 29) -band 255))) }
+    }
+}
+[IO.File]::WriteAllBytes($mtF0Y4m, $mtF0.ToArray())
+$mtF0Obu = Join-Path $scratch 'mt_f0_2f.obu'
+$mtF0Out = & $CliPath -i $mtF0Y4m -o $mtF0Obu --tiles 2x1 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("multi-tile all-intra multi-frame encode exit " + $LASTEXITCODE + ": " + ($mtF0Out -join " "))
+}
+Write-Output ("enc multi-tile all-intra: " + (Get-Item $mtF0Obu).Length + " bytes")
+
 # ---- fixture identity (shared by both modes) -------------------------------
 $magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
 $magicText = [Text.Encoding]::ASCII.GetString($magic)
@@ -368,7 +392,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

@@ -2327,6 +2327,45 @@ TEST_CASE("P4-4: CLI/C ABI --tiles 2x1 (128x128) and 2x2 (256x128) == committed 
 }
 
 // P4-4: --tiles usage errors (exit 2) + multi-tile session create refusals.
+TEST_CASE("P4-6 F0: multi-tile all-intra multi-frame session encodes") {
+    Av1GpuCfg cfg{};
+    cfg.width = 128;
+    cfg.height = 128;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 0;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.tile_cols_log2 = 1;
+    cfg.tile_rows_log2 = 0;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> y(128 * 128), u(64 * 64), v(64 * 64);
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 0; r < 128; ++r)
+            for (int c = 0; c < 128; ++c)
+                y[(std::size_t)r * 128 + c] =
+                    static_cast<std::uint8_t>((c * 3 + r * 5 + f * 7 + 11) & 255);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                u[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>((c * 7 + r * 3 + f * 5 + 29) & 255);
+                v[(std::size_t)r * 64 + c] = static_cast<std::uint8_t>(255 - u[(std::size_t)r * 64 + c]);
+            }
+        const int strides[3] = {128, 64, 64};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in128 = dir / "tiles_bad_128.y4m";
@@ -2351,27 +2390,11 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
              4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "1x4"}),
              4);
-    // gop_size != 1 (multi-frame all-intra or low-delay P) with tiles is
-    // refused at create (exit 4).
+    // low-delay P with explicit tiles is refused at create (exit 4).
+    // Multi-tile all-intra multi-frame is covered by the positive test above.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "2x1",
                      "--gop", "4"}),
              4);
-    {
-        // A 2-frame y4m takes the all-intra multi-frame (gop_size = 0) path;
-        // --tiles is single-frame only.
-        const std::filesystem::path in2f = dir / "tiles_bad_2f.y4m";
-        const std::vector<std::uint8_t> one = fixtureGridY4m420(128, 128);
-        std::vector<std::uint8_t> two = one;
-        // Append the second FRAME: skip the 1-frame header + FRAME marker.
-        const std::string hdr = "YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420\nFRAME\n";
-        const std::string frameMarker = "FRAME\n";
-        two.insert(two.end(), frameMarker.begin(), frameMarker.end());
-        two.insert(two.end(), one.begin() + (std::ptrdiff_t)hdr.size(), one.end());
-        writeFile(in2f.string(), two);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2f.string(), "-o", out.string(), "--tiles", "2x1"}),
-                 4);
-        std::filesystem::remove(in2f);
-    }
     // 64x64 has a single SB in each dimension: no tile split is possible.
     const std::filesystem::path in64 = dir / "tiles_bad_64.y4m";
     writeFile(in64.string(), fixtureGridY4m420(64, 64));
@@ -2416,7 +2439,6 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
              c->height = 64;
              c->gop_size = 4;
          }},
-        {"all-intra multi-frame 128x128 tiles", [](Av1GpuCfg* c) { c->gop_size = 0; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);

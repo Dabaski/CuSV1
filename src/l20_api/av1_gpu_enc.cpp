@@ -1210,10 +1210,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-        if (cfg->gop_size != 1) {
+        if (cfg->gop_size > 1) {
             createError() =
-                "multi-tile keyframes are single-frame only (gop_size == 1); multi-frame all-intra "
-                "and low-delay P with tiles are not wired (P4-4)";
+                "low-delay P with explicit tiles is not wired (low-delay P uses its internal tile grid)";
             return nullptr;
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
