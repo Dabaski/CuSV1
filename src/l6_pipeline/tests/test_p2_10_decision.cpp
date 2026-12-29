@@ -419,6 +419,23 @@ TEST_CASE("P2-10 driver vs dtrace rows: artifact cell + trace fixtures") {
             pipeline::cl::ClBlk blk{};
             pipeline::InterDecisionTrace tr{};
             const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr);
+            {
+                const pipeline::mdc::MdSubPelCtrls obs = pipeline::lastInterDecisionSubpelCtrls();
+                const pipeline::mdc::MdSubPelCtrls exp = pipeline::deriveInterDecisionSubpelCtrls(1);
+                CHECK(obs.enabled == exp.enabled);
+                CHECK((int)obs.subpel_search_type == (int)exp.subpel_search_type);
+                CHECK((int)obs.max_precision == (int)exp.max_precision);
+                CHECK((int)obs.subpel_search_method == (int)exp.subpel_search_method);
+                CHECK(obs.subpel_iters_per_step == exp.subpel_iters_per_step);
+                CHECK(obs.pred_variance_th == exp.pred_variance_th);
+                CHECK(obs.abs_th_mult == exp.abs_th_mult);
+                CHECK(obs.round_dev_th == exp.round_dev_th);
+                CHECK(obs.skip_diag_refinement == exp.skip_diag_refinement);
+                CHECK(obs.min_blk_sz == exp.min_blk_sz);
+                CHECK(obs.mvp_th == exp.mvp_th);
+                CHECK(obs.hp_mv_th == exp.hp_mv_th);
+                CHECK(obs.bias_fp == exp.bias_fp);
+            }
             CHECK_MESSAGE(r.lambda == lambda, "row lambda mismatch got " << r.lambda << " want " << lambda);
             CHECK_MESSAGE(tr.numCands == r.numCands, "numCands got " << tr.numCands << " want " << r.numCands);
             CHECK_MESSAGE(tr.meMv == r.meMv, "meMv got " << tr.meMv << " want " << r.meMv);

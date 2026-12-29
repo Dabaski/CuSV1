@@ -6486,3 +6486,105 @@ TEST_CASE("auto 16x16Q emits the per-block derived tx-type symbol (RE7)") {
     CHECK(modesR[1] == 7);
     CHECK(got[1] == entropy::DCT_ADST);
 }
+
+TEST_CASE("gpu 64x64 mono all-intra experimental path matches host bit-exactly") {
+    if (!pipeline::gpuIntra64x64Compiled()) {
+        MESSAGE("SKIP: AV1_ENABLE_GPU_64X64 not compiled");
+        return;
+    }
+    if (gpurt::deviceCount() == 0) {
+        MESSAGE("SKIP: no CUDA device");
+        return;
+    }
+    pixels::Plane src(64, 64, 8);
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            src.at(x, y) = static_cast<std::uint8_t>((x * 37 + y * 19 + (x * y) % 67) % 256);
+        }
+    }
+    const int qindices[3] = {0, 50, 100};
+    for (int qi = 0; qi < 3; ++qi) {
+        const int qindex = qindices[qi];
+        CAPTURE(qindex);
+        pixels::Plane reconH(64, 64, 8), reconG(64, 64, 8);
+        std::int32_t coeffH[4096] = {0}, coeffG[4096] = {0};
+        std::uint8_t modeH[1] = {0}, modeG[1] = {0};
+        entropy::AomWriter wH{}, wG{};
+        entropy::EcFrameContext fcH{}, fcG{};
+        entropy::DcSignLevelCoeffNa naH, naG;
+        std::memset(&naH, 0xFF, sizeof(naH));
+        std::memset(&naG, 0xFF, sizeof(naG));
+        std::vector<std::uint8_t> bufH(1u << 16), bufG(1u << 16);
+        wH.ec.buf = bufH.data();
+        wG.ec.buf = bufG.data();
+        pipeline::encodeFrameAuto64x64Q(src, reconH, coeffH, modeH, qindex, &wH, &fcH, &naH);
+        pipeline::encodeFrameAuto64x64QEx(src, reconG, coeffG, modeG, qindex, true, &wG, &fcG, &naG);
+        CHECK(modeG[0] == modeH[0]);
+        for (int i = 0; i < 4096; ++i) CHECK(coeffG[i] == coeffH[i]);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) CHECK(reconG.at(x, y) == reconH.at(x, y));
+        CHECK(wG.pos == wH.pos);
+        for (std::size_t i = 0; i < wH.pos; ++i) CHECK(bufG[i] == bufH[i]);
+    }
+}
+
+TEST_CASE("G2: inter-decision subpel controls derive from mode-config meSubpelLevel") {
+    using namespace l16_rdo::mode_config;
+    for (std::uint8_t level = 0; level <= 10; ++level) {
+        CAPTURE((int)level);
+        MdSubPelSearchCtrls ref{};
+        setMdSubpelMeCtrls(ref, level);
+        const pipeline::mdc::MdSubPelCtrls got = pipeline::deriveInterDecisionSubpelCtrls(level);
+        CHECK(got.enabled == ref.enabled);
+        CHECK((int)got.subpel_search_type == (int)ref.subpelSearchType);
+        CHECK((int)got.max_precision == (int)ref.maxPrecision);
+        CHECK((int)got.subpel_search_method == (int)ref.subpelSearchMethod);
+        CHECK(got.subpel_iters_per_step == ref.subpelItersPerStep);
+        CHECK(got.pred_variance_th == ref.predVarianceTh);
+        CHECK(got.abs_th_mult == ref.absThMult);
+        CHECK(got.round_dev_th == ref.roundDevTh);
+        CHECK(got.skip_diag_refinement == ref.skipDiagRefinement);
+        CHECK(got.min_blk_sz == ref.minBlkSz);
+        CHECK(got.mvp_th == ref.mvpTh);
+        CHECK(got.hp_mv_th == ref.hpMvTh);
+        CHECK(got.bias_fp == ref.biasFp);
+    }
+    {
+        std::ifstream in(std::string(REPO_ROOT "/") + "tools/golden_gen/expected_subpel_controls.txt");
+        REQUIRE_MESSAGE(in.good(), "missing tools/golden_gen/expected_subpel_controls.txt");
+        std::string header;
+        REQUIRE(std::getline(in, header));
+        REQUIRE(header == "subpel_controls_vendor_v1");
+        for (int level = 0; level <= 10; ++level) {
+            int v[14] = {0};
+            for (int j = 0; j < 14; ++j) REQUIRE(static_cast<bool>(in >> v[j]));
+            CHECK(v[0] == level);
+            const pipeline::mdc::MdSubPelCtrls got = pipeline::deriveInterDecisionSubpelCtrls((std::uint8_t)level);
+            CHECK(got.enabled == v[1]);
+            CHECK((int)got.subpel_search_type == v[2]);
+            CHECK((int)got.max_precision == v[3]);
+            CHECK((int)got.subpel_search_method == v[4]);
+            CHECK(got.subpel_iters_per_step == v[5]);
+            CHECK(got.pred_variance_th == v[6]);
+            CHECK(got.abs_th_mult == v[7]);
+            CHECK(got.round_dev_th == v[8]);
+            CHECK(got.skip_diag_refinement == v[9]);
+            CHECK(got.min_blk_sz == v[10]);
+            CHECK(got.mvp_th == v[11]);
+            CHECK(got.hp_mv_th == v[12]);
+            CHECK(got.bias_fp == v[13]);
+        }
+    }
+    MdCfgPcs pcs{};
+    pcs.encMode = ENC_MR;
+    MdCfgOut out{};
+    deriveMdCfgDefault(pcs, &out);
+    CHECK((int)out.meSubpelLevel == 1);
+    const pipeline::mdc::MdSubPelCtrls c = pipeline::deriveInterDecisionSubpelCtrls(out.meSubpelLevel);
+    CHECK(c.enabled == 1);
+    CHECK(c.subpel_search_type == pipeline::mdc::kUse8Taps);
+    CHECK(c.subpel_search_method == pipeline::mdc::kSubpelTree);
+    CHECK(c.min_blk_sz == 0);
+    CHECK(c.mvp_th == 0);
+    CHECK(c.bias_fp == 0);
+}

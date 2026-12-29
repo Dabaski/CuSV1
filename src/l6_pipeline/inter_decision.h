@@ -283,6 +283,14 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
                                  InterDecisionTrace* trace,
                                  InterCarriedState* carried = nullptr);
 
+// Build the production low-delay-P subpel controls from the mode-config
+// meSubpelLevel value. Exposed so tests can verify production consumption.
+mdc::MdSubPelCtrls deriveInterDecisionSubpelCtrls(std::uint8_t meSubpelLevel);
+
+// Test observation hook: the controls read by refineLeafMe on the most recent
+// inter-decision call on this thread.
+mdc::MdSubPelCtrls lastInterDecisionSubpelCtrls();
+
 // P2-12b: the multi-reference + compound form of the single 64x64 leaf
 // decision (artifact C frame 2). Forces multiRef = 1 on a copy of the input
 // (ref list {LAST, BWDREF, LAST+BWDREF}, reference_mode SELECT, masked

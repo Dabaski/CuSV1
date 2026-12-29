@@ -209,6 +209,23 @@ TEST_CASE("P2-11 grid driver vs dtrace2 rows: 4 leaves, neighbour contexts, comp
     pipeline::InterGridDecision gd{};
     REQUIRE(pipeline::decideInterGrid2x2(makeInput(fx), &gd) == 0);
     REQUIRE(gd.numLeaves == 4);
+    {
+        const pipeline::mdc::MdSubPelCtrls obs = pipeline::lastInterDecisionSubpelCtrls();
+        const pipeline::mdc::MdSubPelCtrls exp = pipeline::deriveInterDecisionSubpelCtrls(1);
+        CHECK(obs.enabled == exp.enabled);
+        CHECK((int)obs.subpel_search_type == (int)exp.subpel_search_type);
+        CHECK((int)obs.max_precision == (int)exp.max_precision);
+        CHECK((int)obs.subpel_search_method == (int)exp.subpel_search_method);
+        CHECK(obs.subpel_iters_per_step == exp.subpel_iters_per_step);
+        CHECK(obs.pred_variance_th == exp.pred_variance_th);
+        CHECK(obs.abs_th_mult == exp.abs_th_mult);
+        CHECK(obs.round_dev_th == exp.round_dev_th);
+        CHECK(obs.skip_diag_refinement == exp.skip_diag_refinement);
+        CHECK(obs.min_blk_sz == exp.min_blk_sz);
+        CHECK(obs.mvp_th == exp.mvp_th);
+        CHECK(obs.hp_mv_th == exp.hp_mv_th);
+        CHECK(obs.bias_fp == exp.bias_fp);
+    }
 
     const int wantMode[4] = {16 /* NEWMV */, 13 /* NEARESTMV */, 16, 16};
     const int wantDrl[4] = {0, 0, 0, 1};

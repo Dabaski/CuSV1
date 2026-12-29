@@ -49,6 +49,7 @@ namespace {
 namespace mdc = pipeline::mdc;
 namespace amvp = motion::amvp;
 namespace gridctx = pipeline::gridctx;
+thread_local mdc::MdSubPelCtrls g_lastRefineSubpelCtrls{};
 using l16_rdo::CandidateMv;
 using l16_rdo::InterCostCand;
 using l16_rdo::InterCostCandBuf;
@@ -126,29 +127,6 @@ LeafGeom makeLeaf32(int leafIndex) {
     g.meBlockOffset = 1 + by * 2 + bx;
     g.meCandOffset = g.meBlockOffset * 4;
     return g;
-}
-
-// The P2 subpel-refinement control fixture: the reference md_subpel_me_controls
-// level-4 shape (enc_mode_config.c:3654-3675: USE_4_TAPS / EIGHTH_PEL /
-// SUBPEL_TREE_PRUNED / 2 iters / round_dev_th MAX_SIGNED_VALUE / min_blk_sz 4).
-// Named deviation: the mode-config derivation of these ctrls is not ported;
-// the P2 cell threads the canonical level-4 values.
-mdc::MdSubPelCtrls makeSubpelCtrls() {
-    mdc::MdSubPelCtrls c{};
-    c.enabled = 1;
-    c.subpel_search_type = mdc::kUse4Taps;
-    c.max_precision = mdc::kEighthPel;
-    c.subpel_search_method = mdc::kSubpelTreePruned;
-    c.subpel_iters_per_step = 2;
-    c.pred_variance_th = 0;
-    c.abs_th_mult = 0;
-    c.round_dev_th = 0x7FFFFFFF;  // MAX_SIGNED_VALUE
-    c.skip_diag_refinement = 0;
-    c.min_blk_sz = 4;
-    c.mvp_th = 18;
-    c.hp_mv_th = 32;
-    c.bias_fp = 0;
-    return c;
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +319,7 @@ struct DecisionState {
     InterCostPcs icPcs{};
     std::int32_t gmWmtype[8]{};
     std::uint8_t ifsLevel{};  // P2-15: IFS_MDS0 (1) when enableIfs is set
+    mdc::MdSubPelCtrls subpelCtrls{};
 
     // --- the fast-cost context surface for the 64x64 leaf ---
     InterCostCtx icCtx{};
@@ -944,8 +923,23 @@ void fillInterCostCtx(DecisionState& s) {
 
 // The decision state prologue: rate tables + the fast-cost window + the
 // ref-frames-number-bits derivation.
+// Build the production subpel controls from the same ENC_MR mode-config
+// derivation used by configureFullRd. Must be installed before refineLeafMe
+// (decideInterBlock64/decideInterGrid2x2 call refineLeafMe before runStage0).
+mdc::MdSubPelCtrls deriveProductionSubpelCtrls() {
+    using namespace l16_rdo::mode_config;
+    MdCfgPcs pcs{};
+    pcs.encMode = ENC_MR;
+    MdCfgOut out{};
+    deriveMdCfgDefault(pcs, &out);
+    return deriveInterDecisionSubpelCtrls(out.meSubpelLevel);
+}
+
 void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t fullLambda,
                           std::uint8_t allowHighPrecisionMv) {
+    // G2: controls must be live before refineLeafMe, which runs before
+    // runStage0/configureFullRd in both production decision drivers.
+    s.subpelCtrls = deriveProductionSubpelCtrls();
     (void)fullLambda;
     buildDefaultInterRateTables(&s.rate, qindex, allowHighPrecisionMv);
     wireRateContext(s);
@@ -1474,7 +1468,8 @@ void refineLeafMe(DecisionState& s, const InterDecisionInput& in) {
     const int border = DecisionState::kMeBorder;
     const std::uint32_t st = DecisionState::kMeStride;
     const LeafGeom& g = s.leaf;
-    mdc::MdSubPelCtrls ctrls = makeSubpelCtrls();
+    const mdc::MdSubPelCtrls& ctrls = s.subpelCtrls;
+    g_lastRefineSubpelCtrls = ctrls;
     mdc::PicBuf inputPic{};
     inputPic.buf = const_cast<std::uint8_t*>(in.srcY);
     inputPic.stride = in.srcStrideY;
@@ -2137,6 +2132,8 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
     pcs.refL1MfmvUsed = false;
     MdCfgOut out{};
     deriveMdCfgDefault(pcs, &out);
+
+    s.subpelCtrls = deriveInterDecisionSubpelCtrls(out.meSubpelLevel);
 
     TxsCtrls txs{};
     setTxsCtrls(txs, out.txsLevel, false);
@@ -2977,6 +2974,30 @@ std::uint64_t traceCandidateCost(DecisionState& s, const InterTraceCandInput& sr
 }
 
 }  // namespace
+
+mdc::MdSubPelCtrls deriveInterDecisionSubpelCtrls(std::uint8_t meSubpelLevel) {
+    l16_rdo::mode_config::MdSubPelSearchCtrls d{};
+    l16_rdo::mode_config::setMdSubpelMeCtrls(d, meSubpelLevel);
+    mdc::MdSubPelCtrls c{};
+    c.enabled = d.enabled;
+    c.subpel_search_type = static_cast<mdc::SubpelSearchType>(d.subpelSearchType);
+    c.max_precision = static_cast<mdc::SubpelForceStop>(d.maxPrecision);
+    c.subpel_search_method = static_cast<mdc::SubpelSearchMethods>(d.subpelSearchMethod);
+    c.subpel_iters_per_step = d.subpelItersPerStep;
+    c.pred_variance_th = d.predVarianceTh;
+    c.abs_th_mult = d.absThMult;
+    c.round_dev_th = d.roundDevTh;
+    c.skip_diag_refinement = d.skipDiagRefinement;
+    c.min_blk_sz = d.minBlkSz;
+    c.mvp_th = d.mvpTh;
+    c.hp_mv_th = d.hpMvTh;
+    c.bias_fp = d.biasFp;
+    return c;
+}
+
+mdc::MdSubPelCtrls lastInterDecisionSubpelCtrls() {
+    return g_lastRefineSubpelCtrls;
+}
 
 std::uint32_t chooseBestInterCandidate(const std::uint64_t* fastCosts, std::uint32_t count) {
     if (count == 0 || fastCosts == nullptr) return 0;
