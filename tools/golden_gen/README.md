@@ -69,6 +69,169 @@ above each). No golden is hand-typed.
   block's mode is decided by the D2 policy (all 13 PredictionModes scored by
   SAD, lowest wins, tie = lowest index) against RECONSTRUCTED neighbors.
   Outputs mode map + recon + coeffs.
+- `main_fdct32_n2.c` / `fdct32_n2_stubs.c` / `fdct32_n2_alternatename.rsp` /
+  `expected_fdct32_n2.txt` - the compiled-vendor oracle for
+  `svt_av1_fdct32_new_N2` (`golden_fdct32_n2`, MSVC only). It includes
+  `third_party/SVT-AV1/Source/Lib/Codec/transforms.c` directly and emits one
+  input vector with the 32 N2 outputs at cos_bit 11, 12 and 13;
+  `src/l3_transforms/tests/test_fdct32_n2_ref.cpp` replays it against the
+  port. The alternatename list supplies link-only placeholders for unrelated
+  vendor references and does not name the N2 function. This target is not
+  part of the `golden_primitives` GATE.
+- `main_grain.c` / `grain_wrapper_ref.c` / `grain_ref_shim.c` /
+  `expected_grain.txt` - the compiled-vendor oracle for
+  `svt_av1_add_film_grain` (`golden_grain`, MSVC only). It compiles the pinned
+  `third_party/SVT-AV1/Source/Lib/Codec/grainSynthesis.c` plus the verbatim
+  extracted wrapper and emits per-plane FNV checksums;
+  `src/l10_filters/tests/test_grain.cpp` replays it against the port. The
+  shim supplies only the vendor `svt_memcpy` dispatch and logging sink. This
+  target is not part of the `golden_primitives` GATE.
+- `main_subpel_controls.c` / `subpel_controls_stubs.c` /
+  `expected_subpel_controls.txt` - the compiled-vendor oracle for
+  `enc_mode_config.c` `md_subpel_me_controls` levels 0-10
+  (`golden_subpel_controls`, MSVC only). It includes the pinned vendor
+  `enc_mode_config.c` directly; the stubs satisfy unreferenced symbols in that
+  TU. The G2 test in `src/l6_pipeline/tests/test_pipeline.cpp` replays every
+  field against the port's production subpel-control derivation. This target is
+  not part of the `golden_primitives` GATE.
+- `main_wedge.c` / `wedge_oracle_stubs.c` / `expected_wedge.txt` - the
+  compiled-vendor oracle for the WEDGE arm of `pick_interinter_mask`
+  (`pick_interinter_wedge` / `pick_wedge`, plus `pick_wedge_fixed_sign`).
+  `main_wedge.c` includes the pinned vendor `inter_prediction.c` and
+  `enc_inter_prediction.c` directly and emits 36 WEDGE rows (9 wedge-capable
+  block sizes x 2 fixtures x useRate 0/1) plus 18 fixed-sign rows. Replayed by
+  `src/l17_inter/tests/test_p2_12c_wedge_golden.cpp`. Not part of the
+  `golden_primitives` GATE.
+- `main_intra_fast_cost.cpp` / `intra_fast_cost_bridge.c` /
+  `svt_intra_fast_cost_gen.c` / `intra_fast_cost_stubs.c` /
+  `expected_intra_fast_cost.txt` - Slice B0 compiled-vendor oracle for
+  `svt_aom_intra_fast_cost` (`rd_cost.c:526`) driven over the CS4 64x64 color
+  walk state from `expected_primitives.txt`. The bridge compiles vendor
+  `rd_cost.c` directly with pinned CDF tables and helper extracts;
+  `intra_fast_cost_stubs.c` contains link-only symbols outside the executed
+  I-slice/palette-off/filter-off/no-UV path. Emits 5,429 candidate rows
+  (plus header) with rate, distortion, cost and winner.
+  `src/l6_pipeline/tests/test_intra_fast_cost_golden.cpp` replays all rows
+  through the port `intraFastCost` and production rdlite winners. Not part of
+  the `golden_primitives` GATE.
+- `main_intra_stage.cpp` / `intra_stage_bridge.c` / `intra_stage_rtcd.c` /
+  `svt_intra_stage_tables.c` / `intra_stage_stubs.c` /
+  `expected_intra_stage.txt` - Slice B1 stage oracle compiling pinned vendor
+  `rd_cost.c`, `transforms.c`, `inv_transforms.c`, `full_loop.c`,
+  `md_config_process.c`, `coefficients.c`, `md_rate_estimation.c`,
+  `cabac_context_model.c`, and `C_DEFAULT/encode_txb_ref_c.c` separately from
+  `svt_p3rd_gen`. It emits forward coefficients, quantized levels,
+  dequantized values, inverse reconstruction and coefficient bits for all 85
+  CS4 blocks. The vendor setup uses `svt_aom_init_mode_probs`,
+  `svt_av1_default_coef_probs`, `svt_aom_estimate_coefficients_rate`,
+  `svt_aom_estimate_syntax_rate`, and the FP quantizer
+  `svt_av1_quantize_fp_facade` (qindex 100, 8-bit, RDOQ and coefficient
+  shaving off). Coefficient cost uses `av1_cost_skip_txb` for `eob == 0` and
+  `svt_av1_cost_coeffs_txb` otherwise. The TX_64X64 forward hash is taken
+  before `svt_handle_transform64x64` in-place packing, matching the port's
+  pre-compaction `fwdTxfm2d64x64`; the generator packs the top-left 32x32
+  before quantization as `quantizeFp64x64Token` does. The replay test in
+  `src/l6_pipeline/tests/test_intra_stage_cs4_golden.cpp` passes
+  **1,534/1,534 assertions** in Release and Debug ASan; no production code
+  was changed.
+- `main_svt_tx_quant.cpp` / `svt_tx_quant_bridge.c` /
+  `svt_tx_quant_patterns.h` / `expected_svt_tx_quant.txt` and
+  `replay_svt_tx_quant.cpp` - borrowed SVT transform/quantize fixture oracle.
+  Provenance: parameter matrices and edge-case shapes are borrowed from the
+  pinned SVT unit tests under `third_party/SVT-AV1/test/` (BSD 2-Clause
+  Clear License and Alliance for Open Media Patent License 1.0; copyright
+  notices are in the SVT test sources, including
+  `Copyright(c) 2019 Netflix, Inc.` and `Copyright (c) 2016, Alliance for
+  Open Media`). Pinned commit:
+  `fd116158a00986d923db8a1fdddd0dbd5fd0e240`. No SIMD kernel is copied and
+  no SVT RNG is reimplemented; deterministic inputs come from
+  `svt_tx_quant_patterns.h`, and expected values come from direct calls to
+  the pinned vendor C functions.
+  Generator: `golden_svt_tx_quant` calls `svt_av1_transform_two_d_*_c` /
+  `svt_av1_fwd_txfm2d_*_c` (plus `_N2_c` and `_N4_c` variants),
+  `svt_av1_inv_txfm_add_c`, `svt_av1_quantize_fp[_32x32|_64x64]_c`,
+  `svt_av1_highbd_quantize_fp_c`, `svt_av1_build_quantizer`,
+  `get_scan_order`, `svt_av1_fwht4x4_c`, the pinned 1D transform kernels,
+  and `svt_av1_txb_init_levels_c`. Expected file:
+  `svt_tx_quant_vendor_v1` header plus **2,660 rows**, 2,661 lines,
+  **114,133 bytes**, SHA-256
+  `65D6AB0C43E58FF4BB7189FAB38A3E9F0D12CB167E1F00A9405EE344713EE251`.
+  Row coverage: `fwd2d` 486 (SVT's 162 allowed shape/type pairs x 3 patterns),
+  `fwd2d_n2` 162, `fwd2d_n4` 162, `inv2d` 597 (SVT's 199 non-lossless
+  shape/type pairs x 3 patterns), `quant` 975 (13 shapes x bit-depth
+  8/10/12 x qindex 0/25/100/200/255 x 5 edge patterns), `fwd1d` 36,
+  `inv1d` 36, `fwht` 23, `scan` 162, `default_scan` 4, `token_scan64` 1,
+  `levels` 16.
+  Replay: `replay_svt_tx_quant` calls the port's production
+  `transforms::fwdTxfm2d`, `invTxfm2dAdd`, `fwdTxfm2d*N2/N4`,
+  `quantizeFp*`, `buildQuantTables`/`buildQuantTablesBd`,
+  `quantizeFpHb`, 1D wrappers, `fwdFwht4x4`, `defaultScan*`,
+  `l16_rdo::getScanOrder` and `l16_rdo::txbInitLevels`. Measured result:
+  **rows=2660, assertions=7857, passed=7857, failed=0, unsupported=5**.
+  The 5 unsupported rows are TX_64X64 IDTX (`fwd2d` x3, `fwd2d_n2`,
+  `fwd2d_n4`), because `transforms::fwdTxfmSupported` rejects non-DCT types
+  at 64x64; this is an explicit coverage gap, not a measured mismatch.
+  Neither `golden_svt_tx_quant` nor `replay_svt_tx_quant` is registered with
+  CTest.
+- `main_svt_b2a_s4.cpp` / `svt_b2a_s4_bridge.c` /
+  `svt_b2a_s4_pred_rtcd.c` / `svt_b2a_s4_stubs.c` /
+  `svt_b2a_s4_vendor.txt` and `replay_svt_b2a_s4.cpp` - Slice B2a compiled-
+  vendor S=4 luma-only full walk.
+The generator compiles real pinned vendor
+  `entropy_coding.c` and `enc_intra_prediction.c` into the bridge and links
+  real vendor `transforms.c`, `inv_transforms.c`, `full_loop.c`,
+  `md_config_process.c`, `coefficients.c`, `C_DEFAULT/encode_txb_ref_c.c`,
+  `C_DEFAULT/filterintra_c.c`, `C_DEFAULT/variance.c`,
+  `C_DEFAULT/intra_prediction_c.c`, `intra_prediction.c`, `rd_cost.c`,
+  `md_rate_estimation.c`, `cabac_context_model.c`, `convolve.c`,
+  `bitstream_unit.c`, `common_utils.c`, `svt_log.c`, and the test-only
+  predictor RTCD bindings.
+It constructs a real `PictureControlSet` with a `mi_grid_base`,
+  per-leaf `ModeDecisionContext`/`BlkStruct`/`EcBlkStruct`, a 64-leaf MI
+  grid, luma coefficient and partition neighbor arrays, and a live
+  `FRAME_CONTEXT` seeded with qindex-100 default mode/token CDFs and updated
+  in Z-order by the vendor entropy writer.
+  Golden file `svt_b2a_s4_vendor.txt`: 195 lines, **34,505 bytes**,
+  SHA-256
+  `4366CF4B8161DBF66EF427CA713248D5AAE1C3FFBE2682387D26D80106A860EC`.
+  It records 64 `leaf` rows (bidx, bx, by, top/left contexts, above/left
+  modes, availability counts, mode, delta, txType, rate, distortion, cost,
+  eob, per-leaf CDF hash, per-leaf NA hash), 64 explicit luma `qcoeff` rows,
+  64 explicit per-leaf `recon` rows, the full `recon_y` plane, and the final
+  luma-only bitstream/CDF/NA state.
+  `replay_svt_b2a_s4` runs the production port luma-only walk with
+  `pipeline::initRdliteFrameCtx`, `pipeline::decideBlockMode8x8`,
+  `intra::buildIntraPredictors`, `transforms::fwdTxfm2d8x8`,
+  `transforms::quantizeFp8x8`, `transforms::invTxfm2dAdd8x8`, and the
+  production l7 entropy writer (`writePartition`, `updatePartitionContext`,
+  `writeSkip`, `writeKfLumaMode`, `writeBlockCoeffs`).
+Measured replay:
+  **rows=64, assertions=25,668, passed=25,668, failed=0**, including
+  **12,416/12,416 vendor-vs-committed-gate assertions**.
+Final luma-only
+  port state: `bitstream_len=102 bitstream_hash=678561305 cdf_hash=3936177724
+  na_hash=2681817753`.
+Neither `golden_svt_b2a_s4` nor `replay_svt_b2a_s4` is registered with CTest.
+  TX_64X64 IDTX classification: SVT's test-only `is_txfm_allowed` permits
+  `TX_64X64` + `IDTX` and the raw low-bit-depth vendor forward kernels have
+  an IDTX path, but AV1 production ext-tx sets force `EXT_TX_SET_DCTONLY`
+  for `txsize_sqr_up > TX_32X32` (`av1_ext_tx_used` row 0 allows only
+  `DCT_DCT`), and the vendor inverse 64x64 facade asserts
+  `tx_type == DCT_DCT`.
+The port's `transforms::fwdTxfmSupported` rejects
+  non-`DCT_DCT` at width/height >= 64; this is a port predicate/coverage gap
+  at an SVT-test-matrix-only combination, not a production-signalable path
+  and not a missing kernel.
+No production code was changed for it.
+- `main_intra_prediction.cpp` / `intra_prediction_bridge.c` /
+  `svt_intra_prediction_tables.c` / `expected_intra_prediction.txt` - the
+  compiled-vendor prediction part of Slice B1. Includes the existing verbatim
+  vendor predictor extract (`svt_gen.c` via `composition.c`) and drives it
+  over all 85 CS4 blocks at the chosen luma mode/angle delta (derived from the
+  same walk state) plus 4 zero-residual flat fixtures. Expected rows contain
+  metadata, FNV hash and every predicted pixel byte.
+  `src/l6_pipeline/tests/test_intra_prediction_cs4_golden.cpp` replays them
+  against the production intra path. Not part of the `golden_primitives` GATE.
 - `extract_p2search.ps1` / `p2search_shims.h` / `main_p2search.c` /
   `svt_p2search_gen.c` / `expected_p2search.txt` - the G4c/G4d subpel-search
   oracle (P2-1..P2-4, 2026-12-17). `extract_p2search.ps1` copies VERBATIM
@@ -99,6 +262,10 @@ above each). No golden is hand-typed.
   `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6` (rows
   6518 cmp 16 and 6551 cmp 17); P4-3c `6f7fde0` re-baselined it again to the
   current sha above (all 29 `.obu` + 17 raws byte-identical to `63f6f4f`).
+  On 2026-12-26 the `fdct32N2` stage-2 fix re-baselined 22 of the 29
+  `dtrace9` rows at lines 6,587-6,615 (still 672,983 B / 6,615 lines, sha256
+  `A82EB8EE6750D0672A9DF859602B0DB14AF5E25FADD01B24560694F357715B43`);
+  every non-`dtrace9` byte is unchanged.
   Both earlier states stay as P3-10 / slice 4 history; ledger in the P4-3b
   slice 4 and P4-3c subsections below; `golden_rdo` reproduces the committed
   file byte-identically at `6f7fde0`; history: 6,586 / 665,380 at P2-15b `e75d75b`, 6,582 / 664,574 at P2-15a
