@@ -54,6 +54,10 @@ New test `P4-6 F1: mono low-delay P session encodes` passes 1 case / 37 assertio
 - Checkpoint 1 multi-tile all-intra multi-frame (2026-12-29): `av1_gpu_enc_create` now allows explicit `tile_cols_log2`/`tile_rows_log2` with `gop_size == 0` (all-intra multi-frame); low-delay P with explicit tiles remains refused because low-delay P uses its internal per-64x64-tile grid.
 The existing multi-tile keyframe assembly path is reused per frame.
 New test `P4-6 F0: multi-tile all-intra multi-frame session encodes` passes 1 case / 9 assertions; CLI 2-frame 128x128 `--tiles 2x1` decoded by libdav1d equals encoder recon (49,152 bytes); FFmpeg acceptance includes `mt_f0_2f.obu`; full av1_cli_tests 46/46 cases, 948,903 assertions; full Release CTest 25/25 in 225.01 s; full Debug ASan CTest 25/25 in 836.58 s.
+- Checkpoint 1 lossless multi-tile keyframes (2026-12-29): `encodeFrameKeyframeTilesQ` gained a lossless parameter; `encodeKeyframeTilesGrid` passes `effQ == 0`.
+The lossless multi-tile create refusal was removed, supporting lossless multi-tile keyframes for both single-frame and all-intra multi-frame sessions.
+New test `P4-9: lossless multi-tile all-intra multi-frame reconstructs exactly` passes 1 case / 21 assertions (128x128, 2 frames, 2x1 tiles, recon equals source).
+FFmpeg acceptance includes `ll_mt_f0_2f.obu`; full av1_cli_tests 47/47 cases, 948,921 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,878 assertions; full Release CTest 25/25 in 225.68 s; full Debug ASan CTest 25/25 in 837.31 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-power-of-two low-delay P tile grids and non-4:2:0 formats are refused; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

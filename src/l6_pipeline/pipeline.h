@@ -409,7 +409,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int tileColsLog2, int tileRowsLog2);
+                              int tileColsLog2, int tileRowsLog2, int lossless = 0);
 
 // M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
 // default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md

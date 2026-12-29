@@ -783,7 +783,10 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
     const int leaves = pipeline::encodeFrameKeyframeTilesQ(
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
         eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
-        &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2);
+        &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
+        enc->effQ == 0 ?
+1
+                                   : 0);
     if (leaves != leafCount) return false;
     tileOut->resize((std::size_t)tileCount);
     t = 0;
@@ -961,12 +964,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->qp == 0) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
-        // ONLY_4X4 WHT keyframe walk). Full-RD lossless inter (low-delay P)
-        // and multi-tile lossless are not wired.
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "lossless multi-tile is not wired (P4-9 single-tile keyframes)";
-            return nullptr;
-        }
+        // ONLY_4X4 WHT keyframe walk), including low-delay P on the 64x64 fixture
+        // and multi-tile keyframes on the full-SB tile surface.
         if (!pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)) {
             createError() =
                 "lossless keyframe walk requires a valid generic keyframe grid geometry";

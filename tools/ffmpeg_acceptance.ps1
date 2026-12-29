@@ -369,6 +369,11 @@ $mtF0Out = & $CliPath -i $mtF0Y4m -o $mtF0Obu --tiles 2x1 --qp 100 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("multi-tile all-intra multi-frame encode exit " + $LASTEXITCODE + ": " + ($mtF0Out -join " "))
 }
+$llMtF0Obu = Join-Path $scratch 'll_mt_f0_2f.obu'
+$llMtF0Out = & $CliPath -i $mtF0Y4m -o $llMtF0Obu --tiles 2x1 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless multi-tile all-intra encode exit " + $LASTEXITCODE + ": " + ($llMtF0Out -join " "))
+}
 Write-Output ("enc multi-tile all-intra: " + (Get-Item $mtF0Obu).Length + " bytes")
 
 # ---- fixture identity (shared by both modes) -------------------------------
@@ -392,7 +397,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

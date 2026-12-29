@@ -19,8 +19,8 @@
  *     partition tree / 16x16 leaves land;
 *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
 *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
-*     generic keyframe grid geometry including partial-edge 16x16 leaves;
-*     lossless multi-tile keyframes are refused);
+*     generic keyframe grid geometry including partial-edge 16x16 leaves and
+*     multi-tile keyframes);
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a

@@ -3831,8 +3831,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::EcFrameContext* tileCdfs,
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
-                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int tileColsLog2, int tileRowsLog2) {
+                             entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int tileColsLog2, int tileRowsLog2, int lossless) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -3882,7 +3882,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsU = eobsU;
     g.eobsV = eobsV;
     g.qindex = qindex;
-    g.lossless = 0;
+    g.lossless = lossless ? 1 : 0;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
