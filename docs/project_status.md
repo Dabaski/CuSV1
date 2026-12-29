@@ -645,6 +645,35 @@ Remaining limits
   include `subpelTreeBinding` always using the pruned tree, unconsumed
   `min_blk_sz`/`mvp_th`/`hp_mv_th` in the real `readRefineMeMvs` path,
   unstarted chroma/B3 work, and the broader lowercase `/PARKED` inventory.
+- INV-06 and INV-23 fixes (2026-12-29):
+  - INV-06: `src/l6_pipeline/deblock_apply.cpp` no longer hardcodes
+    `pq.doY = true`.
+The new optional `DlfWalls*` overload calls the landed
+    vendor-faithful `l10_filters::deblock::meBasedDlfSkip(*walls, 0, &doY,
+    &doUv)` before `pickFilterLevelByQ`; the default null path uses an I-slice
+    wall (vendor early return true/true).
+New compiled-vendor oracle
+    `golden_deblock_me_skip` emits `deblock_me_skip_vendor.txt`: 7 lines,
+    326 bytes, SHA-256
+    `5762BFA5AB095A4EAA286EF687A16DBD9E4D20D77FF629FB182BBDAD62241406`.
+  - INV-06 RED: `test_p5_3_deblock_apply.cpp:309`, `:330`, `:364` failed to
+    compile with C2660 before the overload existed; the focused test then
+    exposed a compound-assertion harness issue and a harmless no-change case,
+    both corrected in the test.
+GREEN: `INV-06:*` 1 case, 62/62 assertions.
+  - INV-23: `AomReadBitBuffer` and `AomReader` carry the vendor error-handler
+    fields; `rbReadBit` invokes the handler on out-of-buffer reads; corrupt
+    `readSegmentId` values report through the handler and return -1 without
+    updating the map.
+RED: `test_entropy.cpp:2472`, `:2473`, `:2483`, `:2484`,
+    `:2509`, `:2510` failed to compile because the handler fields were absent;
+    GREEN: `INV-23:*` 2 cases, 8/8 assertions.
+  - Final verification after both fixes: l6 567/567 (1,138,226 assertions),
+    l7 155/155 (108,952 assertions), Release CTest 25/25 in 215.21 s, Debug
+    ASan CTest 25/25 in 779.51 s, GATE 920,796 B / 442 lines SHA-256
+    `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`,
+    FATE PASS 32 / FAIL 0.
+Checkpoint 4 remains PARTIAL.
 - Approved six-checkpoint Definition-of-Done baseline (2026-12-27):
   checkpoints **2, 3 and 6 are MET within their documented scopes**
   (checkpoint 2: standalone decoder matrix/SKIP-free aomdec plus standalone

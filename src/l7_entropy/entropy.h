@@ -152,11 +152,20 @@ void odEcWriteLiteralBit(AomWriter* w, int bit, int unused_bits);
 // aom_write_literal (bitstream_unit.h:259-263)
 void odEcWriteLiteralBits(AomWriter* w, unsigned data, int bits);
 
+// Vendor bitstream-buffer error callback (aom bitreader_buffer.h
+// aom_rb_error_handler). Used by the flattened reader twins to report
+// truncated/corrupt input; nullptr keeps the historical non-failing read.
+using AomErrorHandler = void (*)(void*);
+
 // aom_reader - bitreader.h:40-47. Deviation: buffer/buffer_end pointers
 // dropped (only used by find_begin/find_end/has_overflowed, not ported).
+// The error callback is the port's counterpart of aom_internal_error at the
+// read_segment_id corrupt-frame branch.
 struct AomReader {
     OdEcDec ec;
     std::uint8_t allow_update_cdf;
+    void* error_handler_data = nullptr;
+    AomErrorHandler error_handler = nullptr;
 };
 
 // aom_reader_init (bitreader.c:14-22)
@@ -310,13 +319,15 @@ struct AomWriteBitBuffer {
     std::uint32_t bit_offset;
 };
 
-// SYM1: the aom read_bit_buffer (aom bitreader_buffer.h:21-27). The error
-// handler is dropped: out-of-buffer reads return 0 (named deviation; the
-// seg fixture buffers are sized to never hit it).
+// SYM1: the aom read_bit_buffer (aom bitreader_buffer.h:21-27), including
+// the vendor's error-handler fields. A null handler preserves the old
+// non-failing behavior; a set handler is called on out-of-buffer reads.
 struct AomReadBitBuffer {
     const std::uint8_t* bit_buffer;
     const std::uint8_t* bit_buffer_end;
     std::uint32_t bit_offset;
+    void* error_handler_data = nullptr;
+    AomErrorHandler error_handler = nullptr;
 };
 
 // svt_aom_wb_write_bit / _literal / _inv_signed_literal
@@ -1049,9 +1060,9 @@ int writeSegmentId(AomWriter* w, EcFrameContext* fc, BlockSize bsize, std::uint8
 // prediction is derived from the READER's own map copy (the caller keeps
 // it in lockstep with the writer's updates), the coded id is read from
 // spatial_pred_seg_cdf[cdf_num] (MAX_SEGMENTS symbols) and deinterleaved.
-// No corrupt-frame check (the aom internal_error branch - named deviation;
-// the port trusts its own roundtrips). Updates the reader's map with the
-// decoded id (the aom set_segment_id tail).
+// Corrupt ids (outside [0,last_active_seg_id]) report through the reader's
+// error_handler and return -1 without updating the map. Otherwise updates the
+// reader's map with the decoded id (the aom set_segment_id tail).
 int readSegmentId(AomReader* r, EcFrameContext* fc, BlockSize bsize, std::uint8_t* segment_ids,
                   int mi_cols, int mi_rows, int mi_row, int mi_col, int up_available,
                   int left_available, int last_active_seg_id);

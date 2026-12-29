@@ -2455,3 +2455,63 @@ TEST_CASE("TX_32X32 inter chain carries the inter tx-type; chroma never does") {
     for (int i = 0; i < 1024; ++i) CHECK(rcb[i] == qc[i]);
     CHECK(entropy::ecFrameCdfsEqual(&fcBW, &fcBR) == 1);
 }
+
+namespace {
+void inv23CountError(void* p) {
+    ++*static_cast<int*>(p);
+}
+}  // namespace
+
+TEST_CASE("INV-23: truncated bit buffer invokes the vendor error handler") {
+    const std::uint8_t buf[1] = {0xA5};
+    entropy::AomReadBitBuffer rb{};
+    rb.bit_buffer = buf;
+    rb.bit_buffer_end = buf + 1;
+    rb.bit_offset = 8;  // past the one byte actually supplied
+    int errors = 0;
+    rb.error_handler_data = &errors;
+    rb.error_handler = &inv23CountError;
+    CHECK(entropy::rbReadBit(&rb) == 0);
+    CHECK(errors == 1);
+
+    // The same handler is reached through the public segmentation read API.
+    entropy::AomReadBitBuffer truncated{};
+    truncated.bit_buffer = buf;
+    truncated.bit_buffer_end = buf;  // zero bytes available
+    truncated.bit_offset = 0;
+    int segErrors = 0;
+    truncated.error_handler_data = &segErrors;
+    truncated.error_handler = &inv23CountError;
+    std::int16_t enabled[MAX_SEGMENTS][SEG_LVL_MAX] = {{0}};
+    std::int16_t data[MAX_SEGMENTS][SEG_LVL_MAX] = {{0}};
+    entropy::readSegFeatures(&truncated, 1, 0, 1, 7, enabled, data);
+    CHECK(segErrors > 0);
+}
+
+TEST_CASE("INV-23: corrupt segment id invokes the vendor error handler") {
+    entropy::EcFrameContext fcW{};
+    entropy::initDefaultEcFrameContext(&fcW, 0);
+    entropy::EcFrameContext fcR = fcW;
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 0;
+    w.pos = 0;
+    entropy::odEcWriteSymbol(&w, 5, fcW.seg.spatial_pred_seg_cdf[0], MAX_SEGMENTS);
+    entropy::odEcStopEncode(&w);
+    REQUIRE(w.pos > 0);
+
+    entropy::AomReader r{};
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    r.allow_update_cdf = 0;
+    int errors = 0;
+    r.error_handler_data = &errors;
+    r.error_handler = &inv23CountError;
+    std::uint8_t map[64] = {0};
+    const int got = entropy::readSegmentId(&r, &fcR, entropy::BLOCK_8X8, map, 8, 8, 0, 0, 0, 0,
+                                           0);
+    CHECK(errors == 1);
+    CHECK(got == -1);
+    CHECK(map[0] == 0);
+}

@@ -1106,8 +1106,8 @@ void wbWriteInvSignedLiteral(AomWriteBitBuffer* wb, std::int32_t data, std::int3
     wbWriteLiteral(wb, data, bits + 1);
 }
 
-// aom aom_rb_read_bit (bitreader_buffer.c:25-41); the error handler is
-// dropped - out-of-buffer reads return 0 (named deviation).
+// aom aom_rb_read_bit (bitreader_buffer.c:25-41), including the vendor's
+// error-handler call on out-of-buffer reads.
 int rbReadBit(AomReadBitBuffer* rb) {
     const std::uint32_t off = rb->bit_offset;
     const std::uint32_t p = off >> 3;
@@ -1116,8 +1116,10 @@ int rbReadBit(AomReadBitBuffer* rb) {
         const int bit = (rb->bit_buffer[p] >> q) & 1;
         rb->bit_offset = off + 1;
         return bit;
+    } else {
+        if (rb->error_handler) rb->error_handler(rb->error_handler_data);
+        return 0;
     }
-    return 0;
 }
 
 // aom aom_rb_read_literal (bitreader_buffer.c:43-48)
@@ -1384,8 +1386,12 @@ int readSegmentId(AomReader* r, EcFrameContext* fc, BlockSize bsize, std::uint8_
                                              left_available, mi_row, mi_col, &cdf_num);
     const int coded_id = odEcReadSymbol(r, fc->seg.spatial_pred_seg_cdf[cdf_num], MAX_SEGMENTS);
     const int segment_id = negDeinterleave(coded_id, pred, last_active_seg_id + 1);
-    // (the aom corrupt-frame internal_error branch is dropped - named
-    // deviation; the port trusts its own roundtrips)
+    // aom read_segment_id (decodemv.c:294-297): corrupt segment ids are an
+    // internal error.
+    if (segment_id < 0 || segment_id > last_active_seg_id) {
+        if (r->error_handler) r->error_handler(r->error_handler_data);
+        return -1;
+    }
     updateSegmentationMap(segment_ids, mi_cols, mi_rows, bsize, mi_row, mi_col,
                           (std::uint8_t)segment_id);
     return segment_id;
