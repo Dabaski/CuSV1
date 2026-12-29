@@ -966,11 +966,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
         // ONLY_4X4 WHT keyframe walk). Full-RD lossless inter (low-delay P)
         // and multi-tile lossless are not wired.
-        if (cfg->gop_size > 1) {
-            createError() =
-                "lossless low-delay P (full-RD lossless) is not wired (P4-9 keyframes only)";
-            return nullptr;
-        }
         if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
             createError() = "lossless multi-tile is not wired (P4-9 single-tile keyframes)";
             return nullptr;

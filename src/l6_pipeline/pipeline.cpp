@@ -2844,6 +2844,35 @@ static void emitLossless4x4TU(KeyframeGridCtx& g, const pixels::Plane& src,
         for (int ix = 0; ix < 4; ++ix) recon.at(sx + ix, sy + iy) = recon4[iy * 4 + ix];
 }
 
+// Lossless 4x4 inter TU emission (inter prediction already in recon).
+static void emitLosslessInter4x4TU(const pixels::Plane& src, pixels::Plane& recon,
+                                   int sx, int sy, int miRow, int miCol,
+                                   entropy::BlockSize bsize, entropy::ComponentType comp,
+                                   entropy::DcSignLevelCoeffNa* na, int planeMiCols,
+                                   int planeMiRows, entropy::AomWriter* w,
+                                   entropy::EcFrameContext* fc, int qindex,
+                                   const std::int16_t scan4[16]) {
+    std::uint8_t pred[16];
+    std::int16_t res[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            const int i = y * 4 + x;
+            pred[i] = recon.at(sx + x, sy + y);
+            res[i] = static_cast<std::int16_t>(src.at(sx + x, sy + y) - pred[i]);
+        }
+    std::int32_t levels[16];
+    const int eob = losslessTx4x4(res, levels);
+    if (w && fc) {
+        entropy::writeBlockCoeffs(w, fc, na, levels, scan4, entropy::TX_4X4, bsize, eob, miRow,
+                                    miCol, 1, entropy::DC_PRED, comp, entropy::DCT_DCT, qindex, 0,
+                                    planeMiCols, planeMiRows);
+    }
+    std::uint8_t rec[16];
+    losslessRecon4x4(levels, eob, pred, rec);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) recon.at(sx + x, sy + y) = rec[y * 4 + x];
+}
+
 static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     const int W = g.W, H = g.H;
     const int miRow = py / 4, miCol = px / 4;
@@ -3709,6 +3738,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     transforms::defaultScan32x32(lscan);  // TX_64X64 token scan / TX_32X32 scan = 32x32 grid
     if (lumaB == 64) transforms::defaultScan32x32(uscan);
     else transforms::defaultScan16x16(uscan);
+    std::int16_t lscan4[16];
+    transforms::defaultScan4x4(lscan4);
 
     if (lumaB == 64) {
     // ---- the forced inter prediction through the wall callable ----
@@ -3893,6 +3924,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     std::int32_t qcTok[1024] = {0};
     std::int32_t dqTok[1024] = {0};
     std::uint16_t eobTok = 0;
+    if (qindex != 0) {
     if (carriedState) {
         // P4-3b: the full-RD TX_64X64 quant/dq are already in the compacted
         // 32x32 token domain (estimateTransformN2 repacks rows 1..31, the
@@ -3920,11 +3952,13 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     for (int i = 0; i < 1024; ++i) coeffsY[i] = qcTok[i];
     for (int i = 1024; i < 4096; ++i) coeffsY[i] = 0;
     eobsY[0] = eobTok;
+    }
 
     // ---- U chain then V chain, TX_32X32 each (U BEFORE V) ----
     std::int32_t cQc[2][1024] = {{0}};
     std::int32_t cDq[2][1024] = {{0}};
     std::uint16_t cEob[2] = {0, 0};
+    if (qindex != 0) {
     if (carriedState) {
         if (carrySkip == 0) {
             cEob[0] = (std::uint16_t)carryEobU;
@@ -3952,8 +3986,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         for (int i = 0; i < 1024; ++i) ccoeffs[i] = cQc[comp][i];
         (comp ? eobsV : eobsU)[0] = cEob[comp];
     }
+    }
 
     // ---- the decoder-order symbol block, then the three coefficient chains ----
+    if (qindex == 0) carrySkip = 0;
     if (w && fc) {
         // CDEF-4d R9: the restoration block of svt_aom_write_modes_sb
         // (entropy_coding.c:5440-:5463) runs per top-level SB BEFORE the
@@ -3980,6 +4016,27 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                 1 /* allow_high_precision_mv (v4 header) */, carriedState ? carrySkip : 0);
         } else {
             writeForcedInterLeafSymbols(w, fc);
+        }
+        if (qindex == 0) {
+            for (int ty = 0; ty < 64; ty += 4)
+                for (int tx = 0; tx < 64; tx += 4)
+                    emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
+                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
+                                           16, 16, w, fc, qindex, lscan4);
+            for (int comp = 0; comp < 2; ++comp) {
+                const pixels::Plane& csrc = comp ? srcV : srcU;
+                pixels::Plane& crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+                for (int ty = 0; ty < 32; ty += 4)
+                    for (int tx = 0; tx < 32; tx += 4)
+                        emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4,
+                                               entropy::BLOCK_32X32,
+                                               entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
+                                               qindex, lscan4);
+            }
+            if (w) entropy::odEcStopEncode(w);
+            if (keepCdfState) interCdfEndCarryFrame();
+            return;
         }
         if (carriedState) {
             // P4-3b TX_MODE_SELECT block: tx-size symbol(s) on the single

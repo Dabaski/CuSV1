@@ -130,6 +130,14 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $ldpObu) -or (Get-Item $ldpObu).Length -eq 0) {
     Write-Fail 'low-delay P .obu output missing or empty'
 }
+$ldp0Obu = Join-Path $scratch 'ldp25_lossless.obu'
+$ldp0Out = & $CliPath -i $ldpY4m -o $ldp0Obu --gop 4 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldp0Out -join " "))
+}
+if (-not (Test-Path $ldp0Obu) -or (Get-Item $ldp0Obu).Length -eq 0) {
+    Write-Fail 'lossless low-delay P .obu output missing or empty'
+}
 
 # Extra 10-bit all-intra multi-frame proof: 2 frames of 128x128.
 $tenY4m = Join-Path $scratch 'ten10_2f.y4m'
@@ -306,7 +314,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

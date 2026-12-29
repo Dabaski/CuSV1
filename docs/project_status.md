@@ -31,8 +31,11 @@ An externally decoded qp50/25fps 4-frame low-delay P OBU decoded as 4 frames wit
 - Checkpoint 1 partial-edge lossless keyframes (2026-12-29): `keyframeLosslessGeometryValid` now uses the generic keyframe grid predicate; the 64x64 lossless leaf loops are bounded to the visible extent and the 16x16 leaf has a lossless branch (4x4 WHT TUs for luma 16x16 / chroma 8x8; lossless CFL uses the decoder rule cbw4==1&&cbh4==1 so 16x16 writes cfl_allowed=0).
 RED: the new test failed at `test_p4_9_lossless.cpp:208` (`REQUIRE(keyframeLosslessGeometryValid(16,16))` = false).
 GREEN: `P4-9:*` 4 cases / 467 assertions; 176x144 lossless CLI stream decoded byte-identically to source (38,016 bytes) and 16x16/48x48/176x144 mono also matched; FFmpeg acceptance includes `ll_partial176x144.obu`; full Release CTest 25/25 in 221.86 s; full Debug ASan CTest 25/25 in 826.89 s.
-Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile (explicit level and SPS max thread within single-tile limits); lossless low-delay P remains refused; complete every-size encode proof remains open.
-Partial-edge lossless keyframes are now supported.
+- Checkpoint 1 lossless low-delay P (2026-12-29): q0 low-delay P now encodes on the 64x64 4:2:0 fixture.
+The keyframe arm uses the generic lossless keyframe walk (`encodeFrameKeyframeGridQ`), and `encodeFrameInterQ` has a lossless branch that applies 4x4 WHT TUs after real inter prediction (luma 64x64, chroma 32x32) with proper `odEcStopEncode`/`interCdfEndCarryFrame` cleanup.
+RED: `P4-6 F1: lossless low-delay P session reconstructs exactly` failed at test_cli.cpp(1760) with `REQUIRE(enc != nullptr)` before the refusal was lifted; an intermediate build returned `-4` because the early lossless return skipped writer cleanup, which was fixed.
+GREEN: new test 1 case / 41 assertions; q0 4-frame low-delay P CLI stream (16,715 bytes) decoded by libdav1d byte-identically to source (24,576 bytes, 0 error bytes); full av1_cli_tests 42/42 cases, 948,783 assertions; full av1_l6_pipeline_tests 571/571 cases, 1,142,408 assertions; full Release CTest 25/25 in 221.33 s.
+Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,

@@ -1744,6 +1744,44 @@ TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
     CHECK(!plevel.empty());
 }
 
+TEST_CASE("P4-6 F1: lossless low-delay P session reconstructs exactly") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 4;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    for (int f = 0; f < 4; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, ys[(size_t)f].data(), us[(size_t)f].data(),
+                                           vs[(size_t)f].data(), nullptr, (int64_t)f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw, 64);
+        REQUIRE_EQ(rh, 64);
+        CHECK(std::memcmp(ry, ys[(size_t)f].data(), ys[(size_t)f].size()) == 0);
+        CHECK(std::memcmp(ru, us[(size_t)f].data(), us[(size_t)f].size()) == 0);
+        CHECK(std::memcmp(rv, vs[(size_t)f].data(), vs[(size_t)f].size()) == 0);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("Checkpoint 1: C ABI keyframes cover every accepted residue class") {
     const int residues[6] = {0, 16, 32, 40, 48, 56};
     const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };
@@ -2408,9 +2446,10 @@ TEST_CASE("P4-9: CLI/C ABI lossless keyframes (64x64, 128x128) == committed loss
     std::filesystem::remove(outIvf);
 }
 
-// P4-9: --lossless usage errors + lossless create refusals. Lossless is
-// single-frame / all-intra multi-frame, full-SB multiple-of-64, single-tile
-// keyframes only; full-RD lossless inter (--gop) and multi-tile lossless are
+// P4-9: --lossless usage errors + lossless create refusals.
+// Lossless is single-tile and generic-grid-geometry; q0 low-delay P is
+// supported on the 64x64 fixture (2026-12-29), while multi-tile and invalid
+// 64x64 fixture (2026-12-29), while multi-tile and invalid geometry are
 // refused at create (exit 4).
 TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     const std::filesystem::path dir = testDir();
@@ -2431,13 +2470,10 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
                      "--qp", "1"}),
              2);
-    // create refusals (exit 4): non-multiple-of-64 geometry, tiles, low-delay P
+    // create refusals (exit 4): invalid geometry, tiles
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in72.string(), "-o", out.string(), "--lossless"}), 4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
                      "--tiles", "2x1"}),
-             4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
-                     "--gop", "2"}),
              4);
 
     Av1GpuCfg base;
@@ -2457,7 +2493,6 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     static const BadCfg bad[] = {
         {"qp 0 72x64", [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
         {"qp 0 tiles", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
-        {"qp 0 gop 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
         {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
         {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
     };

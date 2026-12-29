@@ -2051,10 +2051,19 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                     reconU->at(x, y) = recUBuf[y * 32 + x];
                     reconV->at(x, y) = recVBuf[y * 32 + x];
                 }
+        } else if (baseQIdx == 0) {
+            entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+            std::memset(&naWY, 0xFF, sizeof(naWY));
+            std::memset(&naWU, 0xFF, sizeof(naWU));
+            std::memset(&naWV, 0xFF, sizeof(naWV));
+            pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
+                                                coeffsY.data(), coeffsU.data(), coeffsV.data(),
+                                                eobsY, eobsU, eobsV, baseQIdx, &w, &enc->cdf,
+                                                &naWY, &naWU, &naWV, 0, 1);
         } else {
             pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
-                                         coeffsY.data(), coeffsU.data(), coeffsV.data(),
-                                         modesY, modesU, modesV, eobsY, eobsU, eobsV,
+                                        coeffsY.data(), coeffsU.data(), coeffsV.data(),
+                                        modesY, modesU, modesV, eobsY, eobsU, eobsV,
                                          baseQIdx, 64, &w, &enc->cdf, &naY, &naU, &naV);
         }
     } else {
