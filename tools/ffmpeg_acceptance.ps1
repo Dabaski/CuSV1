@@ -165,6 +165,26 @@ if (-not (Test-Path $ldpBigObu) -or (Get-Item $ldpBigObu).Length -eq 0) {
     Write-Fail 'multi-tile low-delay P .obu output missing or empty'
 }
 
+# Mono low-delay P: 64x64 gray, 4 frames.
+$ldpMonoY4m = Join-Path $scratch 'ldp_mono_4f.y4m'
+$ldpMono = New-Object System.Collections.Generic.List[byte]
+$ldpMono.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono`n"))
+for ($f = 0; $f -lt 4; $f++) {
+    $ldpMono.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $ldpMono.Add([byte](($c * 3 + $r * 5 + $f * 7 + 11) -band 255)) }
+    }
+}
+[IO.File]::WriteAllBytes($ldpMonoY4m, $ldpMono.ToArray())
+$ldpMonoObu = Join-Path $scratch 'ldp_mono_4f.obu'
+$ldpMonoOut = & $CliPath -i $ldpMonoY4m -o $ldpMonoObu --gop 4 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("mono low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpMonoOut -join " "))
+}
+if (-not (Test-Path $ldpMonoObu) -or (Get-Item $ldpMonoObu).Length -eq 0) {
+    Write-Fail 'mono low-delay P .obu output missing or empty'
+}
+
 # Extra 10-bit all-intra multi-frame proof: 2 frames of 128x128.
 $tenY4m = Join-Path $scratch 'ten10_2f.y4m'
 $tenBytes = New-Object System.Collections.Generic.List[byte]
@@ -348,7 +368,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

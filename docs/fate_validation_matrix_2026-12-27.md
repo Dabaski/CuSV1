@@ -227,7 +227,7 @@ raw (`source_equal=False` in the smoke record); this is not a bit-exact
 encoder-parity check. 10-bit all-intra multi-frame is now included for the
 six 10-bit sources with more than one frame; 10-bit low-delay P remains
 refused by the C ABI.
-Low-delay P supports power-of-two grids of 64x64 tiles up to 128 tiles (8-bit 4:2:0 only; e.g.
+Low-delay P supports power-of-two grids of 64x64 tiles up to 128 tiles (8-bit 4:2:0 or monochrome; e.g.
 128x128) with level 0..63 and SPS max within single-tile limits; as of
 2026-12-29 qp 1..255 and any positive fps are accepted, while the FATE row continues to use the committed `-g 4` and `-r 30/1` qp100 fixture.
 

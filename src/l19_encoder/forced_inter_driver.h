@@ -409,7 +409,7 @@ struct LowDelayPEncoder;
 // is never set by an accepted CLI session today. It is the anchor for the
 // later search/emission slices.
 LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false, int width = 64,
-                                   int height = 64);
+                                   int height = 64, bool monochrome = false);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =

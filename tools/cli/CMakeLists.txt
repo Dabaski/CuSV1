@@ -7,6 +7,11 @@ target_link_libraries(av1_cli PUBLIC av1_api)
 
 add_executable(av1_gpu_cli main.cpp)
 target_link_libraries(av1_gpu_cli PRIVATE av1_cli)
+if(AV1_ASAN AND MSVC)
+  # Debug ASan instrumentation expands stack frames for the deep multi-tile
+  # low-delay P encode path; keep the CLI's default stack large enough.
+  target_link_options(av1_gpu_cli PRIVATE /STACK:33554432)
+endif()
 
 add_executable(av1_cli_tests tests/test_harness.cpp tests/test_cli.cpp)
 target_include_directories(av1_cli_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)

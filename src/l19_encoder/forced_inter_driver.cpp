@@ -1829,11 +1829,12 @@ static constexpr int kF1Border = 128;
 static constexpr int kF1Extend = kF1Border - 1;
 
 struct LowDelayPEncoder {
-    LowDelayPEncoder(int g, bool restoration, int w, int h)
+    LowDelayPEncoder(int g, bool restoration, int w, int h, bool mono)
         : gopSize(g),
           restoration(restoration),
           width(w),
           height(h),
+          monochrome(mono),
           frameIndex(0),
           prevY(w, h, kF1Border),
           prevU(w / 2, h / 2, kF1Border),
@@ -1846,6 +1847,7 @@ struct LowDelayPEncoder {
     bool restoration;
     int width;
     int height;
+    bool monochrome;
     std::uint32_t frameIndex;
     pixels::Plane prevY;
     pixels::Plane prevU;
@@ -1887,14 +1889,15 @@ static void copyReconToPrev(const pixels::Plane& rY, const pixels::Plane& rU,
     extendBordersFull(*pV);
 }
 
-LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int height) {
+LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int height,
+                                   bool monochrome) {
     if (gopSize < 1 || width < 64 || height < 64 || width > 4096 || height > 4096) return nullptr;
     if ((width % 64) != 0 || (height % 64) != 0) return nullptr;
     const int tileCols = width / 64;
     const int tileRows = height / 64;
     if ((tileCols & (tileCols - 1)) != 0 || (tileRows & (tileRows - 1)) != 0) return nullptr;
     if (tileCols * tileRows > 128) return nullptr;
-    return new LowDelayPEncoder(gopSize, restoration, width, height);
+    return new LowDelayPEncoder(gopSize, restoration, width, height, monochrome);
 }
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
@@ -1974,7 +1977,18 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             entropy::EcFrameContext fcTile{};
             if (!keyframe) fcTile = frameBase;
             if (keyframe) {
-                if (baseQIdx == 0) {
+                if (enc->monochrome) {
+                    entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+                    std::memset(&naWY, 0xFF, sizeof(naWY));
+                    std::memset(&naWU, 0xFF, sizeof(naWU));
+                    std::memset(&naWV, 0xFF, sizeof(naWV));
+                    pipeline::encodeFrameKeyframeGridQ(
+                        srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(), coeffsU.data(),
+                        coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &wTile, &fcTile, &naWY,
+                        &naWU, &naWV, 1, baseQIdx == 0 ?
+1
+                                                                    : 0);
+                } else if (baseQIdx == 0) {
                     entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
                     std::memset(&naWY, 0xFF, sizeof(naWY));
                     std::memset(&naWU, 0xFF, sizeof(naWU));
@@ -2062,7 +2076,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                     coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                     baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64, &blk,
-                    nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true, nullptr);
+                    nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true, nullptr,
+                    enc->monochrome);
                 if (tileIndex == tileCount - 1) {
                     lastTileInter = pipeline::interCdfSnapshot();
                     enc->cdf = fcTile;
@@ -2088,7 +2103,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     sc.maxHeight = maxHeight;
     sc.level = level;
     sc.stillPicture = 0;
-    sc.monochrome = 0;
+    sc.monochrome = enc->monochrome ?
+1
+                                    : 0;
     sc.frameRate = frameRate;
     sc.enableRestoration = 0;
     sc.tileColsLog2 = tileColsLog2;
@@ -2208,7 +2225,18 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     bool frameRestApplied = false;
     if (keyframe) {
         std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
-        if (enc->restoration) {
+        if (enc->monochrome) {
+            entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+            std::memset(&naWY, 0xFF, sizeof(naWY));
+            std::memset(&naWU, 0xFF, sizeof(naWU));
+            std::memset(&naWV, 0xFF, sizeof(naWV));
+            pipeline::encodeFrameKeyframeGridQ(
+                srcY, srcU, srcV, *reconY, *reconU, *reconV, coeffsY.data(), coeffsU.data(),
+                coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w, &enc->cdf, &naWY, &naWU,
+                &naWV, 1, baseQIdx == 0 ?
+1
+                                                                   : 0);
+        } else if (enc->restoration) {
             // CDEF-4d R8: two-pass restoration (mirrors the single-frame path's
             // orchestration): pass 1 builds the unfiltered recon via the pinned
             // walk (emission scratch, discarded), the restoration drive filters
@@ -2447,7 +2475,8 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                 srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
                 coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w,
                 &enc->cdf, &naY, &naU, &naV, &interPredictAdapter, 64, &blk, nullptr, 0,
-                nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true);
+                nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true, nullptr,
+                enc->monochrome);
         }
     }
     if (w.pos == 0 || w.pos > enc->tileBuf.size()) return 0;
@@ -2460,7 +2489,9 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     sc.maxHeight = maxHeight;
     sc.level = level;
     sc.stillPicture = 0;
-    sc.monochrome = 0;
+    sc.monochrome = enc->monochrome ?
+1
+                                    : 0;
     sc.frameRate = frameRate;
     // CDEF-4d R7: the enable_restoration SPS gate, plumbed for the
     // inter-frame restoration slice (anchored now; the search/emission/

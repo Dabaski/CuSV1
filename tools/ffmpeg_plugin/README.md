@@ -88,7 +88,7 @@ Option mapping (measured 2026-12-27):
 | FFmpeg option | Mapping | Status |
 |---|---|---|
 | `-qp N` | `Av1GpuCfg.qp` | supported 0..255, default 100 |
-| `-g N` | `AVCodecContext.gop_size` -> `Av1GpuCfg.gop_size` | `0` all-intra multi-frame; `1` single still; `>1` low-delay P (64x64 8-bit qp100 30 fps) |
+| `-g N` | `AVCodecContext.gop_size` -> `Av1GpuCfg.gop_size` | `0` all-intra multi-frame; `1` single still; `>1` low-delay P (power-of-two 64x64 tile grids, 8-bit 4:2:0 or monochrome, qp 0..255, any positive fps) |
 | `-b:v N` | `AVCodecContext.bit_rate` -> `Av1GpuCfg.bitrate` | supported where the C ABI one-pass CBR surface applies; default 0 = fixed QP |
 | `-crf N` | `Av1GpuCfg.crf` | not supported; values >= 0 are refused |
 | `-preset N` | `Av1GpuCfg.preset` | reserved; values >= 0 are refused |
@@ -173,8 +173,8 @@ the gitignored `build/ffmpeg_adapter_verify/` directory.
   on different threads.
 - 10-bit CuSV1 encoding supports single keyframes and all-intra multi-frame
   (`-g 0`); 10-bit low-delay P is refused.
-Low-delay P supports power-of-two grids of 64x64 tiles up to 128 tiles (8-bit
-  4:2:0 single-tile with level 0..63 and SPS max within single-tile limits; as of 2026-12-29 qp 1..255 and any positive fps are accepted.
+- Low-delay P supports power-of-two grids of 64x64 tiles up to 128 tiles
+  (8-bit 4:2:0 or monochrome), level 0..63, SPS max within single-tile limits; qp 0..255 and any positive fps are accepted.
 - The optional 64x64 mono all-intra GPU path
   (`AV1_ENABLE_GPU_64X64`, `-gpu`) is bit-exact in tests but measured
   1.2928 ms full median vs 0.7485 ms host median across five runs; it is

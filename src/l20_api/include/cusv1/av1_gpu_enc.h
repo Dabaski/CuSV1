@@ -17,10 +17,10 @@
  *     right/bottom SBs). A partial edge with < 32 px remaining (176x144,
  *     1280x720) forces a partition split and is refused until the recursive
  *     partition tree / 16x16 leaves land;
- *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes (P4-9: coded_lossless/
- *     all_lossless q0 header, ONLY_4X4 4x4 WHT keyframe walk over the generic
- *     keyframe grid geometry including partial-edge 16x16 leaves; full-RD
- *     lossless inter and lossless multi-tile are refused);
+*   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
+*     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
+*     generic keyframe grid geometry including partial-edge 16x16 leaves;
+*     lossless multi-tile keyframes are refused);
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a
@@ -42,12 +42,12 @@
  *     single-reference LAST P_SLICE frames (primary_ref_frame 0,
  *     refresh_frame_context BACKWARD, LD-CQP RPS refresh masks cycling
  *     0x02/0x04/0x01, carried adapted CDFs with symbol counters reset between
- *     frames, full-RD searched single 64x64 leaf emitted as carried
+*     frames, per-tile full-RD searched 64x64 leaves emitted as carried
  *     TX_MODE_SELECT syntax). Same queue/flush/EOF contract as gop_size == 0
  *     (multi-frame: one TU per sent frame, AGAIN until the flush marker, EOF).
-*     F1 surface: 4:2:0, 8-bit, qp 0..255 (q0 = lossless), any positive fps,
-*     level 0..63, power-of-two grids of 64x64 tiles up to 128 tiles, SPS max
-*     within the single-tile limits.
+*     F1 surface: 4:2:0 or monochrome, 8-bit, qp 0..255 (q0 = lossless), any
+*     positive fps, level 0..63, power-of-two grids of 64x64 tiles up to 128
+*     tiles, SPS max within the single-tile limits.
  *   - P4-4 additive (tile_cols_log2/tile_rows_log2 at the tail): uniform
  *     multi-tile keyframe encoding (reference get_tile_limits / setTileInfo /
  *     write_tile_info / tile group layout). 0/0 keeps the single-tile path

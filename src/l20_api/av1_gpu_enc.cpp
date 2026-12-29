@@ -276,8 +276,10 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
             srcY.at(col, row) = y[row * ys + col];
     for (int row = 0; row < H / 2; ++row)
         for (int col = 0; col < W / 2; ++col) {
-            srcU.at(col, row) = u[row * us + col];
-            srcV.at(col, row) = v[row * vs + col];
+            if (u != nullptr && v != nullptr) {
+                srcU.at(col, row) = u[row * us + col];
+                srcV.at(col, row) = v[row * vs + col];
+            }
         }
     std::vector<std::uint8_t> out;
     out.resize((std::size_t)W * H * 16u + (1u << 20));
@@ -1160,10 +1162,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "with a power-of-two 64x64 tile grid (at most 128 tiles)";
             return nullptr;
         }
-        if (cfg->chroma != AV1_GPU_CHROMA_420) {
-            createError() = "gop_size > 1 (low-delay P) is 4:2:0 only (P4-6 F1)";
-            return nullptr;
-        }
         if (cfg->restoration != 0 && (cfg->width != 64 || cfg->height != 64)) {
             createError() = "gop_size > 1 (low-delay P) restoration supports 64x64 only";
             return nullptr;
@@ -1297,7 +1295,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // the l19 walk).
         enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
                                                      enc->cfg.restoration != 0,
-                                                     enc->cfg.width, enc->cfg.height);
+                                                     enc->cfg.width, enc->cfg.height,
+                                                     enc->cfg.chroma == AV1_GPU_CHROMA_MONO);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

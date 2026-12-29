@@ -3943,8 +3943,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
-                       int ifsLevel, int interintraLevel, bool keepCdfState,
-                        const KeyframeRestorationState* rst) {
+                      int ifsLevel, int interintraLevel, bool keepCdfState,
+                       const KeyframeRestorationState* rst, bool monochrome) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -4282,6 +4282,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                     emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
                                            entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
                                            16, 16, w, fc, qindex, lscan4);
+            if (!monochrome) {
             for (int comp = 0; comp < 2; ++comp) {
                 const pixels::Plane& csrc = comp ? srcV : srcU;
                 pixels::Plane& crecon = comp ? reconV : reconU;
@@ -4292,6 +4293,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                                                entropy::BLOCK_32X32,
                                                entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
                                                qindex, lscan4);
+            }
             }
             if (w) entropy::odEcStopEncode(w);
             if (keepCdfState) interCdfEndCarryFrame();
@@ -4336,6 +4338,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         tuOffset += tuW * tuH;
                     }
                 }
+                if (!monochrome) {
                 entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
                                           entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_CHROMA,
@@ -4344,12 +4347,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                                           entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_CHROMA,
                                           entropy::DCT_DCT, qindex);
+                }
             }
         } else {
             entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
                                       entropy::BLOCK_64X64, eobTok, 0, 0, 1,
                                       entropy::DC_PRED, entropy::COMPONENT_LUMA,
                                       entropy::DCT_DCT, qindex);
+            if (!monochrome) {
             entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
                                       entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
                                       entropy::DC_PRED, entropy::COMPONENT_CHROMA,
@@ -4358,6 +4363,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                                       entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
                                       entropy::DC_PRED, entropy::COMPONENT_CHROMA,
                                       entropy::DCT_DCT, qindex);
+            }
         }
     }
 
@@ -4399,12 +4405,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                                           static_cast<std::uint32_t>(reconY.stride()),
                                           transforms::TxType::DCT_DCT);
         }
+        if (!monochrome) {
         for (int comp = 0; comp < 2; ++comp) {
             if (carriedState && cEob[comp] == 0) continue;
             pixels::Plane& crecon = comp ? reconV : reconU;
             transforms::invTxfm2dAdd32x32(cDq[comp], &crecon.at(0, 0),
                                           static_cast<std::uint32_t>(crecon.stride()),
                                           transforms::TxType::DCT_DCT);
+        }
         }
     }
     } else {

@@ -467,9 +467,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const InterSearchedMultiRefPlan* searchedMultiRef = nullptr,
                        int motionModeLevel = 0,
                        int ifsLevel = 0,
-                       int interintraLevel = 0,
-                       bool keepCdfState = false,
-                       const KeyframeRestorationState* rst = nullptr);
+                      int interintraLevel = 0,
+                      bool keepCdfState = false,
+                      const KeyframeRestorationState* rst = nullptr,
+                      bool monochrome = false);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
