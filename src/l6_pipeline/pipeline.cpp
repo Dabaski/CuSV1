@@ -2873,6 +2873,62 @@ static void emitLosslessInter4x4TU(const pixels::Plane& src, pixels::Plane& reco
         for (int x = 0; x < 4; ++x) recon.at(sx + x, sy + y) = rec[y * 4 + x];
 }
 
+// Lossless 4x4 HBD intra TU emission at (sx, sy) of uint16 src/recon planes.
+static void emitHbdLossless4x4TU(const std::uint16_t* src, int srcStride,
+                                  std::uint16_t* recon, int reconStride,
+                                  int sx, int sy, int miRow, int miCol,
+                                  entropy::BlockSize bsize, entropy::ComponentType comp,
+                                  entropy::DcSignLevelCoeffNaWide* na, int planeMiCols,
+                                  int planeMiRows, entropy::AomWriter* w,
+                                  entropy::EcFrameContext* fc,
+                                  const std::int16_t scan4[16]) {
+    const bool haveTop = sy > 0;
+    const bool haveLeft = sx > 0;
+    std::uint16_t above[4] = {0}, left[4] = {0};
+    if (haveTop)
+        for (int i = 0; i < 4; ++i) above[i] = recon[(sy - 1) * reconStride + sx + i];
+    if (haveLeft)
+        for (int i = 0; i < 4; ++i) left[i] = recon[(sy + i) * reconStride + sx - 1];
+    const std::uint16_t aboveLeft =
+        (haveTop && haveLeft) ? recon[(sy - 1) * reconStride + sx - 1] : 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    std::uint16_t pred[16] = {0};
+    intra::buildIntraPredictorsHigh(pred, 4, intra::DC_PRED, 0, 4, 4, aboveLeft, above,
+                                    haveTop ? 4 : 0, 0, left, haveLeft ? 4 : 0, 0, nctx, -1,
+                                    false, 10);
+    std::int16_t res[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            const int i = y * 4 + x;
+            res[i] = static_cast<std::int16_t>(
+                src[(sy + y) * srcStride + sx + x] - pred[i]);
+        }
+    std::int32_t levels[16];
+    const int eob = losslessTx4x4(res, levels);
+    if (w && fc) {
+        entropy::writeBlockCoeffs(w, fc, na, levels, scan4, entropy::TX_4X4, bsize, eob, miRow,
+                                    miCol, 1, entropy::DC_PRED, comp, entropy::DCT_DCT, 0, 0,
+                                    planeMiCols, planeMiRows);
+    }
+    if (eob <= 0) {
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) recon[(sy + y) * reconStride + sx + x] = pred[y * 4 + x];
+        return;
+    }
+    std::int32_t dq[16];
+    for (int k = 0; k < 16; ++k) dq[k] = levels[k] * 4;
+    std::uint16_t dstR[16], dstW[16];
+    for (int k = 0; k < 16; ++k) dstR[k] = pred[k];
+    if (eob > 1)
+        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, 10);
+    else
+        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, 10);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) recon[(sy + y) * reconStride + sx + x] = dstW[y * 4 + x];
+}
+
 static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     const int W = g.W, H = g.H;
     const int miRow = py / 4, miCol = px / 4;
@@ -3296,17 +3352,19 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         naV == nullptr || srcY == nullptr || reconY == nullptr || srcU == nullptr ||
         srcV == nullptr || reconU == nullptr || reconV == nullptr)
         return;
-    if (!keyframeHbdGeometryValid(width, height) || qindex <= 0 || qindex > 255) return;
+    if (!keyframeHbdGeometryValid(width, height) || qindex < 0 || qindex > 255) return;
+    const bool lossless = (qindex == 0);
     constexpr int bd = 10;
     const int cw = width / 2, ch = height / 2;
     const int lumaMiCols = width / 4, lumaMiRows = height / 4;
     const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
     transforms::QuantTables qt;
     transforms::buildQuantTablesBd(qindex, bd, qt);
-    std::int16_t scan32[1024], scan16[256], scan8[64];
+    std::int16_t scan32[1024], scan16[256], scan8[64], scan4[16];
     transforms::defaultScan32x32(scan32);
     transforms::defaultScan16x16(scan16);
     transforms::defaultScan8x8(scan8);
+    transforms::defaultScan4x4(scan4);
     std::uint8_t pAbove[1024], pLeft[1024];
     std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
     std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
@@ -3332,6 +3390,40 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_64X64, entropy::DC_PRED, topCtx,
                                 leftCtx, 0);
         entropy::writeUvMode(writer, fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
+
+        if (lossless) {
+            for (int ty = 0; ty < vh; ty += 4)
+                for (int tx = 0; tx < vw; tx += 4)
+                    emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
+                                          miRow + ty / 4, miCol + tx / 4,
+                                          entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
+                                          lumaMiCols, lumaMiRows, writer, fc, scan4);
+            const int uvX = px / 2, uvY = py / 2;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const int uvw = ((cw - uvX) < 32) ? (cw - uvX) : 32;
+            const int uvh = ((ch - uvY) < 32) ?
+                (ch - uvY)
+                : 32;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ?
+                    srcV
+                    : srcU;
+                std::uint16_t* crecon = comp ?
+                    reconV
+                    : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ?
+                    naV
+                    : naU;
+                for (int ty = 0; ty < uvh; ty += 4)
+                    for (int tx = 0; tx < uvw; tx += 4)
+                        emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
+                                              uvmiRow + ty / 4, uvmiCol + tx / 4,
+                                              entropy::BLOCK_32X32, entropy::COMPONENT_CHROMA,
+                                              cna, chromaMiCols, chromaMiRows, writer, fc,
+                                              scan4);
+            }
+            return;
+        }
 
         std::uint16_t above[64] = {0}, left[64] = {0}, pred[4096] = {0};
         if (hasTop)
@@ -3440,10 +3532,40 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                &leftCtx);
         entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_16X16, entropy::DC_PRED, topCtx,
                                 leftCtx, 0);
-        entropy::writeUvMode(writer, fc, 1, entropy::DC_PRED, entropy::UV_DC_PRED);
+        entropy::writeUvMode(writer, fc, lossless ? 0 : 1, entropy::DC_PRED,
+                            entropy::UV_DC_PRED);
         if (entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
                                         static_cast<std::uint32_t>(entropy::DC_PRED))) {
             entropy::odEcWriteSymbol(writer, 0, fc->filter_intra_cdfs[entropy::BLOCK_16X16], 2);
+        }
+        if (lossless) {
+            for (int ty = 0; ty < 16; ty += 4)
+                for (int tx = 0; tx < 16; tx += 4)
+                    emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
+                                          miRow + ty / 4, miCol + tx / 4,
+                                          entropy::BLOCK_16X16, entropy::COMPONENT_LUMA, naY,
+                                          lumaMiCols, lumaMiRows, writer, fc, scan4);
+            const int uvX = px / 2, uvY = py / 2;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ?
+                    srcV
+                    : srcU;
+                std::uint16_t* crecon = comp ?
+                    reconV
+                    : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ?
+                    naV
+                    : naU;
+                for (int ty = 0; ty < 8; ty += 4)
+                    for (int tx = 0; tx < 8; tx += 4)
+                        emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
+                                              uvmiRow + ty / 4, uvmiCol + tx / 4,
+                                              entropy::BLOCK_8X8, entropy::COMPONENT_CHROMA,
+                                              cna, chromaMiCols, chromaMiRows, writer, fc,
+                                              scan4);
+            }
+            return;
         }
         std::uint16_t above[16] = {0}, left[16] = {0}, pred[256] = {0};
         if (hasTop)

@@ -45,6 +45,10 @@ Each tile is encoded independently with its own tile bitstream; new `pipeline::i
 All tiles start from the reference frame context and the last tile's EcFrameContext/InterFc is saved for the next frame, matching `writeTileInfo`'s `context_update_tile_id = tile_count - 1`.
 Restoration remains 64x64-only.
 Measured: new test `P4-6 F1: low-delay P supports multi-tile 64x64 grids` 1 case / 51 assertions passed; 128x128 4-frame CLI decode raw equals encoder recon for moving luma/chroma (98,304 bytes); full av1_cli_tests 43/43 cases, 948,838 assertions; full av1_l6_pipeline_tests 572/572 cases, 1,180,427 assertions; FFmpeg acceptance includes 128x128 low-delay P; full Release CTest 25/25 in 223.88 s; full Debug ASan CTest 25/25 in 830.13 s.
+- Checkpoint 1 10-bit lossless keyframes (2026-12-29): `encodeFrameKeyframeGridHbd10Q` now accepts qindex 0 and codes 4x4 HBD WHT TUs through `emitHbdLossless4x4TU`; 64x64 and 16x16 HBD leaves use the visible extents, and lossless leaf16 uses `cfl_allowed=0` per the decoder lossless CFL rule.
+The create refusal for `bit_depth==10 && qp==0` was removed.
+RED: the new test failed at `test_p4_10_hbd.cpp:239` with `REQUIRE(w.pos > 0)` = `0 > 0` for 64x64 because the function returned early on qindex<=0.
+GREEN: 10-bit lossless test covers 64x64, 128x64 and 176x144 and passes 56,451 assertions; CLI 10-bit lossless 64x64/128x64/176x144 decode via libdav1d byte-identically to source (12,288 / 24,576 / 76,032 bytes) with 0 error bytes; acceptance includes `ten10_lossless64.obu`; full av1_cli_tests 44/44 cases, 948,864 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,878 assertions; full Release CTest 25/25 in 222.95 s; full Debug ASan CTest 25/25 in 832.10 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-power-of-two low-delay P tile grids and non-4:2:0 formats are refused; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

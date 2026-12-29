@@ -197,3 +197,50 @@ TEST_CASE("P4-10: 10-bit 128x128 artifact-source walk recon == committed recon r
     for (std::uint16_t s : r.recU) CHECK(s <= 1023);
     for (std::uint16_t s : r.recV) CHECK(s <= 1023);
 }
+
+TEST_CASE("P4-10: 10-bit lossless keyframe walk reconstructs exactly") {
+    struct Cell {
+        int W;
+        int H;
+    };
+    static const Cell cells[] = {{64, 64}, {128, 64}, {176, 144}};
+    for (const Cell& c : cells) {
+        CAPTURE(c.W);
+        CAPTURE(c.H);
+        const int cw = c.W / 2, ch = c.H / 2;
+        std::vector<std::uint16_t> y((std::size_t)c.W * c.H);
+        std::vector<std::uint16_t> u((std::size_t)cw * ch);
+        std::vector<std::uint16_t> v((std::size_t)cw * ch);
+        for (int r = 0; r < c.H; ++r)
+            for (int col = 0; col < c.W; ++col)
+                y[(std::size_t)r * c.W + col] =
+                    (std::uint16_t)((col * 7 + r * 11 + 64) & 1023);
+        for (int r = 0; r < ch; ++r)
+            for (int col = 0; col < cw; ++col) {
+                u[(std::size_t)r * cw + col] =
+                    (std::uint16_t)((col * 13 + r * 5 + 200) & 1023);
+                v[(std::size_t)r * cw + col] =
+                    (std::uint16_t)(1023 - u[(std::size_t)r * cw + col]);
+            }
+        std::vector<std::uint16_t> ry((std::size_t)c.W * c.H, 0);
+        std::vector<std::uint16_t> ru((std::size_t)cw * ch, 0);
+        std::vector<std::uint16_t> rv((std::size_t)cw * ch, 0);
+        std::vector<std::uint8_t> tile((std::size_t)c.W * c.H * 8 + 65536, 0);
+        entropy::AomWriter w{};
+        entropy::EcFrameContext fc{};
+        entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        w.ec.buf = tile.data();
+        pipeline::encodeFrameKeyframeGridHbd10Q(
+            y.data(), ry.data(), u.data(), v.data(), ru.data(), rv.data(), c.W, c.H, 0,
+            &w, &fc, &naY, &naU, &naV);
+        REQUIRE(w.pos > 0);
+        for (std::size_t i = 0; i < y.size(); ++i) CHECK_EQ((int)ry[i], (int)y[i]);
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            CHECK_EQ((int)ru[i], (int)u[i]);
+            CHECK_EQ((int)rv[i], (int)v[i]);
+        }
+    }
+}

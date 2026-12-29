@@ -221,7 +221,14 @@ foreach ($tc in $tenCases) {
     }
     $tenExtraObus.Add($tobu)
 }
-Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes, 10-bit size/multi extras " + $tenExtraObus.Count + " files")
+$tenLlY4m = Join-Path $scratch 'ten10_lossless64.y4m'
+Write-TenBitY4m $tenLlY4m 64 64 1
+$tenLlObu = Join-Path $scratch 'ten10_lossless64.obu'
+$tenLlOut = & $CliPath -i $tenLlY4m -o $tenLlObu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit lossless encode exit " + $LASTEXITCODE + ": " + ($tenLlOut -join " "))
+}
+Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes, 10-bit size/multi extras " + $tenExtraObus.Count + " files, 10-bit lossless " + (Get-Item $tenLlObu).Length + " bytes")
 
 # Every accepted 8-bit keyframe residue class (minimum geometry per class):
 # split-safe {0,16,32,48} x same, or 64x64-leaf {0,40,48,56} x same.
@@ -341,7 +348,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

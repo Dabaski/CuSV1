@@ -919,8 +919,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (hbd10) {
         // P4-10a: 10-bit MAIN 4:2:0 keyframe walk (HBD
         // prediction/transform/quant/emission/recon) on generic grid
-        // (64x64 and 16x16 leaves); 10-bit mono, lossless, multi-tile
-        // and low-delay P are not wired; all-intra multi-frame (gop_size == 0)
+        // (64x64 and 16x16 leaves); 10-bit mono, multi-tile and low-delay P
+        // are not wired; all-intra multi-frame (gop_size == 0)
         // reuses the generic multi-frame TU assembly.
         if (cfg->chroma != AV1_GPU_CHROMA_420) {
             createError() = "10-bit keyframes support 4:2:0 only (P4-10a)";
@@ -937,10 +937,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
             createError() = "10-bit multi-tile is not wired (P4-10a single tile)";
-            return nullptr;
-        }
-        if (cfg->qp == 0) {
-            createError() = "10-bit lossless is not wired (P4-10a qindex 1..255)";
             return nullptr;
         }
     } else if (!isPinned64(cfg->width, cfg->height)) {
