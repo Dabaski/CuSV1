@@ -10,6 +10,7 @@ target_include_directories(av1_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(av1_pipeline PUBLIC av1_pixels av1_transforms av1_intra av1_motion av1_entropy av1_rdo av1_analysis av1_rc av1_utility av1_filters)
 
 add_executable(av1_l6_pipeline_tests tests/test_harness.cpp tests/test_pipeline.cpp
+                                 tests/test_intra_fast_cost_golden.cpp
                                  tests/test_fs3_emission.cpp tests/test_picops.cpp
                                  tests/test_src_ops.cpp tests/test_coding_loop_helpers.cpp
                                  tests/test_pd_helpers.cpp tests/test_md_core.cpp
