@@ -140,6 +140,45 @@ if (-not (Test-Path $tenObu) -or (Get-Item $tenObu).Length -eq 0) {
 }
 Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes")
 
+# Every accepted 8-bit keyframe residue class (minimum geometry per class):
+# split-safe {0,16,32,48} x same, or 64x64-leaf {0,40,48,56} x same.
+$residues = @(0, 16, 32, 40, 48, 56)
+$residueObus = New-Object System.Collections.Generic.List[string]
+foreach ($rw in $residues) {
+    foreach ($rh in $residues) {
+        $splitOk = (($rw -eq 0) -or ($rw -eq 16) -or ($rw -eq 32) -or ($rw -eq 48)) -and
+                    (($rh -eq 0) -or ($rh -eq 16) -or ($rh -eq 32) -or ($rh -eq 48))
+        $leafOk  = (($rw -eq 0) -or ($rw -eq 40) -or ($rw -eq 48) -or ($rw -eq 56)) -and
+                    (($rh -eq 0) -or ($rh -eq 40) -or ($rh -eq 48) -or ($rh -eq 56))
+        if (-not ($splitOk -or $leafOk)) { continue }
+        $W = if ($rw -eq 0) { 64 } else { $rw }
+        $H = if ($rh -eq 0) { 64 } else { $rh }
+        $resY4m = Join-Path $scratch ("res_" + $W + "x" + $H + ".y4m")
+        $resBytes = New-Object System.Collections.Generic.List[byte]
+        $resBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W" + $W + " H" + $H + " F30:1 Ip A1:1 C420`nFRAME`n"))
+        for ($r = 0; $r -lt $H; $r++) {
+            for ($c = 0; $c -lt $W; $c++) { $resBytes.Add([byte](($c * 3 + $r * 5 + 11) -band 255)) }
+        }
+        for ($r = 0; $r -lt $H / 2; $r++) {
+            for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](($c * 7 + $r * 3 + 29) -band 255)) }
+        }
+        for ($r = 0; $r -lt $H / 2; $r++) {
+            for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](255 - (($c * 7 + $r * 3 + 29) -band 255))) }
+        }
+        [IO.File]::WriteAllBytes($resY4m, $resBytes.ToArray())
+        $resObu = Join-Path $scratch ("res_" + $W + "x" + $H + ".obu")
+        $resOut = & $CliPath -i $resY4m -o $resObu --qp 100 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail ("residue-class " + $W + "x" + $H + " encode exit " + $LASTEXITCODE + ": " + ($resOut -join " "))
+        }
+        if (-not (Test-Path $resObu) -or (Get-Item $resObu).Length -eq 0) {
+            Write-Fail ("residue-class " + $W + "x" + $H + " .obu output missing or empty")
+        }
+        $residueObus.Add($resObu)
+    }
+}
+Write-Output ("enc residue classes: " + $residueObus.Count + " files")
+
 # ---- fixture identity (shared by both modes) -------------------------------
 $magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
 $magicText = [Text.Encoding]::ASCII.GetString($magic)
@@ -161,7 +200,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @($obuPath, $ivfPath, $ldpObu, $tenObu)) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu) + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
