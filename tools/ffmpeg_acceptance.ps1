@@ -151,33 +151,72 @@ foreach ($rw in $residues) {
         $leafOk  = (($rw -eq 0) -or ($rw -eq 40) -or ($rw -eq 48) -or ($rw -eq 56)) -and
                     (($rh -eq 0) -or ($rh -eq 40) -or ($rh -eq 48) -or ($rh -eq 56))
         if (-not ($splitOk -or $leafOk)) { continue }
-        $W = if ($rw -eq 0) { 64 } else { $rw }
-        $H = if ($rh -eq 0) { 64 } else { $rh }
-        $resY4m = Join-Path $scratch ("res_" + $W + "x" + $H + ".y4m")
-        $resBytes = New-Object System.Collections.Generic.List[byte]
-        $resBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W" + $W + " H" + $H + " F30:1 Ip A1:1 C420`nFRAME`n"))
-        for ($r = 0; $r -lt $H; $r++) {
-            for ($c = 0; $c -lt $W; $c++) { $resBytes.Add([byte](($c * 3 + $r * 5 + 11) -band 255)) }
+        $W0 = if ($rw -eq 0) { 64 } else { $rw }
+        $H0 = if ($rh -eq 0) { 64 } else { $rh }
+        foreach ($step in @(0, 64)) {
+            $W = $W0 + $step
+            $H = $H0 + $step
+            $resY4m = Join-Path $scratch ("res_" + $W + "x" + $H + ".y4m")
+            $resBytes = New-Object System.Collections.Generic.List[byte]
+            $resBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W" + $W + " H" + $H + " F30:1 Ip A1:1 C420`nFRAME`n"))
+            for ($r = 0; $r -lt $H; $r++) {
+                for ($c = 0; $c -lt $W; $c++) { $resBytes.Add([byte](($c * 3 + $r * 5 + 11) -band 255)) }
+            }
+            for ($r = 0; $r -lt $H / 2; $r++) {
+                for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](($c * 7 + $r * 3 + 29) -band 255)) }
+            }
+            for ($r = 0; $r -lt $H / 2; $r++) {
+                for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](255 - (($c * 7 + $r * 3 + 29) -band 255))) }
+            }
+            [IO.File]::WriteAllBytes($resY4m, $resBytes.ToArray())
+            $resObu = Join-Path $scratch ("res_" + $W + "x" + $H + ".obu")
+            $resOut = & $CliPath -i $resY4m -o $resObu --qp 100 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Fail ("residue-class " + $W + "x" + $H + " encode exit " + $LASTEXITCODE + ": " + ($resOut -join " "))
+            }
+            if (-not (Test-Path $resObu) -or (Get-Item $resObu).Length -eq 0) {
+                Write-Fail ("residue-class " + $W + "x" + $H + " .obu output missing or empty")
+            }
+            $residueObus.Add($resObu)
         }
-        for ($r = 0; $r -lt $H / 2; $r++) {
-            for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](($c * 7 + $r * 3 + 29) -band 255)) }
-        }
-        for ($r = 0; $r -lt $H / 2; $r++) {
-            for ($c = 0; $c -lt $W / 2; $c++) { $resBytes.Add([byte](255 - (($c * 7 + $r * 3 + 29) -band 255))) }
-        }
-        [IO.File]::WriteAllBytes($resY4m, $resBytes.ToArray())
-        $resObu = Join-Path $scratch ("res_" + $W + "x" + $H + ".obu")
-        $resOut = & $CliPath -i $resY4m -o $resObu --qp 100 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            Write-Fail ("residue-class " + $W + "x" + $H + " encode exit " + $LASTEXITCODE + ": " + ($resOut -join " "))
-        }
-        if (-not (Test-Path $resObu) -or (Get-Item $resObu).Length -eq 0) {
-            Write-Fail ("residue-class " + $W + "x" + $H + " .obu output missing or empty")
-        }
-        $residueObus.Add($resObu)
     }
 }
 Write-Output ("enc residue classes: " + $residueObus.Count + " files")
+
+# Lossless proofs: 64x64 mono one frame and 64x64 4:2:0 two-frame all-intra.
+$llMonoY4m = Join-Path $scratch 'll_mono64.y4m'
+$llMono = New-Object System.Collections.Generic.List[byte]
+$llMono.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono`nFRAME`n"))
+for ($i = 0; $i -lt 64 * 64; $i++) { $llMono.Add([byte](($i * 3 + 7) -band 255)) }
+[IO.File]::WriteAllBytes($llMonoY4m, $llMono.ToArray())
+$llMonoObu = Join-Path $scratch 'll_mono64.obu'
+$llMonoOut = & $CliPath -i $llMonoY4m -o $llMonoObu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless mono encode exit " + $LASTEXITCODE + ": " + ($llMonoOut -join " "))
+}
+
+$ll2Y4m = Join-Path $scratch 'll_2f.y4m'
+$ll2 = New-Object System.Collections.Generic.List[byte]
+$ll2.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`n"))
+for ($f = 0; $f -lt 2; $f++) {
+    $ll2.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $ll2.Add([byte](($c * 3 + $r * 5 + $f * 7) -band 255)) }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) { $ll2.Add([byte](($c * 7 + $r * 3 + $f * 5) -band 255)) }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) { $ll2.Add([byte](255 - (($c * 7 + $r * 3 + $f * 5) -band 255))) }
+    }
+}
+[IO.File]::WriteAllBytes($ll2Y4m, $ll2.ToArray())
+$ll2Obu = Join-Path $scratch 'll_2f.obu'
+$ll2Out = & $CliPath -i $ll2Y4m -o $ll2Obu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless 2-frame encode exit " + $LASTEXITCODE + ": " + ($ll2Out -join " "))
+}
+Write-Output ("enc lossless: mono " + (Get-Item $llMonoObu).Length + " bytes, 2-frame " + (Get-Item $ll2Obu).Length + " bytes")
 
 # ---- fixture identity (shared by both modes) -------------------------------
 $magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
@@ -200,7 +239,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu) + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu) + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
