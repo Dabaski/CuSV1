@@ -68,6 +68,78 @@ $obuSize = (Get-Item $obuPath).Length
 $ivfSize = (Get-Item $ivfPath).Length
 Write-Output ("enc: .obu " + $obuSize + " bytes, .ivf " + $ivfSize + " bytes")
 
+# Extra 8-bit low-delay P proof: 4 frames, 25 fps, qp50, explicit level40 and
+# SPS max 128x64.
+$ldpY4m = Join-Path $scratch 'ldp25_qp50.y4m'
+$ldpBytes = New-Object System.Collections.Generic.List[byte]
+$ldpBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F25:1 Ip A1:1 C420`n"))
+for ($f = 0; $f -lt 4; $f++) {
+    $ldpBytes.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $ldpBytes.Add([byte](($c * 3 + $r * 5 + $f * 7) -band 255)) }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            $uv = ($c * 7 + $r * 3 + $f * 5) -band 255
+            $ldpBytes.Add([byte]$uv)
+        }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            $uv = ($c * 7 + $r * 3 + $f * 5) -band 255
+            $ldpBytes.Add([byte](255 - $uv))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($ldpY4m, $ldpBytes.ToArray())
+$ldpObu = Join-Path $scratch 'ldp25_qp50.obu'
+$ldpOut = & $CliPath -i $ldpY4m -o $ldpObu --gop 4 --qp 50 --level 40 --sps-max 128x64 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpOut -join " "))
+}
+if (-not (Test-Path $ldpObu) -or (Get-Item $ldpObu).Length -eq 0) {
+    Write-Fail 'low-delay P .obu output missing or empty'
+}
+
+# Extra 10-bit all-intra multi-frame proof: 2 frames of 128x128.
+$tenY4m = Join-Path $scratch 'ten10_2f.y4m'
+$tenBytes = New-Object System.Collections.Generic.List[byte]
+$tenBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p10`n"))
+for ($f = 0; $f -lt 2; $f++) {
+    $tenBytes.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $v = ($c * 5 + $r * 3 + $f * 11) -band 1023
+            $tenBytes.Add([byte]($v -band 255))
+            $tenBytes.Add([byte](($v -shr 8) -band 3))
+        }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) {
+            $v = ($c * 7 + $r * 5 + $f * 13) -band 1023
+            $tenBytes.Add([byte]($v -band 255))
+            $tenBytes.Add([byte](($v -shr 8) -band 3))
+        }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) {
+            $v = ($c * 11 + $r * 7 + $f * 17) -band 1023
+            $tenBytes.Add([byte]($v -band 255))
+            $tenBytes.Add([byte](($v -shr 8) -band 3))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($tenY4m, $tenBytes.ToArray())
+$tenObu = Join-Path $scratch 'ten10_2f.obu'
+$tenOut = & $CliPath -i $tenY4m -o $tenObu --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit multi-frame encode exit " + $LASTEXITCODE + ": " + ($tenOut -join " "))
+}
+if (-not (Test-Path $tenObu) -or (Get-Item $tenObu).Length -eq 0) {
+    Write-Fail '10-bit multi-frame .obu output missing or empty'
+}
+Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes")
+
 # ---- fixture identity (shared by both modes) -------------------------------
 $magic = [IO.File]::ReadAllBytes($ivfPath)[0..3]
 $magicText = [Text.Encoding]::ASCII.GetString($magic)
@@ -89,7 +161,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @($obuPath, $ivfPath)) {
+foreach ($f in @($obuPath, $ivfPath, $ldpObu, $tenObu)) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
