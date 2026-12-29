@@ -1744,6 +1744,121 @@ TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
     CHECK(!plevel.empty());
 }
 
+TEST_CASE("Checkpoint 1: C ABI keyframes cover every accepted residue class") {
+    const int residues[6] = {0, 16, 32, 40, 48, 56};
+    const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };
+    const auto leafOk = [](int r) { return r == 0 || r == 40 || r == 48 || r == 56; };
+    int cases = 0;
+    for (int rw : residues) {
+        for (int rh : residues) {
+            if (!((splitOk(rw) && splitOk(rh)) || (leafOk(rw) && leafOk(rh)))) continue;
+            const int W = rw == 0 ? 64 : rw;
+            const int H = rh == 0 ? 64 : rh;
+            CAPTURE(W);
+            CAPTURE(H);
+            std::vector<std::uint8_t> y((std::size_t)W * H), u((std::size_t)(W / 2) * (H / 2)),
+                v((std::size_t)(W / 2) * (H / 2));
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c)
+                    y[(std::size_t)r * W + c] = static_cast<std::uint8_t>((c * 3 + r * 5 + 11) & 255);
+            for (int r = 0; r < H / 2; ++r)
+                for (int c = 0; c < W / 2; ++c) {
+                    const std::uint8_t uv =
+                        static_cast<std::uint8_t>((c * 7 + r * 3 + 29) & 255);
+                    u[(std::size_t)r * (W / 2) + c] = uv;
+                    v[(std::size_t)r * (W / 2) + c] = static_cast<std::uint8_t>(255 - uv);
+                }
+            Av1GpuCfg cfg{};
+            cfg.width = W;
+            cfg.height = H;
+            cfg.fps_num = 30;
+            cfg.fps_den = 1;
+            cfg.qp = 100;
+            cfg.gop_size = 1;
+            cfg.chroma = AV1_GPU_CHROMA_420;
+            cfg.bit_depth = 8;
+            Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+            REQUIRE(enc != nullptr);
+            const int strides[3] = {W, W / 2, W / 2};
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, 0),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = -1;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK(size > 0);
+            CHECK_EQ(pts, 0);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int recW = 0, recH = 0;
+            REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &recW, &recH), AV1_GPU_ENC_OK);
+            CHECK_EQ(recW, W);
+            CHECK_EQ(recH, H);
+            av1_gpu_enc_destroy(enc);
+            ++cases;
+        }
+    }
+    CHECK(cases == 28);
+}
+
+TEST_CASE("Checkpoint 1: lossless mono single and two-frame keyframes reconstruct exactly") {
+    std::vector<std::uint8_t> y0(64 * 64), y1(64 * 64);
+    for (int i = 0; i < 64 * 64; ++i) {
+        y0[(std::size_t)i] = static_cast<std::uint8_t>((i * 3 + 7) & 255);
+        y1[(std::size_t)i] = static_cast<std::uint8_t>((i * 5 + 19) & 255);
+    }
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_MONO;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    const int strides[3] = {64, 0, 0};
+    REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y0.data(), nullptr, nullptr, strides, 0),
+               AV1_GPU_ENC_OK);
+    std::uint8_t* buf = nullptr;
+    std::size_t size = 0;
+    int64_t pts = -1;
+    REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+    CHECK(size > 0);
+    const uint8_t* ry = nullptr;
+    const uint8_t* ru = nullptr;
+    const uint8_t* rv = nullptr;
+    int rw = 0, rh = 0;
+    REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+    REQUIRE_EQ(rw, 64);
+    REQUIRE_EQ(rh, 64);
+    CHECK(std::memcmp(ry, y0.data(), y0.size()) == 0);
+    av1_gpu_enc_destroy(enc);
+
+    cfg.gop_size = 0;  // all-intra multi-frame
+    enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    for (int f = 0; f < 2; ++f) {
+        const std::vector<std::uint8_t>& src = f == 0 ? y0 : y1;
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, src.data(), nullptr, nullptr, strides, f),
+                   AV1_GPU_ENC_OK);
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        int rw2 = 0, rh2 = 0;
+        const uint8_t* ry2 = nullptr;
+        const uint8_t* ru2 = nullptr;
+        const uint8_t* rv2 = nullptr;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry2, &ru2, &rv2, &rw2, &rh2), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw2, 64);
+        REQUIRE_EQ(rh2, 64);
+        CHECK(std::memcmp(ry2, src.data(), src.size()) == 0);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("P4-10: C ABI 10-bit all-intra multi-frame queues complete frames") {
     const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
     REQUIRE(raw.size() == 49152u);
