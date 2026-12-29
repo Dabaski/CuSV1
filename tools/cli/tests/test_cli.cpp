@@ -749,14 +749,14 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
             {"10-bit gop 2 (low-delay P)", [](Av1GpuCfg* c) { c->gop_size = 2; }},
             {"10-bit tile_cols_log2 1", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
             {"10-bit tile_rows_log2 1", [](Av1GpuCfg* c) { c->tile_rows_log2 = 1; }},
-            {"10-bit 128x96 (not multiple of 64)",
-             [](Av1GpuCfg* c) { c->height = 96; }},
-            {"10-bit 96x128 (not multiple of 64)",
-             [](Av1GpuCfg* c) { c->width = 96; }},
-            {"10-bit 128x32 (not multiple of 64)",
-             [](Av1GpuCfg* c) { c->height = 32; }},
-            {"10-bit 32x32 (not multiple of 64)",
-             [](Av1GpuCfg* c) { c->width = 32; c->height = 32; }},
+            {"10-bit 72x128 (invalid grid residue)",
+             [](Av1GpuCfg* c) { c->width = 72; }},
+            {"10-bit 128x24 (invalid grid residue)",
+             [](Av1GpuCfg* c) { c->height = 24; }},
+            {"10-bit 24x128 (invalid grid residue)",
+             [](Av1GpuCfg* c) { c->width = 24; }},
+            {"10-bit 8x8 (below minimum grid)",
+             [](Av1GpuCfg* c) { c->width = 8; c->height = 8; }},
         };
         for (const Bad10& b : bad10) {
             CAPTURE(std::string(b.what));
@@ -1293,10 +1293,19 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(bad);
     }
     {
-        // 10-bit geometry refusal: 128x96 is not a multiple of 64 -> exit 4.
+        // 10-bit geometry refusal: 72x64 has an invalid generic-grid residue -> exit 4.
+        const std::filesystem::path g = dir / "tenbit_72x64.y4m";
+        writeFile(g.string(), hbdY4m420p10(72, 64));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(g);
+    }
+    {
+        // 10-bit partial-edge keyframe 128x96 is accepted on the generic grid.
         const std::filesystem::path g = dir / "tenbit_128x96.y4m";
         writeFile(g.string(), hbdY4m420p10(128, 96));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 0);
+        CHECK(std::filesystem::exists(outObu));
+        std::filesystem::remove(outObu);
         std::filesystem::remove(g);
     }
     {

@@ -93,17 +93,59 @@ std::vector<std::uint8_t> leBytes(const std::vector<std::uint16_t>& y,
 
 }  // namespace
 
-TEST_CASE("P4-10: HBD keyframe geometry gate (full-SB multiple-of-64 only)") {
+TEST_CASE("P4-10: HBD keyframe geometry gate (generic keyframe grid)") {
     CHECK(pipeline::keyframeHbdGeometryValid(64, 64));
     CHECK(pipeline::keyframeHbdGeometryValid(128, 128));
     CHECK(pipeline::keyframeHbdGeometryValid(192, 128));
     CHECK(pipeline::keyframeHbdGeometryValid(4096, 4096));
     CHECK(pipeline::keyframeHbdGeometryValid(128, 64));
-    CHECK_FALSE(pipeline::keyframeHbdGeometryValid(176, 144));
-    CHECK_FALSE(pipeline::keyframeHbdGeometryValid(128, 32));
+    CHECK(pipeline::keyframeHbdGeometryValid(176, 144));
+    CHECK(pipeline::keyframeHbdGeometryValid(128, 32));
     CHECK_FALSE(pipeline::keyframeHbdGeometryValid(72, 64));
-    CHECK_FALSE(pipeline::keyframeHbdGeometryValid(48, 48));
+    CHECK(pipeline::keyframeHbdGeometryValid(48, 48));
     CHECK_FALSE(pipeline::keyframeHbdGeometryValid(0, 0));
+}
+
+TEST_CASE("P4-10: partial-edge 10-bit keyframe walk is deterministic and bounded") {
+    const int W = 176, H = 144, cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> y((std::size_t)W * H), u((std::size_t)cw * ch),
+        v((std::size_t)cw * ch);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c)
+            y[(std::size_t)r * W + c] = (std::uint16_t)((c * 7 + r * 11 + 64) & 1023);
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            u[(std::size_t)r * cw + c] = (std::uint16_t)((c * 13 + r * 5 + 200) & 1023);
+            v[(std::size_t)r * cw + c] = (std::uint16_t)(1023 - u[(std::size_t)r * cw + c]);
+        }
+    auto run = [&](std::vector<std::uint16_t>* recY, std::vector<std::uint16_t>* recU,
+                    std::vector<std::uint16_t>* recV) {
+        recY->assign((std::size_t)W * H, 0);
+        recU->assign((std::size_t)cw * ch, 0);
+        recV->assign((std::size_t)cw * ch, 0);
+        std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
+        entropy::AomWriter w{};
+        entropy::EcFrameContext fc{};
+        entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        w.ec.buf = tile.data();
+        pipeline::encodeFrameKeyframeGridHbd10Q(
+            y.data(), recY->data(), u.data(), v.data(), recU->data(), recV->data(), W, H, 100,
+            &w, &fc, &naY, &naU, &naV);
+        tile.resize((std::size_t)w.pos);
+        return tile;
+    };
+    std::vector<std::uint16_t> ry1, ru1, rv1, ry2, ru2, rv2;
+    const std::vector<std::uint8_t> t1 = run(&ry1, &ru1, &rv1);
+    const std::vector<std::uint8_t> t2 = run(&ry2, &ru2, &rv2);
+    REQUIRE(t1.size() > 0u);
+    CHECK(t1 == t2);
+    for (std::uint16_t s : ry1) CHECK(s <= 1023);
+    for (std::uint16_t s : ru1) CHECK(s <= 1023);
+    for (std::uint16_t s : rv1) CHECK(s <= 1023);
+    CHECK(ry1 != std::vector<std::uint16_t>((std::size_t)W * H, 0));
 }
 
 TEST_CASE("P4-10: 10-bit flat-512 input reconstructs exactly (DC fallback 512, eob 0)") {

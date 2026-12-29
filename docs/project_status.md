@@ -35,6 +35,11 @@ GREEN: `P4-9:*` 4 cases / 467 assertions; 176x144 lossless CLI stream decoded by
 The keyframe arm uses the generic lossless keyframe walk (`encodeFrameKeyframeGridQ`), and `encodeFrameInterQ` has a lossless branch that applies 4x4 WHT TUs after real inter prediction (luma 64x64, chroma 32x32) with proper `odEcStopEncode`/`interCdfEndCarryFrame` cleanup.
 RED: `P4-6 F1: lossless low-delay P session reconstructs exactly` failed at test_cli.cpp(1760) with `REQUIRE(enc != nullptr)` before the refusal was lifted; an intermediate build returned `-4` because the early lossless return skipped writer cleanup, which was fixed.
 GREEN: new test 1 case / 41 assertions; q0 4-frame low-delay P CLI stream (16,715 bytes) decoded by libdav1d byte-identically to source (24,576 bytes, 0 error bytes); full av1_cli_tests 42/42 cases, 948,783 assertions; full av1_l6_pipeline_tests 571/571 cases, 1,142,408 assertions; full Release CTest 25/25 in 221.33 s.
+- Checkpoint 1 partial-edge 10-bit keyframes (2026-12-29): `keyframeHbdGeometryValid` now uses the generic keyframe grid predicate; `encodeFrameKeyframeGridHbd10Q` uses the recursive 64x64/16x16 leaf walk with visible-extent loops and correct partition-context update order `(mi_row, mi_col)`.
+The existing 128x128 10-bit artifact remains byte-identical.
+RED/GREEN: the initial mixed-tree implementation failed external decode because the recursive node passed `(px/4, py/4)` instead of `(py/4, px/4)` to `updatePartitionContextFull`; after the fix all probed 10-bit sizes decode.
+Measured: `P4-10:*` 4 cases / 155,675 assertions; CLI 10-bit 128x96, 176x144, 128x32, 48x48, 80x64 etc.
+encode exit 0 and ffmpeg/libdav1d decode exit 0; decoded raw equals encoder recon for 128x80, 176x144 and 192x96; full `av1_l6_pipeline_tests` 572/572 cases, 1,180,427 assertions; full Release CTest 25/25 in 224.16 s; full Debug ASan CTest 25/25 in 834.62 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

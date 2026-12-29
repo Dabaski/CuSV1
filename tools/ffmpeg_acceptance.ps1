@@ -178,7 +178,8 @@ if (-not (Test-Path $tenObu) -or (Get-Item $tenObu).Length -eq 0) {
 }
 $tenExtraObus = New-Object System.Collections.Generic.List[string]
 $tenCases = @(
-    @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2)
+    @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2),
+    @(128, 96, 1), @(176, 144, 1)
 )
 foreach ($tc in $tenCases) {
     $tw = $tc[0]; $th = $tc[1]; $tf = $tc[2]
