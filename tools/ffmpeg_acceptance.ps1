@@ -25,6 +25,36 @@ $ErrorActionPreference = 'Stop'
 
 function Write-Fail([string]$msg) { Write-Output ("FAIL: " + $msg); exit 1 }
 
+function Write-TenBitY4m([string]$path, [int]$w, [int]$h, [int]$frames) {
+    $list = New-Object System.Collections.Generic.List[byte]
+    $list.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W" + $w + " H" + $h + " F30:1 Ip A1:1 C420p10`n"))
+    for ($f = 0; $f -lt $frames; $f++) {
+        $list.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+        for ($r = 0; $r -lt $h; $r++) {
+            for ($c = 0; $c -lt $w; $c++) {
+                $v = ($c * 5 + $r * 3 + $f * 11) -band 1023
+                $list.Add([byte]($v -band 255))
+                $list.Add([byte](($v -shr 8) -band 3))
+            }
+        }
+        for ($r = 0; $r -lt $h / 2; $r++) {
+            for ($c = 0; $c -lt $w / 2; $c++) {
+                $v = ($c * 7 + $r * 5 + $f * 13) -band 1023
+                $list.Add([byte]($v -band 255))
+                $list.Add([byte](($v -shr 8) -band 3))
+            }
+        }
+        for ($r = 0; $r -lt $h / 2; $r++) {
+            for ($c = 0; $c -lt $w / 2; $c++) {
+                $v = ($c * 11 + $r * 7 + $f * 17) -band 1023
+                $list.Add([byte]($v -band 255))
+                $list.Add([byte](($v -shr 8) -band 3))
+            }
+        }
+    }
+    [IO.File]::WriteAllBytes($path, $list.ToArray())
+}
+
 # ---- usage ----------------------------------------------------------------
 if (-not (Test-Path $CliPath)) { Write-Fail ("CLI not found: " + $CliPath) }
 
@@ -138,7 +168,25 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $tenObu) -or (Get-Item $tenObu).Length -eq 0) {
     Write-Fail '10-bit multi-frame .obu output missing or empty'
 }
-Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes")
+$tenExtraObus = New-Object System.Collections.Generic.List[string]
+$tenCases = @(
+    @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2)
+)
+foreach ($tc in $tenCases) {
+    $tw = $tc[0]; $th = $tc[1]; $tf = $tc[2]
+    $ty4m = Join-Path $scratch ("ten_" + $tw + "x" + $th + "_" + $tf + "f.y4m")
+    Write-TenBitY4m $ty4m $tw $th $tf
+    $tobu = Join-Path $scratch ("ten_" + $tw + "x" + $th + "_" + $tf + "f.obu")
+    $tout = & $CliPath -i $ty4m -o $tobu --qp 100 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail ("10-bit extra " + $tw + "x" + $th + " exit " + $LASTEXITCODE + ": " + ($tout -join " "))
+    }
+    if (-not (Test-Path $tobu) -or (Get-Item $tobu).Length -eq 0) {
+        Write-Fail ("10-bit extra " + $tw + "x" + $th + " output missing or empty")
+    }
+    $tenExtraObus.Add($tobu)
+}
+Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes, 10-bit size/multi extras " + $tenExtraObus.Count + " files")
 
 # Every accepted 8-bit keyframe residue class (minimum geometry per class):
 # split-safe {0,16,32,48} x same, or 64x64-leaf {0,40,48,56} x same.
@@ -258,7 +306,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
