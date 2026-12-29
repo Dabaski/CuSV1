@@ -22,6 +22,20 @@ TEST_CASE("ptx exposes one entry point for the add kernel") {
     CHECK(gpurt::ptxEntryNames(*ptx).size() == 1);
 }
 
+TEST_CASE("compileToPtx caches identical source and architecture") {
+    const std::string src =
+        "extern \"C\" __global__ void cache_probe(int* out) { out[0] = 7; }\n";
+    const std::size_t before = gpurt::ptxCacheSize();
+    const auto first = gpurt::compileToPtx(src, "compute_61");
+    REQUIRE(first.has_value());
+    const std::size_t afterFirst = gpurt::ptxCacheSize();
+    CHECK(afterFirst == before + 1);
+    const auto second = gpurt::compileToPtx(src, "compute_61");
+    REQUIRE(second.has_value());
+    CHECK(*first == *second);
+    CHECK(gpurt::ptxCacheSize() == afterFirst);
+}
+
 TEST_CASE("add kernel executes on the gpu") {
     if (gpurt::deviceCount() == 0) {
         MESSAGE("SKIP: no CUDA device");

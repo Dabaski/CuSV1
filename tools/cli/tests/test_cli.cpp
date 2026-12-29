@@ -21,11 +21,14 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <cusv1/av1_gpu_enc.h>
+#include <cuda.h>
 
 #include "cli.h"
+#include "gpurt.h"
 #include "ivf_writer.h"
 #include "y4m_reader.h"
 
@@ -709,7 +712,6 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
             {"10-bit chroma 2 (4:2:2)", [](Av1GpuCfg* c) { c->chroma = 2; }},
             {"10-bit mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
             {"10-bit qp 0 (lossless)", [](Av1GpuCfg* c) { c->qp = 0; }},
-            {"10-bit gop 0 (all-intra multi)", [](Av1GpuCfg* c) { c->gop_size = 0; }},
             {"10-bit gop 2 (low-delay P)", [](Av1GpuCfg* c) { c->gop_size = 2; }},
             {"10-bit tile_cols_log2 1", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
             {"10-bit tile_rows_log2 1", [](Av1GpuCfg* c) { c->tile_rows_log2 = 1; }},
@@ -777,6 +779,91 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         CHECK(rv == nullptr);
         av1_gpu_enc_destroy(mono);
     }
+}
+
+TEST_CASE("FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional CUstream") {
+    if (gpurt::deviceCount() == 0) {
+        MESSAGE("SKIP: no CUDA device");
+        return;
+    }
+    REQUIRE(cuInit(0) == CUDA_SUCCESS);
+    CUdevice dev = 0;
+    REQUIRE(cuDeviceGet(&dev, 0) == CUDA_SUCCESS);
+    CUcontext ext = nullptr;
+    REQUIRE(cuCtxCreate(&ext, CU_CTX_SCHED_AUTO, dev) == CUDA_SUCCESS);
+    CUstream extStream = nullptr;
+    REQUIRE(cuStreamCreate(&extStream, CU_STREAM_NON_BLOCKING) == CUDA_SUCCESS);
+    CUcontext previous = nullptr;
+    REQUIRE(cuCtxGetCurrent(&previous) == CUDA_SUCCESS);
+
+    Av1GpuCfg bad;
+    std::memset(&bad, 0, sizeof(bad));
+    bad.width = 64;
+    bad.height = 64;
+    bad.qp = 100;
+    bad.gop_size = 1;
+    bad.chroma = AV1_GPU_CHROMA_420;
+    bad.bit_depth = 8;
+    bad.cuda_stream = (void*)extStream;
+    CHECK(av1_gpu_enc_create(&bad) == nullptr);
+    CHECK(std::string(av1_gpu_enc_last_create_error()).find("cuda_stream") != std::string::npos);
+
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.cuda_context = (void*)ext;
+    cfg.cuda_stream = (void*)extStream;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+
+    const std::vector<std::uint8_t> y = cs4Y();
+    const std::vector<std::uint8_t> u = cs4U();
+    const std::vector<std::uint8_t> v = cs4V();
+    const int strides[3] = {64, 32, 32};
+    std::vector<std::uint8_t> artifact;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_color32.obu", &artifact));
+    int sendRet = -999;
+    int recvRet = -999;
+    int64_t gotPts = -1;
+    std::vector<std::uint8_t> got;
+    // FFmpeg may init on one thread and encode/close on another. gpurt's
+    // adoption scope is per operation on the calling thread and must not be
+    // shared across threads.
+    std::thread worker([&]() {
+        sendRet = av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, 0);
+        if (sendRet == AV1_GPU_ENC_OK) {
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            recvRet = av1_gpu_enc_receive_packet(enc, &buf, &size, &pts);
+            if (recvRet == AV1_GPU_ENC_OK) {
+                got.assign(buf, buf + size);
+                gotPts = pts;
+            }
+        }
+        av1_gpu_enc_destroy(enc);
+    });
+    worker.join();
+    CHECK_EQ(sendRet, AV1_GPU_ENC_OK);
+    CHECK_EQ(recvRet, AV1_GPU_ENC_OK);
+    CHECK_EQ(gotPts, 0);
+    REQUIRE(got.size() == artifact.size());
+    for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
+
+    CUcontext after = nullptr;
+    REQUIRE(cuCtxGetCurrent(&after) == CUDA_SUCCESS);
+    CHECK(after == previous);
+    CUcontext own = gpurt::context();
+    CHECK(own != ext);
+    cuStreamDestroy(extStream);
+    cuCtxDestroy(ext);
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,7 +1207,7 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(g);
     }
     {
-        // 10-bit multi-frame / low-delay P refused at create -> exit 4.
+        // 10-bit all-intra multi-frame is accepted; low-delay P is still refused.
         std::vector<std::uint8_t> two = hbdY4m420p10(128, 128);
         const std::string fr = "FRAME\n";
         two.insert(two.end(), fr.begin(), fr.end());
@@ -1128,7 +1215,10 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         two.insert(two.end(), raw.begin(), raw.end());
         const std::filesystem::path g = dir / "tenbit_two.y4m";
         writeFile(g.string(), two);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        const std::filesystem::path out10multi = dir / "tenbit_two.obu";
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", out10multi.string()}), 0);
+        CHECK(std::filesystem::exists(out10multi));
+        std::filesystem::remove(out10multi);
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string(), "--gop",
                          "2"}),
                  4);
@@ -1301,6 +1391,61 @@ TEST_CASE("P4-6 F0: C ABI multi-frame all-intra session == structural_f0_4frame.
     av1_gpu_enc_destroy(enc);
 }
 
+TEST_CASE("FFmpeg Phase 1: multi-frame C ABI queues sends before receives in PTS order") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    std::vector<std::uint8_t> artifact;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f0_4frame.obu",
+                     &artifact));
+
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 0; // all-intra multi-frame
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+
+    // Queue every send before receiving anything.
+    for (int f = 0; f < 4; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, ys[(size_t)f].data(), us[(size_t)f].data(),
+                                          vs[(size_t)f].data(), nullptr, (int64_t)(100 + f)),
+                   AV1_GPU_ENC_OK);
+    }
+    std::vector<std::uint8_t> joined;
+    for (int f = 0; f < 4; ++f) {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK_EQ(pts, (int64_t)(100 + f));
+        REQUIRE(size > 0);
+        joined.insert(joined.end(), buf, buf + size);
+    }
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+    }
+    REQUIRE(joined.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i)
+        CHECK_EQ((int)joined[i], (int)artifact[i]);
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0), AV1_GPU_ENC_OK);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 // P4-6 F0: CLI 4-frame y4m -> all-intra multi-frame .obu == committed
 // structural_f0_4frame.obu, --recon == committed f0_4frame_recon.raw (24,576 B
 // = 4 frames), .ivf = DKIF/AV01 with frameCount 4 and one IVF frame per TU.
@@ -1437,6 +1582,50 @@ TEST_CASE("P4-6 F1: C ABI low-delay P session (gop_size=4) == structural_f1_4fra
              AV1_GPU_ENC_ERR_STATE);
     CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0),
              AV1_GPU_ENC_ERR_STATE);
+    av1_gpu_enc_destroy(enc);
+}
+
+TEST_CASE("P4-10: C ABI 10-bit all-intra multi-frame queues complete frames") {
+    const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+    REQUIRE(raw.size() == 49152u);
+    const std::uint8_t* y = raw.data();
+    const std::uint8_t* u = raw.data() + 32768;
+    const std::uint8_t* v = raw.data() + 40960;
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 128;
+    cfg.height = 128;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 0; // all-intra multi-frame
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 10;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y, u, v, nullptr, 101), AV1_GPU_ENC_OK);
+    REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y, u, v, nullptr, 102), AV1_GPU_ENC_OK);
+    for (int i = 0; i < 2; ++i) {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK_EQ(pts, (int64_t)(101 + i));
+        CHECK(size > 0);
+    }
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+    }
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0), AV1_GPU_ENC_OK);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+    }
     av1_gpu_enc_destroy(enc);
 }
 

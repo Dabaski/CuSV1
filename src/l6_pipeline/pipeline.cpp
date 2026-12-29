@@ -7,7 +7,9 @@
 #include <transform_hbd.h>
 
 #include "coding_loop_helpers.h"
+#include "gpu_intra64.h"
 #include "inter_emission.h"
+#include "rc_arith.h"
 
 namespace pipeline {
 
@@ -1878,6 +1880,51 @@ void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::
                            std::uint8_t* modes, std::int32_t qindex,
                            entropy::AomWriter* w, entropy::EcFrameContext* fc,
                            entropy::DcSignLevelCoeffNa* na) {
+    encodeFrameAuto64x64QEx(src, recon, coeffs, modes, qindex, false, w, fc, na);
+}
+
+void encodeFrameAuto64x64QEx(const pixels::Plane& src, pixels::Plane& recon, std::int32_t* coeffs,
+                             std::uint8_t* modes, std::int32_t qindex, bool useGpu,
+                             entropy::AomWriter* w, entropy::EcFrameContext* fc,
+                             entropy::DcSignLevelCoeffNa* na) {
+    if (useGpu && src.width() == 64 && src.height() == 64) {
+        GpuIntra64Info gpu{};
+        if (encodeFrameAuto64x64Gpu(src, recon, coeffs, modes, qindex, &gpu)) {
+            if (w && fc) {
+                entropy::initDefaultEcFrameContext(fc, qindex);
+                entropy::odEcEncReset(&w->ec);
+                w->allow_update_cdf = 1;
+                w->pos = 0;
+            }
+            if (w && fc && na) {
+                std::uint8_t pAboveRun[64];
+                std::uint8_t pLeftRun[16];
+                std::memset(pAboveRun, INVALID_NEIGHBOR_DATA, sizeof(pAboveRun));
+                std::memset(pLeftRun, INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
+                std::int16_t scan[1024];
+                transforms::defaultScan32x32(scan);
+                entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, pAboveRun[0],
+                                         pLeftRun[0], entropy::PARTITION_NONE);
+                entropy::updatePartitionContext(pAboveRun, pLeftRun, 0, 0,
+                                                 entropy::BLOCK_64X64);
+                entropy::writeSkip(w, fc, 0, 0);
+                int topCtx = 0;
+                int leftCtx = 0;
+                entropy::getKfYModeCtx(0, static_cast<int>(intra::DC_PRED), 0,
+                                        static_cast<int>(intra::DC_PRED), &topCtx, &leftCtx);
+                entropy::writeKfLumaMode(w, fc, entropy::BLOCK_64X64,
+                                          static_cast<entropy::PredictionMode>(gpu.mode),
+                                          topCtx, leftCtx, gpu.angleDelta);
+                entropy::writeBlockCoeffs(
+                    w, fc, na, coeffs, scan, entropy::TX_64X64, entropy::BLOCK_64X64,
+                    gpu.eob, 0, 0, 1, static_cast<entropy::PredictionMode>(gpu.mode),
+                    entropy::COMPONENT_LUMA, static_cast<entropy::TxType>(gpu.txType),
+                    qindex);
+            }
+            if (w) entropy::odEcStopEncode(w);
+            return;
+        }
+    }
     const int gridW = src.width() / 64;
     const int gridH = src.height() / 64;
     // RE5: one RD-lite decision context per frame, initialized from the

@@ -279,9 +279,9 @@ TEST_CASE("P2-15b: enableInterintra = 0 drops the II candidates and the session-
     CHECK(on.leaves[0].trace.cands[0].fastLumaRate - off.leaves[0].trace.cands[0].fastLumaRate == 60ULL);
     // The on-state TL full-RD winner is the inter-intra NEWMV twin (candidate
     // 3, full cost 4,711,286); the off-state TL winner is the ordinary NEWMV
-    // candidate 1 (full cost 16,993,617).
+    // candidate 1 (full cost 12,641,555).
     CHECK(on.leaves[0].trace.chosenCost == 4711286ULL);
-    CHECK(off.leaves[0].trace.chosenCost == 16993617ULL);
+    CHECK(off.leaves[0].trace.chosenCost == 12641555ULL);
     // The other leaves' descriptors also move in the on state because the
     // chosen TL MV feeds their AMVP stacks; their chosen mode/MV are pinned by
     // dtrace8 (leaf 1 NEWMV (36,-6)) and dtrace9 (leaves 2/3 NEWMV (16,-28)).

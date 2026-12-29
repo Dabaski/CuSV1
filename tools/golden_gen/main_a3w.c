@@ -30,6 +30,10 @@ static uint8_t svtd_pixel(int index, uint32_t salt) {
 
 static uint8_t svtd_wref[SVTD_WREF_STRIDE * SVTD_WREF_DIM];
 static uint8_t svtd_wpred[SVTD_WPRED_STRIDE * SVTD_WREF_DIM];
+static uint8_t svtd_hbd8[SVTD_WREF_STRIDE * SVTD_WREF_DIM];
+static uint8_t svtd_hbd2[SVTD_WREF_STRIDE * SVTD_WREF_DIM];
+static uint16_t svtd_hpred[SVTD_WPRED_STRIDE * SVTD_WREF_DIM];
+static uint16_t svtd_hconv[SVTD_WPRED_STRIDE * SVTD_WREF_DIM];
 
 static void print_wmmat(const int32_t* m) {
     int i;
@@ -42,6 +46,14 @@ static uint32_t svtd_buf_checksum(const uint8_t* p, int stride, int w, int h) {
     int      r, c;
     for (r = 0; r < h; ++r)
         for (c = 0; c < w; ++c) chk = (chk * 16777619u) ^ p[r * stride + c];
+    return chk;
+}
+
+static uint32_t svtd_buf16_checksum(const uint16_t* p, int stride, int w, int h) {
+    uint32_t chk = 2166136261u;
+    int      r, c;
+    for (r = 0; r < h; ++r)
+        for (c = 0; c < w; ++c) chk = (chk * 16777619u) ^ (uint32_t)p[r * stride + c];
     return chk;
 }
 
@@ -585,6 +597,141 @@ int main(void) {
                 double rateF = -1.0, distF = -1.0;
                 av1_model_rd_curvfit((BlockSize)bsizes[i], sseNorm, xqr, &rateF, &distF);
                 printf("mrdc %d %.17g %.17g %.17g %.17g\n", bsizes[i], sseNorm, xqr, rateF, distF);
+            }
+        }
+    }
+
+    // ---- hbwarp: the highbd warp twin with packed 10-bit reference planes ----
+    {
+        static const int mats[6][6] = {
+            {0, 0, 65536, 0, 0, 65536},
+            {512, -256, 66000, 100, -80, 65400},
+            {-1024, 512, 65000, -200, 300, 65800},
+            {2048, -1024, 64536, 300, -400, 66200},
+            {-4096, 2048, 67000, -500, 600, 64000},
+            {8192, -4096, 63500, 700, -800, 67500},
+        };
+        static const int16_t abgd[6][4] = {
+            {0, 0, 0, 0}, {128, -96, 64, -32}, {-256, 192, -128, 96}, {384, -288, 224, -160},
+            {-512, 384, -288, 224}, {640, -480, 352, -288},
+        };
+        for (i = 0; i < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++i) {
+            const uint32_t v = ((uint32_t)svtd_pixel(i, 0x6A5Au) << 2) | ((uint32_t)svtd_pixel(i, 0x2B37u) & 3u);
+            svtd_hbd8[i] = (uint8_t)(v >> 2);
+            svtd_hbd2[i] = (uint8_t)(((v & 3u) << 6) & 0xFFu);
+            svtd_hpred[i] = 0;
+            svtd_hconv[i] = 0;
+        }
+        for (c = 0; c < 6; ++c) {
+            ConvolveParams cp;
+            int k;
+            memset(&cp, 0, sizeof(cp));
+            cp.round_0 = 3;
+            cp.round_1 = 2;
+            for (k = 0; k < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++k) svtd_hpred[k] = 0;
+            svt_av1_highbd_warp_affine_c(mats[c], svtd_hbd8, svtd_hbd2, 64, 64, SVTD_WREF_STRIDE,
+                                          SVTD_WREF_STRIDE, svtd_hpred, 0, 0, 64, 64, SVTD_WPRED_STRIDE,
+                                          0, 0, 10, &cp, abgd[c][0], abgd[c][1], abgd[c][2], abgd[c][3]);
+            printf("hbwarp %d ", c);
+            for (k = 0; k < MAX_PARAMDIM; ++k) printf("%d ", (int)mats[c][k]);
+            printf("%d %d %d %d %u\n", (int)abgd[c][0], (int)abgd[c][1], (int)abgd[c][2], (int)abgd[c][3],
+                   svtd_buf16_checksum(svtd_hpred, SVTD_WPRED_STRIDE, 64, 64));
+        }
+        {
+            ConvolveParams cp;
+            memset(&cp, 0, sizeof(cp));
+            cp.round_0 = 3;
+            cp.round_1 = 2;
+            for (i = 0; i < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++i) svtd_hpred[i] = 0;
+            svt_av1_highbd_warp_affine_c(mats[1], svtd_hbd8, svtd_hbd2, 64, 64, SVTD_WREF_STRIDE,
+                                          SVTD_WREF_STRIDE, svtd_hpred, 8, 8, 32, 32, SVTD_WPRED_STRIDE,
+                                          0, 0, 10, &cp, abgd[1][0], abgd[1][1], abgd[1][2], abgd[1][3]);
+            printf("hbwarpc 1 %u\n", svtd_buf16_checksum(svtd_hpred + 8 * SVTD_WPRED_STRIDE + 8,
+                                                           SVTD_WPRED_STRIDE, 32, 32));
+        }
+        for (c = 0; c < 3; ++c) {
+            ConvolveParams cp;
+            int k;
+            memset(&cp, 0, sizeof(cp));
+            cp.round_0 = 3;
+            cp.round_1 = 7;
+            cp.is_compound = 1;
+            cp.dst = svtd_hconv;
+            cp.dst_stride = SVTD_WPRED_STRIDE;
+            if (c == 0) {
+                cp.do_average = 0;
+            } else if (c == 1) {
+                cp.do_average = 1;
+                cp.use_jnt_comp_avg = 0;
+            } else {
+                cp.do_average = 1;
+                cp.use_jnt_comp_avg = 1;
+                cp.fwd_offset = 10;
+                cp.bck_offset = 6;
+            }
+            for (k = 0; k < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++k) {
+                svtd_hpred[k] = 0;
+                svtd_hconv[k] = (uint16_t)(24576u + (((uint32_t)svtd_pixel(k, 0x7C31u) << 6) |
+                                                     ((uint32_t)svtd_pixel(k, 0x1357u) & 63u)));
+            }
+            svt_av1_highbd_warp_affine_c(mats[2], svtd_hbd8, svtd_hbd2, 64, 64, SVTD_WREF_STRIDE,
+                                          SVTD_WREF_STRIDE, svtd_hpred, 0, 0, 64, 64, SVTD_WPRED_STRIDE,
+                                          0, 0, 10, &cp, abgd[2][0], abgd[2][1], abgd[2][2], abgd[2][3]);
+            if (c == 0) {
+                printf("hbwarp_comp %d %u\n", c, svtd_buf16_checksum(svtd_hconv, SVTD_WPRED_STRIDE, 64, 64));
+            } else {
+                printf("hbwarp_comp %d %u\n", c, svtd_buf16_checksum(svtd_hpred, SVTD_WPRED_STRIDE, 64, 64));
+            }
+        }
+        for (c = 0; c < 6; ++c) {
+            WarpedMotionParams wm;
+            ConvolveParams cp;
+            int k;
+            wm.wmtype = (c % 2) ? AFFINE : ROTZOOM;
+            for (k = 0; k < MAX_PARAMDIM; ++k) wm.wmmat[k] = mats[c][k];
+            wm.alpha = abgd[c][0];
+            wm.beta = abgd[c][1];
+            wm.gamma = abgd[c][2];
+            wm.delta = abgd[c][3];
+            wm.invalid = 0;
+            memset(&cp, 0, sizeof(cp));
+            cp.round_0 = 3;
+            cp.round_1 = 2;
+            for (k = 0; k < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++k) svtd_hpred[k] = 0;
+            highbd_warp_plane(&wm, svtd_hbd8, svtd_hbd2, 64, 64, SVTD_WREF_STRIDE, (uint8_t*)svtd_hpred,
+                               0, 0, 64, 64, SVTD_WPRED_STRIDE, 0, 0, 10, &cp);
+            printf("hbwplane %d %d", c, (int)wm.wmtype);
+            print_wmmat(wm.wmmat);
+            printf(" %u\n", svtd_buf16_checksum(svtd_hpred, SVTD_WPRED_STRIDE, 64, 64));
+        }
+        for (c = 0; c < 2; ++c) {
+            WarpedMotionParams wm;
+            ConvolveParams cp;
+            int k;
+            wm.wmtype = ROTZOOM;
+            for (k = 0; k < MAX_PARAMDIM; ++k) wm.wmmat[k] = mats[2][k];
+            wm.alpha = abgd[2][0];
+            wm.beta = abgd[2][1];
+            wm.gamma = abgd[2][2];
+            wm.delta = abgd[2][3];
+            wm.invalid = 0;
+            memset(&cp, 0, sizeof(cp));
+            cp.round_0 = 3;
+            cp.round_1 = 2;
+            if (c == 0) {
+                memset(svtd_wpred, 0, sizeof(svtd_wpred));
+                svt_av1_warp_plane(&wm, 0, 8, svtd_wref, NULL, 64, 64, SVTD_WREF_STRIDE, svtd_wpred, 0, 0,
+                                    64, 64, SVTD_WPRED_STRIDE, 0, 0, &cp);
+                printf("hwplane %d %d", c, (int)wm.wmtype);
+                print_wmmat(wm.wmmat);
+                printf(" %u\n", svtd_buf_checksum(svtd_wpred, SVTD_WPRED_STRIDE, 64, 64));
+            } else {
+                for (k = 0; k < SVTD_WREF_STRIDE * SVTD_WREF_DIM; ++k) svtd_hpred[k] = 0;
+                svt_av1_warp_plane(&wm, 1, 10, svtd_hbd8, svtd_hbd2, 64, 64, SVTD_WREF_STRIDE,
+                                    (uint8_t*)svtd_hpred, 0, 0, 64, 64, SVTD_WPRED_STRIDE, 0, 0, &cp);
+                printf("hwplane %d %d", c, (int)wm.wmtype);
+                print_wmmat(wm.wmmat);
+                printf(" %u\n", svtd_buf16_checksum(svtd_hpred, SVTD_WPRED_STRIDE, 64, 64));
             }
         }
     }

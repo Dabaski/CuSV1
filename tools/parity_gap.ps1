@@ -26,9 +26,10 @@
 #   (the repo's "composed equivalent" pattern) does NOT name-match and shows
 #   as UNMATCHED. Unmatched is therefore "no name match - verify by hand",
 #   never "proven missing". Candidates tried per reference name: verbatim;
-#   minus a trailing '_c'; each with the leading 'svt_aom_' / 'svt_' / 'aom_'
-#   prefix stripped; and the camelCase of each (e.g. svt_aom_highbd_blend_
-#   a64_hmask_16bit_c -> highbdBlendA64Hmask16bit, the documented rename).
+#   minus a trailing '_c'; each with the leading 'svt_aom_' / 'svt_av1_' /
+#   'svt_' / 'aom_' / 'av1_' prefix stripped; and the camelCase of each
+#   (e.g. svt_aom_highbd_blend_a64_hmask_16bit_c ->
+#   highbdBlendA64Hmask16bit, the documented rename).
 # - The judgement layer stays separate: the covered_fraction in
 #   coverage_areas.txt credits parks and composed equivalents that this tool
 #   cannot see. Report both; this tool does not gate anything.
@@ -293,7 +294,7 @@ function Get-Candidates([string]$name) {
     [void]$variants.Add($name)
     foreach ($b in $bases) { [void]$variants.Add($b) }
     foreach ($b in @($bases)) {
-        foreach ($p in @('svt_aom_', 'svt_', 'aom_')) {
+        foreach ($p in @('svt_aom_', 'svt_av1_', 'svt_', 'aom_', 'av1_')) {
             if ($b.StartsWith($p) -and $b.Length -gt $p.Length) { [void]$variants.Add($b.Substring($p.Length)) }
         }
     }
@@ -470,6 +471,8 @@ void svt_aom_inline_helper(int x);
         $srcCpp = @'
 void svt_aom_present_verbatim_c(int x) { (void)x; }
 void highbdBlendA64Hmask16bit(int x) { (void)x; }
+void warpAffineStyle(int x) { (void)x; }
+void kMeansStyle(int x) { (void)x; }
 void someRenamedKernel(int x) { const int t[4] = { 0x1f5, 4096, 8192, 0x2a }; (void)t; (void)x; }
 int missing_fn = 5;
 // void svt_aom_ghost_fn(int x) { int y = x; }   <- commented-out definition
@@ -502,6 +505,12 @@ struct QWidget { void svt_aom_qualified_fn() const { } };
         # T2: mechanical camelCase rename -> matched.
         $m = Find-PortMatch 'svt_aom_highbd_blend_a64_hmask_16bit_c' (Get-SrcFunctionNames $srcDir)
         & $check 'T2' 'camelCase rename candidate matched' ($null -ne $m -and $m.Name -eq 'highbdBlendA64Hmask16bit')
+
+        # T2b/T2c: the av1_ prefix is dropped by many ports as well.
+        $m = Find-PortMatch 'svt_av1_warp_affine_style_c' (Get-SrcFunctionNames $srcDir)
+        & $check 'T2b' 'svt_av1_ prefix dropped -> camelCase matched' ($null -ne $m -and $m.Name -eq 'warpAffineStyle')
+        $m = Find-PortMatch 'av1_k_means_style' (Get-SrcFunctionNames $srcDir)
+        & $check 'T2c' 'av1_ prefix dropped -> camelCase matched' ($null -ne $m -and $m.Name -eq 'kMeansStyle')
 
         # T3: absent function (src holds a bare variable, not function-like)
         # -> unmatched. Also proves a non-function identifier never matches.

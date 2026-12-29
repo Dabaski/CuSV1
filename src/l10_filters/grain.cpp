@@ -1,4 +1,4 @@
-﻿#include "grain.h"
+#include "grain.h"
 
 #include <array>
 #include <cassert>
@@ -1252,6 +1252,50 @@ void addFilmGrainRun(const AomFilmGrain* params, std::uint8_t* luma,
     }
 
     // dealloc_arrays (:1282-:1293): RAII no-op (named deviation).
+}
+
+// svt_av1_add_film_grain, enc_dec_process.c:349-415.
+void addFilmGrain(FilmGrainPicture* src, FilmGrainPicture* dst,
+                  AomFilmGrain* filmGrainPtr) {
+    std::int32_t useHighBitDepth = 0;
+    std::int32_t chromaSubsampX = 0;
+    std::int32_t chromaSubsampY = 0;
+    AomFilmGrain params = *filmGrainPtr;
+    switch (src->bit_depth) {
+    case 8:
+        params.bit_depth = 8;
+        useHighBitDepth = 0;
+        chromaSubsampX = 1;
+        chromaSubsampY = 1;
+        break;
+    case 10:
+        params.bit_depth = 10;
+        useHighBitDepth = 1;
+        chromaSubsampX = 1;
+        chromaSubsampY = 1;
+        break;
+    default:
+        params.bit_depth = 10;
+        useHighBitDepth = 1;
+        chromaSubsampX = 1;
+        chromaSubsampY = 1;
+        break;
+    }
+    dst->max_width = src->max_width;
+    dst->max_height = src->max_height;
+
+    fgnCopyRect(src->y_buffer, src->y_stride, dst->y_buffer, dst->y_stride, dst->width,
+                dst->height, useHighBitDepth);
+    const std::int32_t chromaWidth = (dst->width + chromaSubsampX) >> chromaSubsampX;
+    const std::int32_t chromaHeight = (dst->height + chromaSubsampY) >> chromaSubsampY;
+    fgnCopyRect(src->u_buffer, src->u_stride, dst->u_buffer, dst->u_stride, chromaWidth,
+                chromaHeight, useHighBitDepth);
+    fgnCopyRect(src->v_buffer, src->v_stride, dst->v_buffer, dst->v_stride, chromaWidth,
+                chromaHeight, useHighBitDepth);
+
+    addFilmGrainRun(&params, dst->y_buffer, dst->u_buffer, dst->v_buffer, dst->height, dst->width,
+                    dst->y_stride, dst->u_stride, useHighBitDepth, chromaSubsampY,
+                    chromaSubsampX);
 }
 
 } // namespace grain

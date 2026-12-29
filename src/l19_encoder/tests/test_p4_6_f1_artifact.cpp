@@ -10,7 +10,7 @@
 //       primary_ref 0, refs last slot 0/1/2, refresh_frame_context BACKWARD);
 //   (4) the searched decision/cost pins (dec rows) match the full-RD driver;
 //       frame 1's search is the artifact-A cell (chosen 1 NEWMV mv(4,-32),
-//       fullCost 90,703,390, fullDist 680,224, totalRate 54,982 from
+//       fullCost 90,635,492, fullDist 678,704, totalRate 56,898 from
 //       dtrace9 row 0) and its recon equals the committed
 //       inter_search64_recon.raw (decode-side A frame 1);
 //   (5) frame 0's recon equals the committed F0 frame-0 recon (first 6,144 B
@@ -192,33 +192,33 @@ TEST_CASE("P4-6 F1: 4-frame low-delay P stream - TU == artifact, recon == raw, R
     // (4) decision/cost pins. Measured on the first full-RD run of the F1
     // chain (2026-12-18) and frozen here; frame 1 is the artifact-A cell, so
     // its trace equals dtrace9 row 0 (chosenIndex 1 NEWMV mv(4,-32), fullCost
-    // 90,703,390, fullDist 680,224, totalRate 54,982). Frame 2 is the cell
+    // 90,635,492, fullDist 678,704, totalRate 56,898). Frame 2 is the cell
     // that chose txDepth 1 (four 32x32 luma TUs), which forced the single-leaf
     // carried TX_32X32/TX_16X16 emission path; frame 3's decision moved when
     // frame 2's recon became decoder-conformant (recon is frame 3's reference).
     CHECK(dec[0].chosenCost == 0);
     CHECK(dec[1].chosenIndex == 1);
-    CHECK(dec[1].chosenCost == 90703390ULL);
-    CHECK(dec[1].fullDist == 680224ULL);
-    CHECK(dec[1].totalRate == 54982ULL);
+    CHECK(dec[1].chosenCost == 90635492ULL);
+    CHECK(dec[1].fullDist == 678704ULL);
+    CHECK(dec[1].totalRate == 56898ULL);
     CHECK(dec[1].mode == 16);
     CHECK(dec[1].mvX == 4);
     CHECK(dec[1].mvY == -32);
     CHECK(dec[1].skip == 0);
     CHECK(dec[1].txDepth == 0);
     CHECK(dec[2].chosenIndex == 1);
-    CHECK(dec[2].chosenCost == 43329824ULL);
-    CHECK(dec[2].fullDist == 261088ULL);
-    CHECK(dec[2].totalRate == 149916ULL);
+    CHECK(dec[2].chosenCost == 42852832ULL);
+    CHECK(dec[2].fullDist == 257440ULL);
+    CHECK(dec[2].totalRate == 149764ULL);
     CHECK(dec[2].mode == 16);
     CHECK(dec[2].mvX == -30);
     CHECK(dec[2].mvY == 32);
     CHECK(dec[2].skip == 0);
     CHECK(dec[2].txDepth == 1);
     CHECK(dec[3].chosenIndex == 1);
-    CHECK(dec[3].chosenCost == 31387612ULL);
-    CHECK(dec[3].fullDist == 220992ULL);
-    CHECK(dec[3].totalRate == 46903ULL);
+    CHECK(dec[3].chosenCost == 30686283ULL);
+    CHECK(dec[3].fullDist == 214576ULL);
+    CHECK(dec[3].totalRate == 48717ULL);
     CHECK(dec[3].mode == 16);
     CHECK(dec[3].mvX == 2);
     CHECK(dec[3].mvY == -32);

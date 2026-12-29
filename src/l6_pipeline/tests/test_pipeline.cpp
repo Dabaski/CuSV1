@@ -1,10 +1,18 @@
 #include <doctest.h>
 #include <algorithm>
+#include <fstream>
 #include <limits>
+#include <cstring>
+#include <sstream>
+#include <string>
 #include <vector>
 #include <gpurt.h>
 #include <amvp.h>
 #include <pipeline.h>
+#include <inter_decision.h>
+#include <mode_config.h>
+#include "gpu_intra64.h"
+#include "rc_arith.h"
 
 // RE5: a shared q100 RD-lite decision context for the unit fixtures (the
 // fixtures' policy pins; frame-level tests construct their own).
@@ -878,6 +886,8 @@ TEST_CASE("gpu frame auto matches host encodeFrameAuto4x4 (host decides, gpu exe
     std::uint8_t aboveHost[8] = {0};
     std::uint8_t leftHost[4] = {0};
     std::uint8_t alHost[1] = {0};
+    pipeline::RdliteFrameCtx rctx;
+    pipeline::initRdliteFrameCtx(&rctx, 0);
 
     for (int by = 0; by < 2; ++by) {
         for (int bx = 0; bx < 2; ++bx) {
@@ -924,7 +934,7 @@ TEST_CASE("gpu frame auto matches host encodeFrameAuto4x4 (host decides, gpu exe
             }
             const auto d = pipeline::decideBlockMode4x4(srcBlk, aboveHost, nTopPx, nTopRightPx,
                                                         leftHost, nLeftPx, 0, (std::uint8_t)alVal,
-                                                        nctx, gRdlite);
+                                                        nctx, rctx);
             modesGot[by * 2 + bx] = static_cast<std::uint8_t>(d.mode);
 
             // GPU EXECUTION of the winner
@@ -2274,6 +2284,8 @@ TEST_CASE("gpu frame auto 8x8 matches host encodeFrameAuto8x8 (host decides, gpu
     std::uint8_t aboveHost[16] = {0};
     std::uint8_t leftHost[16] = {0};
     std::uint8_t srcBlk[64] = {0};
+    pipeline::RdliteFrameCtx rctx;
+    pipeline::initRdliteFrameCtx(&rctx, 0);
 
     for (int by = 0; by < 2; ++by) {
         for (int bx = 0; bx < 2; ++bx) {
@@ -2311,7 +2323,7 @@ TEST_CASE("gpu frame auto 8x8 matches host encodeFrameAuto8x8 (host decides, gpu
                 for (int x = 0; x < 8; ++x) srcBlk[y * 8 + x] = srcData[(py + y) * 16 + px + x];
             const auto d = pipeline::decideBlockMode8x8(srcBlk, aboveHost, nTopPx, nTopRightPx,
                                                         leftHost, nLeftPx, 0,
-                                                        static_cast<std::uint8_t>(alVal), nctx, gRdlite);
+                                                        static_cast<std::uint8_t>(alVal), nctx, rctx);
             modesGot[by * 2 + bx] = static_cast<std::uint8_t>(d.mode);
             deltaArg = d.angleDelta;
             dDelta.uploadFrom(&deltaArg, sizeof(deltaArg));

@@ -423,6 +423,121 @@ void warpAffineC(const std::int32_t* mat, const std::uint8_t* ref, int width, in
     }
 }
 
+// svt_av1_highbd_warp_affine_c, warped_motion.c:719-:827.
+void highbdWarpAffineC(const std::int32_t* mat, const std::uint8_t* ref8b, const std::uint8_t* ref2b,
+                      int width, int height, int stride8b, int stride2b, std::uint16_t* pred, int pCol,
+                      int pRow, int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
+                      int bd, inter::ConvolveParams* convParams, std::int16_t alpha, std::int16_t beta,
+                      std::int16_t gamma, std::int16_t delta) {
+    std::int32_t tmp[15 * 8];
+    const int reduceBitsHoriz = convParams->round0 + aomMax(bd + kFilterBits - convParams->round0 - 14, 0);
+    const int reduceBitsVert =
+        convParams->isCompound ? convParams->round1 : 2 * kFilterBits - reduceBitsHoriz;
+    const int maxBitsHoriz = bd + kFilterBits + 1 - reduceBitsHoriz;
+    const int offsetBitsHoriz = bd + kFilterBits - 1;
+    const int offsetBitsVert = bd + 2 * kFilterBits - reduceBitsHoriz;
+    const int roundBits = 2 * kFilterBits - convParams->round0 - convParams->round1;
+    const int offsetBits = bd + 2 * kFilterBits - convParams->round0;
+    (void)maxBitsHoriz;
+    assert(!convParams->isCompound || convParams->dst != nullptr);
+
+    for (int i = pRow; i < pRow + pHeight; i += 8) {
+        for (int j = pCol; j < pCol + pWidth; j += 8) {
+            // Calculate the center of this 8x8 block, project to luma
+            // coordinates (if in a subsampled chroma plane), apply the affine
+            // transformation, then convert back to the original coordinates.
+            const std::int32_t srcX = (j + 4) << subsamplingX;
+            const std::int32_t srcY = (i + 4) << subsamplingY;
+            const std::int32_t dstX = mat[2] * srcX + mat[3] * srcY + mat[0];
+            const std::int32_t dstY = mat[4] * srcX + mat[5] * srcY + mat[1];
+            const std::int32_t x4 = dstX >> subsamplingX;
+            const std::int32_t y4 = dstY >> subsamplingY;
+
+            const std::int32_t ix4 = x4 >> kWarpedModelPrecBits;
+            std::int32_t sx4 = x4 & ((1 << kWarpedModelPrecBits) - 1);
+            const std::int32_t iy4 = y4 >> kWarpedModelPrecBits;
+            std::int32_t sy4 = y4 & ((1 << kWarpedModelPrecBits) - 1);
+
+            sx4 += alpha * (-4) + beta * (-4);
+            sy4 += gamma * (-4) + delta * (-4);
+
+            sx4 &= ~((1 << kWarpParamReduceBits) - 1);
+            sy4 &= ~((1 << kWarpParamReduceBits) - 1);
+
+            // Horizontal filter
+            for (int k = -7; k < 8; ++k) {
+                const int iy = clampInt(iy4 + k, 0, height - 1);
+
+                int sx = sx4 + beta * (k + 4);
+                for (int l = -4; l < 4; ++l) {
+                    int ix = ix4 + l - 3;
+                    const int offs = (int)roundPowerOfTwo(sx, kWarpeddiffPrecBits) + kWarpedPixelPrecShifts;
+                    assert(offs >= 0 && offs <= kWarpedPixelPrecShifts * 3);
+                    const std::int16_t* coeffs = warpedFilter[offs];
+
+                    std::int32_t sum = 1 << offsetBitsHoriz;
+                    for (int m = 0; m < 8; ++m) {
+                        const int sampleX = clampInt(ix + m, 0, width - 1);
+                        const std::uint16_t ref =
+                            (std::uint16_t)((ref8b[iy * stride8b + sampleX] << 2) |
+                                             ((ref2b[iy * stride2b + sampleX] >> 6) & 3));
+                        sum += ref * coeffs[m];
+                    }
+                    sum = (std::int32_t)roundPowerOfTwo(sum, reduceBitsHoriz);
+                    assert(0 <= sum && sum < (1 << maxBitsHoriz));
+                    tmp[(k + 7) * 8 + (l + 4)] = sum;
+                    sx += alpha;
+                }
+            }
+
+            // Vertical filter
+            for (int k = -4; k < aomMin(4, pRow + pHeight - i - 4); ++k) {
+                int sy = sy4 + delta * (k + 4);
+                for (int l = -4; l < aomMin(4, pCol + pWidth - j - 4); ++l) {
+                    const int offs = (int)roundPowerOfTwo(sy, kWarpeddiffPrecBits) + kWarpedPixelPrecShifts;
+                    assert(offs >= 0 && offs <= kWarpedPixelPrecShifts * 3);
+                    const std::int16_t* coeffs = warpedFilter[offs];
+
+                    std::int32_t sum = 1 << offsetBitsVert;
+                    for (int m = 0; m < 8; ++m) {
+                        sum += tmp[(k + m + 4) * 8 + (l + 4)] * coeffs[m];
+                    }
+                    if (convParams->isCompound) {
+                        inter::ConvBufType* p =
+                            &convParams->dst[(i - pRow + k + 4) * convParams->dstStride + (j - pCol + l + 4)];
+                        sum = (std::int32_t)roundPowerOfTwo(sum, reduceBitsVert);
+                        if (convParams->doAverage) {
+                            std::uint16_t* dst16 =
+                                &pred[(i - pRow + k + 4) * pStride + (j - pCol + l + 4)];
+                            std::int32_t tmp32 = *p;
+                            if (convParams->useJntCompAvg) {
+                                tmp32 = tmp32 * convParams->fwdOffset + sum * convParams->bckOffset;
+                                tmp32 = tmp32 >> kDistPrecisionBits;
+                            } else {
+                                tmp32 += sum;
+                                tmp32 = tmp32 >> 1;
+                            }
+                            tmp32 = tmp32 - (1 << (offsetBits - convParams->round1)) -
+                                (1 << (offsetBits - convParams->round1 - 1));
+                            *dst16 = (std::uint16_t)clampInt((std::int32_t)roundPowerOfTwo(tmp32, roundBits),
+                                                              0, (1 << bd) - 1);
+                        } else {
+                            *p = (inter::ConvBufType)sum;
+                        }
+                    } else {
+                        std::uint16_t* p =
+                            &pred[(i - pRow + k + 4) * pStride + (j - pCol + l + 4)];
+                        sum = (std::int32_t)roundPowerOfTwo(sum, reduceBitsVert);
+                        assert(0 <= sum && sum < (1 << (bd + 2)));
+                        *p = (std::uint16_t)clampInt(sum - (1 << (bd - 1)) - (1 << bd), 0, (1 << bd) - 1);
+                    }
+                    sy += gamma;
+                }
+            }
+        }
+    }
+}
+
 // svt_warp_plane, warped_motion.c:686-:717.
 void warpPlane(WarpedMotionParams* wm, const std::uint8_t* ref, int width, int height, int stride, std::uint8_t* pred,
                int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
@@ -439,6 +554,41 @@ void warpPlane(WarpedMotionParams* wm, const std::uint8_t* ref, int width, int h
     const std::int16_t delta = wm->delta;
     warpAffineC(mat, ref, width, height, stride, pred, pCol, pRow, pWidth, pHeight, pStride, subsamplingX,
                 subsamplingY, convParams, alpha, beta, gamma, delta);
+}
+
+// highbd_warp_plane, warped_motion.c:829-:866.
+void highbdWarpPlane(WarpedMotionParams* wm, const std::uint8_t* ref8b, const std::uint8_t* ref2b,
+                    int width, int height, int stride, std::uint8_t* pred8, int pCol, int pRow,
+                    int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
+                    int bd, inter::ConvolveParams* convParams) {
+    assert(wm->wmtype <= Affine);
+    if (wm->wmtype == Rotzoom) {
+        wm->wmmat[5] = wm->wmmat[2];
+        wm->wmmat[4] = -wm->wmmat[3];
+    }
+    const std::int32_t* const mat = wm->wmmat;
+    const std::int16_t alpha = wm->alpha;
+    const std::int16_t beta = wm->beta;
+    const std::int16_t gamma = wm->gamma;
+    const std::int16_t delta = wm->delta;
+
+    std::uint16_t* pred = reinterpret_cast<std::uint16_t*>(pred8);
+    highbdWarpAffineC(mat, ref8b, ref2b, width, height, stride, stride, pred, pCol, pRow, pWidth, pHeight,
+                       pStride, subsamplingX, subsamplingY, bd, convParams, alpha, beta, gamma, delta);
+}
+
+// svt_av1_warp_plane, warped_motion.c:868-:904.
+void av1WarpPlane(WarpedMotionParams* wm, int useHbd, int bd, const std::uint8_t* ref,
+                       const std::uint8_t* ref2b, int width, int height, int stride, std::uint8_t* pred,
+                       int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX,
+                       int subsamplingY, inter::ConvolveParams* convParams) {
+    if (useHbd) {
+        highbdWarpPlane(wm, ref, ref2b, width, height, stride, pred, pCol, pRow, pWidth, pHeight, pStride,
+                         subsamplingX, subsamplingY, bd, convParams);
+    } else {
+        warpPlane(wm, ref, width, height, stride, pred, pCol, pRow, pWidth, pHeight, pStride, subsamplingX,
+                   subsamplingY, convParams);
+    }
 }
 
 // svt_aom_select_samples, warped_motion.c:935-:955. Select samples according

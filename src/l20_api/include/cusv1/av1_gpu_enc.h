@@ -105,7 +105,7 @@ typedef struct Av1GpuCfg {
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
     int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */
-    int bit_depth; /* must be 8 in P4-8 (10-bit is P4-10) */
+    int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1 or all-intra multi-frame gop_size==0; 10-bit low-delay P refused) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or
@@ -155,6 +155,22 @@ typedef struct Av1GpuCfg {
      * reference's fixed-qindex path does not consume them). */
     int min_qp_allowed;
     int max_qp_allowed;
+    /* FFmpeg Phase 1: optional externally-owned CUDA context/stream.
+     * NULL cuda_context keeps the gpurt self-owned default context (every
+     * pre-adoption stream byte-identical). Non-NULL causes each GPU-using
+     * encoder operation to adopt the caller's CUcontext on the calling thread
+     * for that operation (the caller owns and must keep it alive until
+     * av1_gpu_enc_destroy); cuda_stream is the optional CUstream used by
+     * async launches and requires cuda_context. This per-operation scope
+     * matches FFmpeg, which may call init/encode/close on different threads.
+     * Passed as void* so the public header does not include cuda.h. */
+    void* cuda_context;
+    void* cuda_stream;
+    /* C1 experimental 64x64 monochrome all-intra GPU path. 0 = host
+     * (default; pre-change streams unchanged); 1 = GPU when this build was
+     * compiled with AV1_ENABLE_GPU_64X64 and a CUDA device is available,
+     * otherwise the same host path runs. */
+    int use_gpu_64x64;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;

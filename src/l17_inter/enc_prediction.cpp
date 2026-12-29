@@ -301,13 +301,18 @@ void makeMaskedWarpInterPredictor(const std::uint8_t* srcPtr, const std::uint8_t
     std::uint8_t ssY = plane == 0 ? 0 : 1;
 
     // svt_av1_warp_plane dispatch (warped_motion.c:868-:904): the use_hbd arm
-    // ASSERT-PARKS (the hbd warp twin is parked in the landed warp port);
-    // the 8-bit arm is the landed warpPlane. src2bPtr is consumed only by the
-    // parked hbd arm.
-    assert(!is16bit);
-    (void)src2bPtr;
-    l17_inter::warpPlane(wmParamsL1, srcPtr, (int)bufWidth, (int)bufHeight, (int)srcStride, tmpDst, puOriginX, puOriginY,
-                         bwidth, bheight, kMaxSbSquare, ssX, ssY, convParams);
+    // runs highbdWarpPlane over the packed 8-bit/2-bit reference planes; the
+    // 8-bit arm runs the landed warpPlane.
+    if (is16bit) {
+        assert(src2bPtr != nullptr);
+        l17_inter::av1WarpPlane(wmParamsL1, 1, bitdepth, srcPtr, src2bPtr, (int)bufWidth,
+                                      (int)bufHeight, (int)srcStride, tmpDst, puOriginX, puOriginY, bwidth,
+                                      bheight, kMaxSbSquare, ssX, ssY, convParams);
+    } else {
+        l17_inter::av1WarpPlane(wmParamsL1, 0, 8, srcPtr, nullptr, (int)bufWidth, (int)bufHeight,
+                                      (int)srcStride, tmpDst, puOriginX, puOriginY, bwidth, bheight,
+                                      kMaxSbSquare, ssX, ssY, convParams);
+    }
 
     if (!plane && compData->type == CompoundDiffwtd) {
         //CHKN  for DIFF: need to compute the mask  comp_data->seg_mask is the output computed from the two preds org_dst and tmp_buf16
@@ -341,12 +346,17 @@ void encMakeInterPredictor(int superBlockSize, const std::uint8_t* srcPtr, const
                                          (std::uint16_t)preX, (std::uint16_t)preY, wmParams, is16bit != 0);
             return;
         }
-        // svt_av1_warp_plane dispatch (warped_motion.c:868-:904): the use_hbd
-        // arm ASSERT-PARKS (the hbd warp twin is parked in the landed warp
-        // port); the 8-bit arm is the landed warpPlane.
-        assert(!is16bit);
-        l17_inter::warpPlane(wmParams, srcPtr, (int)(frameWidth >> ssX), (int)(frameHeight >> ssY), srcStride, dstPtr,
-                             preX, preY, blkWidth, blkHeight, dstStride, (int)ssX, (int)ssY, convParams);
+        // svt_av1_warp_plane dispatch (warped_motion.c:868-:904).
+        if (is16bit) {
+            assert(srcPtr2b != nullptr);
+            l17_inter::av1WarpPlane(wmParams, 1, bitDepth, srcPtr, srcPtr2b, (int)(frameWidth >> ssX),
+                                         (int)(frameHeight >> ssY), srcStride, dstPtr, preX, preY, blkWidth,
+                                         blkHeight, dstStride, (int)ssX, (int)ssY, convParams);
+        } else {
+            l17_inter::av1WarpPlane(wmParams, 0, 8, srcPtr, nullptr, (int)(frameWidth >> ssX),
+                                         (int)(frameHeight >> ssY), srcStride, dstPtr, preX, preY, blkWidth,
+                                         blkHeight, dstStride, (int)ssX, (int)ssY, convParams);
+        }
     } else {
         SubpelParams subpelParams;
         std::int32_t posY, posX;

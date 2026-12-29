@@ -493,7 +493,59 @@ TEST_CASE("masked warp predictor 8-bit wedge composes org staging + warped stagi
             const int s0 = (int)org[(size_t)i * kOrgStride + j];
             const int s1 = (int)tmpSide[(size_t)i * 128 + j];
             CHECK_EQ((int)dst.at(i, j), oracleBlendStaged(m, s0, s1, kRoundOffsetC37, 4, 255));
+    }
+}
+
+TEST_CASE("masked warp predictor 10-bit wedge composes packed ref staging + highbd blend") {
+    inter::initWedgeMasks();
+    const int bsize = 6; // BLOCK_16X16
+    const int w = 16, h = 16;
+    const int kOrgStride = 128;
+    const int bd = 10;
+    const int lo = (1 << (bd + 4)) + (1 << (bd + 3));
+    std::vector<std::uint16_t> org((size_t)kOrgStride * h);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            org[(size_t)r * kOrgStride + c] = (std::uint16_t)(lo + ((r * 19 + c * 29) % 16000));
+
+    std::vector<std::uint8_t> ref8(64 * 64), ref2(64 * 64);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) {
+            const std::uint32_t v = ((std::uint32_t)((r * 7 + c * 3 + 1) % 256) << 2) |
+                                     (std::uint32_t)((r * 11 + c * 5 + 2) & 3);
+            ref8[(size_t)r * 64 + c] = (std::uint8_t)(v >> 2);
+            ref2[(size_t)r * 64 + c] = (std::uint8_t)(((v & 3u) << 6) & 0xFFu);
         }
+
+    std::vector<std::uint16_t> dst((size_t)w * h, 0xAA);
+    inter::ConvolveParams cp = inter::getConvParamsNoRound(0, org.data(), kOrgStride, 1, bd);
+    inter::InterInterCompoundData comp{};
+    comp.type = inter::CompoundWedge;
+    comp.wedgeIndex = 2;
+    comp.wedgeSign = 1;
+    std::vector<std::uint8_t> segMask((size_t)w * h, 0x5C);
+
+    l17_inter::WarpedMotionParams wm = makeRotzoomWm();
+    REQUIRE(l17_inter::getShearParams(&wm));
+    inter::makeMaskedWarpInterPredictor(ref8.data(), ref2.data(), 64, 64, 64,
+                                        reinterpret_cast<std::uint8_t*>(dst.data()), 16, bsize, (std::uint8_t)w,
+                                        (std::uint8_t)h, &cp, &comp, segMask.data(), (std::uint8_t)bd, 0, 8, 8,
+                                        &wm, true);
+
+    std::vector<std::uint16_t> tmpSide((size_t)128 * h, 0);
+    std::vector<std::uint16_t> want((size_t)w * h, 0);
+    inter::ConvolveParams cpSide = convParams(3, 7);
+    cpSide.isCompound = 1;
+    cpSide.dst = tmpSide.data();
+    cpSide.dstStride = 128;
+    l17_inter::highbdWarpPlane(&wm, ref8.data(), ref2.data(), 64, 64, 64,
+                                 reinterpret_cast<std::uint8_t*>(tmpSide.data()), 8, 8, w, h, 128, 0, 0, bd,
+                                 &cpSide);
+    inter::buildMaskedCompoundNoRound(reinterpret_cast<std::uint8_t*>(want.data()), 16, org.data(), kOrgStride,
+                                      tmpSide.data(), 128, &comp, segMask.data(), bsize, h, w, &cpSide,
+                                      (std::uint8_t)bd, true);
+    for (int i = 0; i < h; ++i)
+        for (int j = 0; j < w; ++j) CHECK_EQ((int)dst[(size_t)i * w + j], (int)want[(size_t)i * w + j]);
 }
 
 // enc:2509-:2680 svt_aom_enc_make_inter_predictor route matrix. The plain
@@ -598,6 +650,34 @@ TEST_CASE("enc_make_inter_predictor routes plain / masked / wm / 16-bit arms") {
                              &cp);
         for (int i = 0; i < h; ++i)
             for (int j = 0; j < w; ++j) CHECK_EQ((int)dst.at(i, j), (int)want.at(i, j));
+    }
+
+    // wm 10-bit: routes through the warp dispatcher's highbd arm into a
+    // uint16 destination using packed 8-bit + 2-bit reference planes.
+    {
+        std::vector<std::uint8_t> ref8(64 * 64), ref2(64 * 64);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                const std::uint32_t v =
+                    ((std::uint32_t)((r * 7 + c * 3 + 1) % 256) << 2) |
+                    (std::uint32_t)((r * 11 + c * 5 + 2) & 3);
+                ref8[(size_t)r * 64 + c] = (std::uint8_t)(v >> 2);
+                ref2[(size_t)r * 64 + c] = (std::uint8_t)(((v & 3u) << 6) & 0xFFu);
+            }
+        std::vector<std::uint16_t> dst16((size_t)w * h, 0xAA);
+        inter::ConvolveParams cp = inter::getConvParamsNoRound(0, nullptr, 0, 0, 10);
+        l17_inter::WarpedMotionParams wm = makeRotzoomWm();
+        REQUIRE(l17_inter::getShearParams(&wm));
+        inter::encMakeInterPredictor(64, ref8.data(), ref2.data(),
+                                    reinterpret_cast<std::uint8_t*>(dst16.data()), 8, 8, inter::Mv{0, 0}, &sf, &cp,
+                                    filters, nullptr, nullptr, 64, 64, (std::uint8_t)w, (std::uint8_t)h, 6, 0, 0, 0,
+                                    0, 64, 16, 0, 0, 0, 10, 0, 0, 1, true, &wm, nullptr);
+        std::vector<std::uint16_t> want16((size_t)w * h, 0);
+        l17_inter::highbdWarpPlane(&wm, ref8.data(), ref2.data(), 64, 64, 64,
+                                     reinterpret_cast<std::uint8_t*>(want16.data()), 8, 8, w, h, 16, 0, 0, 10,
+                                     &cp);
+        for (int i = 0; i < h; ++i)
+            for (int j = 0; j < w; ++j) CHECK_EQ((int)dst16[(size_t)i * w + j], (int)want16[(size_t)i * w + j]);
     }
 
     // 16-bit, no 2b plane: staging chain via the hbd copy kernel + the highbd

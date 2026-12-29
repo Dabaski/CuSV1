@@ -32,6 +32,27 @@ function Get-EvidenceRecord {
     return [PSCustomObject]$rec
 }
 
+# Candidate manifests written by the M4 (CUDA) and M5 (hybrid) batch drivers:
+# build/cuport/cuda_manifest.jsonl and build/cuport/hybrid_manifest.jsonl.
+# A manifest row with status=generated names a staged candidate .cu file.
+# These rows NEVER change parity_status: a generated candidate is untested
+# until a differential harness has run against it.
+$script:ManifestCandidates = @{}
+
+function Load-CandidateManifests {
+    $script:ManifestCandidates = @{}
+    foreach ($pair in @(@('build\cuport\cuda_manifest.jsonl', 'CUDA'), @('build\cuport\hybrid_manifest.jsonl', 'hybrid'))) {
+        $mPath = $pair[0]; $kind = $pair[1]
+        if (-not (Test-Path -LiteralPath $mPath)) { continue }
+        foreach ($l in Get-Content -LiteralPath $mPath) {
+            if ([string]::IsNullOrWhiteSpace($l)) { continue }
+            $m = $l | ConvertFrom-Json
+            if ([string]$m.status -ne 'generated') { continue }
+            $script:ManifestCandidates[[string]$m.name] = [PSCustomObject]@{ Kind = $kind; Output = [string]$m.output }
+        }
+    }
+}
+
 function New-LedgerRow {
     param(
         [Parameter(Mandatory = $true)][object]$Rec,
@@ -64,10 +85,28 @@ function New-LedgerRow {
     else {
         $notes = 'no differential evidence recorded; run the M3 checker first'
     }
+
+    # Candidate mapping from the M4/M5 manifests. Never overrides a verdict
+    # row: a verified C++ row keeps target C++ and its generated function; a
+    # CUDA/hybrid candidate row stays untested unless there is evidence.
+    $target = 'C++'
+    $generated = $null
+    if ($status -ne 'verified' -and $script:ManifestCandidates.ContainsKey([string]$Rec.name)) {
+        $ci = $script:ManifestCandidates[[string]$Rec.name]
+        $target = $ci.Kind
+        if ($ci.Kind -eq 'CUDA') {
+            $generated = [string]$Rec.name + '_kernel (device) + ' + [string]$Rec.name + '_host (host wrapper)'
+            $notes = 'CUDA candidate staged, NOT parity-verified: ' + $ci.Output
+        } else {
+            $generated = [string]$Rec.name + '_kernel (device) + ' + [string]$Rec.name + '_host (host wrapper)'
+            $notes = 'hybrid candidate staged, NOT parity-verified: ' + $ci.Output
+        }
+    }
+
     return [PSCustomObject]@{
         reference_function = [PSCustomObject]@{ name = $Rec.name; file = [string]$Rec.file; line = $Rec.line }
-        generated_function = $null
-        target = 'C++'
+        generated_function = $generated
+        target = $target
         classification = $Rec.classification
         dependencies = [PSCustomObject]@{
             externalCalls = @($Rec.externalCalls)
@@ -84,6 +123,7 @@ function New-Ledger {
 
     $invPath = 'build\cuport\inventory.jsonl'
     if (-not (Test-Path $invPath)) { throw "inventory not found: $invPath - run tools\cuport\inventory.ps1 first" }
+    Load-CandidateManifests
 
     $rows = @()
     foreach ($line in Get-Content $invPath) {

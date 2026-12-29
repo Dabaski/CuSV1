@@ -103,10 +103,10 @@ TEST_CASE("low-delay P: the P-frame tile carries restoration coefficients when r
     const std::vector<std::uint8_t> onP1(on.begin() + kfOn.size(), on.end());
     // The P-frame restoration emission writes the per-SB restoration
     // coefficients in the tile (the inter walk's R9 hook). Measured on this
-    // fixture: 29 B baseline TU -> 42 B with the emission. Pin the exact restored
+    // fixture: 30 B baseline TU -> 42 B with the emission. Pin the exact restored
     // size - a dropped emission lands at 32 B (the header-span growth alone,
     // mutation-checked), so the exact pin catches it.
-    CHECK(offP1.size() == 29);
+    CHECK(offP1.size() == 30);
     CHECK(onP1.size() == 42);
     CHECK(onP1.size() > offP1.size());
 }

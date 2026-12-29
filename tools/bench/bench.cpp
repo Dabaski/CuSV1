@@ -199,7 +199,9 @@ public:
             } else if constexpr (B == 32) {
                 transforms::defaultScan32x32(scan_);
             } else {
-                transforms::defaultScan64x64(scan_);
+                // FS5d: the 64x64 q100 production path runs in the compacted
+                // 32x32 token domain (1024 positions), not the 4096 facade.
+                transforms::defaultScan32x32(scan_);
             }
             transforms::buildQuantTables(qindex, qt_);
             const std::string ptxQ = *gpurt::compileToPtx(transforms::quantCuSource(), "compute_61");
@@ -208,7 +210,7 @@ public:
                                  : (B == 8) ? "quant_dequant_8x8"
                                  : (B == 16) ? "quant_dequant_16x16"
                                  : (B == 32) ? "quant_dequant_32x32"
-                                             : "quant_dequant_64x64";
+                                             : "quant_dequant_64x64_token";
             kQuant_ =
                 std::make_unique<gpurt::Kernel>(ptxQ, *std::find(qn.begin(), qn.end(), qEntry));
             dQuantFp_.uploadFrom(qt_.quantFp, sizeof(qt_.quantFp));
@@ -348,6 +350,8 @@ public:
                 }
                 std::uint32_t bestSad = 0;
                 int bestMode = -1;
+                int bestAngleDelta = 0;
+                transforms::TxType bestTxType = transforms::TxType::DCT_DCT;
                 if constexpr (B == 4) {
                     // RE5: one RD-lite decision context per frame.
                     pipeline::RdliteFrameCtx rctx;
@@ -357,6 +361,8 @@ public:
                         static_cast<std::uint8_t>(alVal), nctx, rctx);
                     bestSad = d.sad;
                     bestMode = d.mode;
+                    bestAngleDelta = d.angleDelta;
+                    bestTxType = d.txType;
                 } else if constexpr (B == 8) {
                     pipeline::RdliteFrameCtx rctx;
                     pipeline::initRdliteFrameCtx(&rctx, quantized_ ? kQindex : 0);
@@ -365,6 +371,8 @@ public:
                         static_cast<std::uint8_t>(alVal), nctx, rctx);
                     bestSad = d.sad;
                     bestMode = d.mode;
+                    bestAngleDelta = d.angleDelta;
+                    bestTxType = d.txType;
                 } else if constexpr (B == 32) {
                     pipeline::RdliteFrameCtx rctx;
                     pipeline::initRdliteFrameCtx(&rctx, quantized_ ? kQindex : 0);
@@ -373,6 +381,8 @@ public:
                         static_cast<std::uint8_t>(alVal), nctx, rctx);
                     bestSad = d.sad;
                     bestMode = d.mode;
+                    bestAngleDelta = d.angleDelta;
+                    bestTxType = d.txType;
                 } else {
                     pipeline::RdliteFrameCtx rctx;
                     pipeline::initRdliteFrameCtx(&rctx, quantized_ ? kQindex : 0);
@@ -385,11 +395,17 @@ public:
                                              nLeftPx, 0, static_cast<std::uint8_t>(alVal), nctx, rctx);
                     bestSad = d.sad;
                     bestMode = d.mode;
+                    bestAngleDelta = d.angleDelta;
+                    bestTxType = d.txType;
                 }
                 (void)bestSad;
                 modes_[static_cast<std::size_t>(by * gridW + bx)] =
                     static_cast<std::uint8_t>(bestMode);
                 int modeArg = bestMode;
+                int deltaArg = bestAngleDelta;
+                int typeArg = static_cast<int>(bestTxType);
+                // Mirror the host decision exactly: directional angle delta and
+                // the winner's derived luma TxType (q100 uses per-mode types).
                 int amArg = static_cast<int>(nctx.aboveMode);
                 int lmArg = static_cast<int>(nctx.leftMode);
                 int nTopArg = nTopPx;
@@ -400,6 +416,8 @@ public:
                 int pxArg = px;
                 int pyArg = py;
                 dMode_.uploadFrom(&modeArg, sizeof(modeArg));
+                dDelta_.uploadFrom(&deltaArg, sizeof(deltaArg));
+                dType_.uploadFrom(&typeArg, sizeof(typeArg));
                 dAm_.uploadFrom(&amArg, sizeof(amArg));
                 dLm_.uploadFrom(&lmArg, sizeof(lmArg));
                 dNTop_.uploadFrom(&nTopArg, sizeof(nTopArg));
@@ -459,14 +477,44 @@ public:
                     CUdeviceptr pBlkCoeffsQ = dBlkCoeffs_.get();
                     void* argsQuant[] = {&pBlkCoeffsQ, &pQuantFp, &pDequant, &pRoundFp, &pScan,
                                          &pQcoeffs, &pDqcoeffs, &pEob};
-                    kQuant_->launch(1, 1, static_cast<unsigned>(kPredThreads), 1, argsQuant);
-                    std::int32_t blkQ[kBlk] = {0};
-                    dQcoeffs_.downloadTo(blkQ, sizeof(blkQ));
-                    for (int i = 0; i < kBlk; ++i) {
-                        coeffs_[static_cast<std::size_t>((by * gridW + bx) * kBlk + i)] = blkQ[i];
+                    if constexpr (B == 64) {
+                        // FS5d token domain: compact the fwd64 top-left 32x32
+                        // into 1024 positions before running the token kernel.
+                        std::int32_t full[4096] = {0};
+                        dBlkCoeffs_.downloadTo(full, sizeof(full));
+                        std::int32_t tok[1024] = {0};
+                        for (int r = 0; r < 32; ++r)
+                            for (int c = 0; c < 32; ++c) tok[r * 32 + c] = full[r * 64 + c];
+                        dBlkCoeffs_.uploadFrom(tok, sizeof(tok));
                     }
-                    void* argsInv[] = {&pDqcoeffs, &pType, &pPred, &pInvStride};
-                    kInv_->launch(1, 1, static_cast<unsigned>(B), 1, argsInv);
+                    kQuant_->launch(1, 1, static_cast<unsigned>(kPredThreads), 1, argsQuant);
+                    if constexpr (B == 64) {
+                        std::int32_t blkQ[1024] = {0};
+                        std::int32_t blkDq[1024] = {0};
+                        dQcoeffs_.downloadTo(blkQ, sizeof(blkQ));
+                        dDqcoeffs_.downloadTo(blkDq, sizeof(blkDq));
+                        for (int i = 0; i < 1024; ++i) {
+                            coeffs_[static_cast<std::size_t>((by * gridW + bx) * kBlk + i)] = blkQ[i];
+                        }
+                        for (int i = 1024; i < 4096; ++i) {
+                            coeffs_[static_cast<std::size_t>((by * gridW + bx) * kBlk + i)] = 0;
+                        }
+                        std::int32_t dq64[4096] = {0};
+                        for (int r = 0; r < 32; ++r)
+                            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = blkDq[r * 32 + c];
+                        dDq64_.uploadFrom(dq64, sizeof(dq64));
+                        CUdeviceptr pDq64 = dDq64_.get();
+                        void* argsInv[] = {&pDq64, &pType, &pPred, &pInvStride};
+                        kInv_->launch(1, 1, 64, 1, argsInv);
+                    } else {
+                        std::int32_t blkQ[kBlk] = {0};
+                        dQcoeffs_.downloadTo(blkQ, sizeof(blkQ));
+                        for (int i = 0; i < kBlk; ++i) {
+                            coeffs_[static_cast<std::size_t>((by * gridW + bx) * kBlk + i)] = blkQ[i];
+                        }
+                        void* argsInv[] = {&pDqcoeffs, &pType, &pPred, &pInvStride};
+                        kInv_->launch(1, 1, static_cast<unsigned>(B), 1, argsInv);
+                    }
                 } else {
                     std::int32_t blk[kBlk] = {0};
                     dBlkCoeffs_.downloadTo(blk, sizeof(blk));
@@ -506,6 +554,7 @@ private:
     gpurt::DeviceBuffer dBlkCoeffs_{static_cast<std::size_t>(B * B) * sizeof(std::int32_t)};
     gpurt::DeviceBuffer dQcoeffs_{static_cast<std::size_t>(B * B) * sizeof(std::int32_t)};
     gpurt::DeviceBuffer dDqcoeffs_{static_cast<std::size_t>(B * B) * sizeof(std::int32_t)};
+    gpurt::DeviceBuffer dDq64_{static_cast<std::size_t>(B * B) * sizeof(std::int32_t)};
     gpurt::DeviceBuffer dEob_{sizeof(std::uint16_t)};
     gpurt::DeviceBuffer dPred_{static_cast<std::size_t>(B * B)};
     gpurt::DeviceBuffer dQuantFp_{sizeof(transforms::QuantTables::quantFp)};
@@ -758,6 +807,7 @@ void stageBench(const std::uint8_t* src64, const pixels::Plane& reconRef) {
 }  // namespace
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     printEnv();
 
     std::printf(
@@ -827,8 +877,8 @@ int main() {
     std::vector<std::int32_t> coeffs64Q(static_cast<std::size_t>(kF32 * kF32 * 4), 0);
     std::vector<std::uint8_t> modes32L((kF32 / 32) * (kF32 / 32), 0);
     std::vector<std::uint8_t> modes32Q((kF32 / 32) * (kF32 / 32), 0);
-    std::vector<std::uint8_t> modes64L(4, 0);
-    std::vector<std::uint8_t> modes64Q(4, 0);
+    std::vector<std::uint8_t> modes64L((kF32 * 2 / 64) * (kF32 * 2 / 64), 0);
+    std::vector<std::uint8_t> modes64Q((kF32 * 2 / 64) * (kF32 * 2 / 64), 0);
 
     std::printf("\n== host frame encode ==\n");
     timeLoop("host 4x4 lossless", [&] { pipeline::encodeFrameAuto4x4(src, recon4L, coeffs4L.data(), modes4L.data()); });

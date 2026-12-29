@@ -975,6 +975,8 @@ void fdct32N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
         for (int i = 0; i < 8; ++i) {
             step[20 + i] = transforms::halfBtf(-cospiRowN2(cosBit)[32], b[20 + i],
                                                cospiRowN2(cosBit)[32], b[27 - i], cosBit);
+        }
+        for (int i = 0; i < 8; ++i) {
             step[24 + i] = transforms::halfBtf(cospiRowN2(cosBit)[32], b[24 + i],
                                                cospiRowN2(cosBit)[32], b[23 - i], cosBit);
         }
@@ -5292,6 +5294,29 @@ TEST_CASE("w21s17 compute_cul_level pairs with the transcription oracle") {
             run(scan, qc, eob);
         }
     }
+}
+
+TEST_CASE("default transform estimator follows the pinned full-frequency path") {
+    // transforms.c:3174-3363: the DEFAULT shape runs the full forward
+    // transform. Small transforms do not write three_quad_energy.
+    constexpr int col = 8;
+    constexpr int row = 8;
+    std::vector<std::int16_t> in(col * row);
+    for (int i = 0; i < col * row; ++i) {
+        in[i] = static_cast<std::int16_t>((i % 2 ? -1 : 1) * (3 + (i * 17) % 97));
+    }
+    std::vector<std::int32_t> expected(col * row, 0);
+    transforms::fwdTxfm2d(transforms::TxSize::TX_8X8, in.data(), expected.data(), col,
+                          transforms::TxType::DCT_DCT);
+
+    std::vector<std::int32_t> actual(col * row, 0);
+    std::uint64_t energy = 0xDEADBEEFDEADBEEFULL;
+    const auto ret = transforms::estimateTransformDefault(
+        in.data(), col, actual.data(), col, transforms::TxSize::TX_8X8, &energy, 8,
+        transforms::TxType::DCT_DCT, 0);
+    CHECK(ret == transforms::EB_ErrorNone);
+    CHECK(actual == expected);
+    CHECK(energy == 0xDEADBEEFDEADBEEFULL);
 }
 
 }  // namespace

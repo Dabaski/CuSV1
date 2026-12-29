@@ -5796,6 +5796,29 @@ EbErrorType estimateTransformOnlyDc(const std::int16_t* residual, std::uint32_t 
     return returnError;
 }
 
+// W21/S14: av1_estimate_transform_default (transforms.c:3174-3363). The
+// DEFAULT shape ignores coeff_stride and component_type and writes energy only
+// for the five large transforms handled by the svt_handle_transform* family.
+EbErrorType estimateTransformDefault(const std::int16_t* residual, std::uint32_t residualStride,
+                                     std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                     std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                     int componentType) {
+    (void)coeffStride;
+    (void)componentType;
+
+    fwdTxfm2d(size, residual, coeff, residualStride, type);
+    switch (size) {
+    case TxSize::TX_64X32: *threeQuadEnergy = handleTransform64x32(coeff); break;
+    case TxSize::TX_32X64: *threeQuadEnergy = handleTransform32x64(coeff); break;
+    case TxSize::TX_64X16: *threeQuadEnergy = handleTransform64x16(coeff); break;
+    case TxSize::TX_16X64: *threeQuadEnergy = handleTransform16x64(coeff); break;
+    case TxSize::TX_64X64: *threeQuadEnergy = handleTransform64x64(coeff); break;
+    default: break;
+    }
+    (void)bitDepth;
+    return EB_ErrorNone;
+}
+
 // TX1: av1_estimate_transform_default's switch (transforms.c:3185-3360) over
 // the named drivers; the svt_handle_transform* energy/repack helpers are
 // LANDED (A1R slice 2, standalone - the dispatch's *three_quad_energy
@@ -10871,6 +10894,8 @@ void fdct32N2(const std::int32_t* input, std::int32_t* output, int cosBit,
         }
         for (std::int32_t i = 0; i < 8; ++i) {
             step[20 + i] = halfBtf(-cospi[32], bf0[20 + i], cospi[32], bf0[27 - i], cosBit);
+        }
+        for (std::int32_t i = 0; i < 8; ++i) {
             step[24 + i] = halfBtf(cospi[32], bf0[24 + i], cospi[32], bf0[23 - i], cosBit);
         }
         for (std::int32_t i = 28; i < 32; ++i) {

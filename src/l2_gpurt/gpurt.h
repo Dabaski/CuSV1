@@ -11,9 +11,18 @@ namespace gpurt {
 
 std::optional<std::string> compileToPtx(const std::string& source, const std::string& arch);
 
+// Number of distinct successfully compiled (source, architecture) entries
+// currently retained in the process-level NVRTC PTX cache.
+std::size_t ptxCacheSize();
+
 std::vector<std::string> ptxEntryNames(const std::string& ptx);
 
 int deviceCount();
+
+// Synchronize the active work: the adopted external stream when one is in
+// scope, otherwise the process-wide self-owned context. Used at explicit
+// batch/frame boundaries by async launch callers.
+void synchronize();
 
 // The CUcontext the buffer/kernel/launch API operates on. Returns the
 // externally-adopted context when a GpuContext(externalCtx) is in scope,

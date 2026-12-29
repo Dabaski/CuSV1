@@ -335,9 +335,9 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
         CHECK(chosen == (std::uint32_t)vChosen);
         CHECK(tr.chosenIndex == (std::uint32_t)vChosen);
         // P3-10: dtrace is the fast-cost hybrid row; the driver's chosen
-        // cost is now the full-RD full_cost (dtrace9 case 0: 90,703,390 at
-        // P4-3c, from the TX_64X64 recon fix; was 96,060,958).
-        CHECK(tr.chosenCost == (std::uint64_t)90703390ULL);
+        // cost is now the full-RD full_cost (dtrace9 case 0: 90,635,492
+        // after the fdct32N2 stage-2 fix; was 90,703,390).
+        CHECK(tr.chosenCost == (std::uint64_t)90635492ULL);
         CHECK(tr.chosenCost == tr.cands[tr.chosenIndex].fullCost);
     }
     for (std::uint32_t c = 0; c < tr.numCands; ++c) {

@@ -2,6 +2,9 @@
 #include "grain.h"
 
 #include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -1418,4 +1421,57 @@ TEST_CASE("l10 grain addNoiseToBlock: flat LUT single-plane hand math") {
     // Cell (1,1): pixel 11 + 10 = 21.
     CHECK_EQ(luma[0], 10);
     CHECK_EQ(luma[1 * 8 + 1], 21);
+}
+
+TEST_CASE("l10 film grain wrapper matches the compiled vendor golden") {
+    std::ifstream f(std::string(REPO_ROOT "/") + "tools/golden_gen/expected_grain.txt");
+    REQUIRE_MESSAGE(f.good(), "missing tools/golden_gen/expected_grain.txt");
+    std::string tag;
+    std::uint32_t wantY = 0, wantU = 0, wantV = 0;
+    REQUIRE(static_cast<bool>(f >> tag >> wantY >> wantU >> wantV));
+    CHECK(tag == "grainwrap");
+
+    std::uint8_t sy[64 * 64], su[32 * 32], sv[32 * 32];
+    std::uint8_t dy[64 * 64], du[32 * 32], dv[32 * 32];
+    for (int i = 0; i < 64 * 64; ++i) sy[i] = (std::uint8_t)((i * 37 + 11) % 256);
+    for (int i = 0; i < 32 * 32; ++i) {
+        su[i] = (std::uint8_t)((i * 17 + 3) % 256);
+        sv[i] = (std::uint8_t)((i * 29 + 7) % 256);
+    }
+    std::memset(dy, 0xCD, sizeof(dy));
+    std::memset(du, 0xCD, sizeof(du));
+    std::memset(dv, 0xCD, sizeof(dv));
+    l10_filters::grain::FilmGrainPicture src{}, dst{};
+    src.y_buffer = sy;
+    src.u_buffer = su;
+    src.v_buffer = sv;
+    src.y_stride = 64;
+    src.u_stride = 32;
+    src.v_stride = 32;
+    src.width = 64;
+    src.height = 64;
+    src.max_width = 64;
+    src.max_height = 64;
+    src.bit_depth = 8;
+    dst.y_buffer = dy;
+    dst.u_buffer = du;
+    dst.v_buffer = dv;
+    dst.y_stride = 64;
+    dst.u_stride = 32;
+    dst.v_stride = 32;
+    dst.width = 64;
+    dst.height = 64;
+    dst.max_width = 64;
+    dst.max_height = 64;
+    dst.bit_depth = 8;
+    l10_filters::grain::AomFilmGrain p = driverParams(true, 0);
+    l10_filters::grain::addFilmGrain(&src, &dst, &p);
+    const auto checksum = [](const std::uint8_t* data, int n) {
+        std::uint32_t c = 2166136261u;
+        for (int i = 0; i < n; ++i) c = (c * 16777619u) ^ data[i];
+        return c;
+    };
+    CHECK(checksum(dy, 64 * 64) == wantY);
+    CHECK(checksum(du, 32 * 32) == wantU);
+    CHECK(checksum(dv, 32 * 32) == wantV);
 }

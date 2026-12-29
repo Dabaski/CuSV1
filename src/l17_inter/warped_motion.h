@@ -185,17 +185,38 @@ bool findProjection(int np, const std::int32_t* pts1, const std::int32_t* pts2, 
 
 // ---------- warp ----------
 
-// svt_av1_warp_affine_c, warped_motion.c:571-:684 (the 8-bit warp; the
-// highbd twin :719-:827 is PARKED, named).
+// svt_av1_warp_affine_c, warped_motion.c:571-:684 (the 8-bit warp).
 void warpAffineC(const std::int32_t* mat, const std::uint8_t* ref, int width, int height, int stride,
-                 std::uint8_t* pred, int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX,
-                 int subsamplingY, inter::ConvolveParams* convParams, std::int16_t alpha, std::int16_t beta,
-                 std::int16_t gamma, std::int16_t delta);
+                  std::uint8_t* pred, int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX,
+                  int subsamplingY, inter::ConvolveParams* convParams, std::int16_t alpha, std::int16_t beta,
+                  std::int16_t gamma, std::int16_t delta);
+
+// svt_av1_highbd_warp_affine_c, warped_motion.c:719-:827. The highbd twin:
+// 10-bit reference samples are split across ref8b (upper 8 bits) and ref2b
+// (low 2 bits in bits 7..6); pred is the highbd destination plane.
+void highbdWarpAffineC(const std::int32_t* mat, const std::uint8_t* ref8b, const std::uint8_t* ref2b,
+                      int width, int height, int stride8b, int stride2b, std::uint16_t* pred, int pCol,
+                      int pRow, int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
+                      int bd, inter::ConvolveParams* convParams, std::int16_t alpha, std::int16_t beta,
+                      std::int16_t gamma, std::int16_t delta);
+
+// highbd_warp_plane, warped_motion.c:829-:866: ROTZOOM expansion
+// (wmmat[5] = wmmat[2], wmmat[4] = -wmmat[3]) then the highbd warp affine.
+// pred8 points at a uint16_t destination plane.
+void highbdWarpPlane(WarpedMotionParams* wm, const std::uint8_t* ref8b, const std::uint8_t* ref2b,
+                    int width, int height, int stride, std::uint8_t* pred8, int pCol, int pRow,
+                    int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
+                    int bd, inter::ConvolveParams* convParams);
+
+// svt_av1_warp_plane, warped_motion.c:868-:904: the use_hbd dispatcher over
+// warpPlane (8-bit) and highbdWarpPlane (10-bit packed reference planes).
+void av1WarpPlane(WarpedMotionParams* wm, int useHbd, int bd, const std::uint8_t* ref,
+                       const std::uint8_t* ref2b, int width, int height, int stride, std::uint8_t* pred,
+                       int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX,
+                       int subsamplingY, inter::ConvolveParams* convParams);
 
 // svt_warp_plane, warped_motion.c:686-:717. The ROTZOOM expansion
 // (wmmat[5] = wmmat[2], wmmat[4] = -wmmat[3]) then dispatch to warpAffineC.
-// The use_hbd dispatcher svt_av1_warp_plane :868-:904 and highbd_warp_plane
-// :829-:866 are PARKED with the highbd twin.
 void warpPlane(WarpedMotionParams* wm, const std::uint8_t* ref, int width, int height, int stride, std::uint8_t* pred,
                int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX, int subsamplingY,
                inter::ConvolveParams* convParams);

@@ -545,6 +545,10 @@ EbErrorType estimateTransformOnlyDc(const std::int16_t* residual, std::uint32_t 
                                     std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
                                     std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
                                     int componentType);
+EbErrorType estimateTransformDefault(const std::int16_t* residual, std::uint32_t residualStride,
+                                     std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                     std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                     int componentType);
 
 // TX1: av1_tranform_two_d_core_c (transforms.c:2398-2469); `buf` is the
 // caller-provided w*h intermediate (the facade's intermediate_transform_buffer)

@@ -149,6 +149,14 @@ void encodeFrameAuto64x64Q(const pixels::Plane& src, pixels::Plane& recon, std::
                            entropy::AomWriter* w = nullptr, entropy::EcFrameContext* fc = nullptr,
                            entropy::DcSignLevelCoeffNa* na = nullptr);
 
+// C1 experimental GPU-selected variant: useGpu=true selects the GPU path only
+// when compiled with AV1_ENABLE_GPU_64X64 and a CUDA device is available;
+// otherwise the identical host path runs.
+void encodeFrameAuto64x64QEx(const pixels::Plane& src, pixels::Plane& recon, std::int32_t* coeffs,
+                              std::uint8_t* modes, std::int32_t qindex, bool useGpu,
+                              entropy::AomWriter* w = nullptr, entropy::EcFrameContext* fc = nullptr,
+                              entropy::DcSignLevelCoeffNa* na = nullptr);
+
 // D2 mode decision - THE POLICY IS THIS PROJECT'S, NOT SVT's: SVT's real
 // mode decision is full RD with rate costs. The 1:1 guarantee covers every
 // primitive (predict / transform / SAD); the policy (SAD-only, fixed

@@ -105,8 +105,20 @@ constexpr int kWpredStride = 96;
 struct WarpFixture {
     std::uint8_t wref[kWrefStride * kWrefDim];
     std::uint8_t wpred[kWpredStride * kWrefDim];
+    std::uint8_t hbd8[kWrefStride * kWrefDim];
+    std::uint8_t hbd2[kWrefStride * kWrefDim];
+    std::uint16_t hpred[kWpredStride * kWrefDim];
+    std::uint16_t hconv[kWpredStride * kWrefDim];
     WarpFixture() {
-        for (int i = 0; i < kWrefStride * kWrefDim; ++i) wref[i] = svtdPixel(i, 0x3A3Au);
+        for (int i = 0; i < kWrefStride * kWrefDim; ++i) {
+            wref[i] = svtdPixel(i, 0x3A3Au);
+            const std::uint32_t v =
+                ((std::uint32_t)svtdPixel(i, 0x6A5Au) << 2) | ((std::uint32_t)svtdPixel(i, 0x2B37u) & 3u);
+            hbd8[i] = (std::uint8_t)(v >> 2);
+            hbd2[i] = (std::uint8_t)(((v & 3u) << 6) & 0xFFu);
+            hpred[i] = 0;
+            hconv[i] = 0;
+        }
     }
 };
 
@@ -120,6 +132,13 @@ std::uint32_t bufChecksum(const std::uint8_t* p, int stride, int w, int h) {
     std::uint32_t chk = 2166136261u;
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w; ++c) chk = (chk * 16777619u) ^ p[r * stride + c];
+    return chk;
+}
+
+std::uint32_t buf16Checksum(const std::uint16_t* p, int stride, int w, int h) {
+    std::uint32_t chk = 2166136261u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) chk = (chk * 16777619u) ^ (std::uint32_t)p[r * stride + c];
     return chk;
 }
 
@@ -307,6 +326,145 @@ TEST_CASE("golden warp/warpc/wplane: the warp kernels match compiled SVT C") {
     CHECK(checkedWarp == 6);
     CHECK(checkedWarpc == 1);
     CHECK(checkedWplane == 6);
+}
+
+TEST_CASE("golden hbwarp/hbwarpc/hbwarp_comp: highbd warp matches compiled SVT C") {
+    static const int mats[6][6] = {
+        {0, 0, 65536, 0, 0, 65536},
+        {512, -256, 66000, 100, -80, 65400},
+        {-1024, 512, 65000, -200, 300, 65800},
+        {2048, -1024, 64536, 300, -400, 66200},
+        {-4096, 2048, 67000, -500, 600, 64000},
+        {8192, -4096, 63500, 700, -800, 67500},
+    };
+    static const std::int16_t abgd[6][4] = {
+        {0, 0, 0, 0}, {128, -96, 64, -32}, {-256, 192, -128, 96}, {384, -288, 224, -160},
+        {-512, 384, -288, 224}, {640, -480, 352, -288},
+    };
+    WarpFixture& fx = warpFixture();
+    int checkedH = 0, checkedC = 0, checkedComp = 0, checkedPlane = 0, checkedDispatch = 0;
+    for (const auto& t : loadGoldenLines()) {
+        if (t[0] == "hbwarp") {
+            REQUIRE(t.size() == 13);
+            const int c = tokInt(t, 1);
+            std::int32_t mat[6];
+            for (int k = 0; k < 6; ++k) mat[k] = tokInt(t, 2 + k);
+            ConvolveParams cp{};
+            cp.round0 = 3;
+            cp.round1 = 2;
+            std::memset(fx.hpred, 0, sizeof(fx.hpred));
+            l17_inter::highbdWarpAffineC(mat, fx.hbd8, fx.hbd2, 64, 64, kWrefStride, kWrefStride, fx.hpred, 0, 0,
+                                          64, 64, kWpredStride, 0, 0, 10, &cp, abgd[c][0], abgd[c][1], abgd[c][2],
+                                          abgd[c][3]);
+            CHECK(buf16Checksum(fx.hpred, kWpredStride, 64, 64) == tokU32(t, 12));
+            ++checkedH;
+        } else if (t[0] == "hbwarpc") {
+            REQUIRE(t.size() == 3);
+            ConvolveParams cp{};
+            cp.round0 = 3;
+            cp.round1 = 2;
+            std::memset(fx.hpred, 0, sizeof(fx.hpred));
+            l17_inter::highbdWarpAffineC(mats[1], fx.hbd8, fx.hbd2, 64, 64, kWrefStride, kWrefStride, fx.hpred, 8,
+                                          8, 32, 32, kWpredStride, 0, 0, 10, &cp, abgd[1][0], abgd[1][1], abgd[1][2],
+                                          abgd[1][3]);
+            CHECK(buf16Checksum(fx.hpred + 8 * kWpredStride + 8, kWpredStride, 32, 32) == tokU32(t, 2));
+            ++checkedC;
+        } else if (t[0] == "hbwarp_comp") {
+            REQUIRE(t.size() == 3);
+            const int c = tokInt(t, 1);
+            ConvolveParams cp{};
+            cp.round0 = 3;
+            cp.round1 = 7;
+            cp.isCompound = 1;
+            cp.dst = fx.hconv;
+            cp.dstStride = kWpredStride;
+            if (c == 0) {
+                cp.doAverage = 0;
+            } else if (c == 1) {
+                cp.doAverage = 1;
+                cp.useJntCompAvg = 0;
+            } else {
+                cp.doAverage = 1;
+                cp.useJntCompAvg = 1;
+                cp.fwdOffset = 10;
+                cp.bckOffset = 6;
+            }
+            for (int k = 0; k < kWrefStride * kWrefDim; ++k) {
+                fx.hpred[k] = 0;
+                fx.hconv[k] = (std::uint16_t)(24576u + (((std::uint32_t)svtdPixel(k, 0x7C31u) << 6) |
+                                                     ((std::uint32_t)svtdPixel(k, 0x1357u) & 63u)));
+            }
+            l17_inter::highbdWarpAffineC(mats[2], fx.hbd8, fx.hbd2, 64, 64, kWrefStride, kWrefStride, fx.hpred, 0,
+                                          0, 64, 64, kWpredStride, 0, 0, 10, &cp, abgd[2][0], abgd[2][1], abgd[2][2],
+                                          abgd[2][3]);
+            if (c == 0) {
+                CHECK(buf16Checksum(fx.hconv, kWpredStride, 64, 64) == tokU32(t, 2));
+            } else {
+                CHECK(buf16Checksum(fx.hpred, kWpredStride, 64, 64) == tokU32(t, 2));
+            }
+            ++checkedComp;
+        } else if (t[0] == "hbwplane") {
+            REQUIRE(t.size() == 10);
+            const int c = tokInt(t, 1);
+            WarpedMotionParams wm;
+            const int matsIn[6] = {tokInt(t, 3), tokInt(t, 4), tokInt(t, 5), tokInt(t, 6), tokInt(t, 7),
+                                   tokInt(t, 8)};
+            fillWm(wm, matsIn);
+            wm.wmtype = (c % 2) ? l17_inter::Affine : l17_inter::Rotzoom;
+            wm.alpha = abgd[c][0];
+            wm.beta = abgd[c][1];
+            wm.gamma = abgd[c][2];
+            wm.delta = abgd[c][3];
+            ConvolveParams cp{};
+            cp.round0 = 3;
+            cp.round1 = 2;
+            std::memset(fx.hpred, 0, sizeof(fx.hpred));
+            l17_inter::highbdWarpPlane(&wm, fx.hbd8, fx.hbd2, 64, 64, kWrefStride,
+                                        reinterpret_cast<std::uint8_t*>(fx.hpred), 0, 0, 64, 64, kWpredStride,
+                                        0, 0, 10, &cp);
+            CHECK((int)wm.wmtype == tokInt(t, 2));
+            for (int k = 0; k < 6; ++k) CHECK(wm.wmmat[k] == tokInt(t, 3 + k));
+            CHECK(buf16Checksum(fx.hpred, kWpredStride, 64, 64) == tokU32(t, 9));
+            ++checkedPlane;
+        } else if (t[0] == "hwplane") {
+            REQUIRE(t.size() == 10);
+            const int useHbd = tokInt(t, 1);
+            WarpedMotionParams wm;
+            const int matsIn[6] = {tokInt(t, 3), tokInt(t, 4), tokInt(t, 5), tokInt(t, 6), tokInt(t, 7),
+                                   tokInt(t, 8)};
+            fillWm(wm, matsIn);
+            wm.wmtype = l17_inter::Rotzoom;
+            wm.alpha = abgd[2][0];
+            wm.beta = abgd[2][1];
+            wm.gamma = abgd[2][2];
+            wm.delta = abgd[2][3];
+            ConvolveParams cp{};
+            cp.round0 = 3;
+            cp.round1 = 2;
+            if (useHbd) {
+                std::memset(fx.hpred, 0, sizeof(fx.hpred));
+                l17_inter::av1WarpPlane(&wm, 1, 10, fx.hbd8, fx.hbd2, 64, 64, kWrefStride,
+                                              reinterpret_cast<std::uint8_t*>(fx.hpred), 0, 0, 64, 64,
+                                              kWpredStride, 0, 0, &cp);
+                CHECK((int)wm.wmtype == tokInt(t, 2));
+                for (int k = 0; k < 6; ++k) CHECK(wm.wmmat[k] == tokInt(t, 3 + k));
+                CHECK(buf16Checksum(fx.hpred, kWpredStride, 64, 64) == tokU32(t, 9));
+            } else {
+                std::memset(fx.wpred, 0, sizeof(fx.wpred));
+                l17_inter::av1WarpPlane(&wm, 0, 8, fx.wref, nullptr, 64, 64, kWrefStride, fx.wpred, 0, 0,
+                                              64, 64, kWpredStride, 0, 0, &cp);
+                CHECK((int)wm.wmtype == tokInt(t, 2));
+                for (int k = 0; k < 6; ++k) CHECK(wm.wmmat[k] == tokInt(t, 3 + k));
+                CHECK(bufChecksum(fx.wpred, kWpredStride, 64, 64) == tokU32(t, 9));
+            }
+            ++checkedDispatch;
+        }
+    }
+    CHECK(checkedH == 6);
+    CHECK(checkedC == 1);
+    CHECK(checkedComp == 3);
+    CHECK(checkedPlane == 6);
+    CHECK(checkedDispatch == 2);
 }
 
 TEST_CASE("golden selsamp: svt_aom_select_samples matches compiled SVT C") {

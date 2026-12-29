@@ -22,6 +22,7 @@
 #include <doctest.h>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 #include <transform.h>
 #include <transform_hbd.h>
 
@@ -353,6 +354,86 @@ TEST_CASE("A1R handleTransform64x32: oracle energy + repack, DC row untouched") 
     for (int row = 1; row < 32; ++row) {
         for (int c = 0; c < 32; ++c) {
             CHECK_EQ(block[row * 32 + c], original[row * 64 + c]);
+        }
+    }
+}
+
+TEST_CASE("DEFAULT estimate transform 64x32 writes energy and repacks") {
+    // transforms.c:3201-3215: DEFAULT uses the full forward and always
+    // returns the top-right 32x32 energy, then compacts rows 1..31.
+    constexpr std::uint32_t stride = 64;
+    std::int16_t residual[stride * 32];
+    for (int row = 0; row < 32; ++row) {
+        for (std::uint32_t col = 0; col < stride; ++col) {
+            residual[row * stride + col] =
+                static_cast<std::int16_t>((row == 0 ? 64 : (row % 3 == 0 ? -48 : 32)) +
+                                          static_cast<int>((col * 37 + row * 19) % 67) - 33);
+        }
+    }
+    std::int32_t expected[64 * 32];
+    transforms::fwdTxfm2d(transforms::TxSize::TX_64X32, residual, expected, stride,
+                          transforms::TxType::DCT_DCT);
+    const std::uint64_t expectedEnergy = oracle::handleTransform64x32(expected);
+
+    std::int32_t actual[64 * 32];
+    std::uint64_t energy = 0xDEADBEEFDEADBEEFULL;
+    const auto ret = transforms::estimateTransformDefault(
+        residual, stride, actual, 0, transforms::TxSize::TX_64X32, &energy, 8,
+        transforms::TxType::DCT_DCT, 0);
+    CHECK(ret == transforms::EB_ErrorNone);
+    CHECK_EQ(energy, expectedEnergy);
+    for (int i = 0; i < 64 * 32; ++i) {
+        CHECK_EQ(actual[i], expected[i]);
+    }
+}
+
+TEST_CASE("DEFAULT estimate transform remaining large shapes write energy and repack") {
+    struct Shape {
+        transforms::TxSize size;
+        int width;
+        int height;
+    };
+    const Shape shapes[] = {
+        {transforms::TxSize::TX_32X64, 32, 64},
+        {transforms::TxSize::TX_64X16, 64, 16},
+        {transforms::TxSize::TX_16X64, 16, 64},
+        {transforms::TxSize::TX_64X64, 64, 64},
+    };
+    for (const Shape& shape : shapes) {
+        const int count = shape.width * shape.height;
+        std::vector<std::int16_t> residual(count);
+        for (int row = 0; row < shape.height; ++row) {
+            for (int col = 0; col < shape.width; ++col) {
+                residual[row * shape.width + col] = static_cast<std::int16_t>(
+                    (row == 0 ? 80 : (row % 4 == 0 ? -56 : 24)) +
+                    static_cast<int>((col * 37 + row * 19) % 67) - 33);
+            }
+        }
+        std::vector<std::int32_t> expected(count);
+        transforms::fwdTxfm2d(shape.size, residual.data(), expected.data(), shape.width,
+                              transforms::TxType::DCT_DCT);
+        std::uint64_t expectedEnergy = 0;
+        if (shape.size == transforms::TxSize::TX_32X64) {
+            expectedEnergy = oracle::handleTransform32x64(expected.data());
+        } else if (shape.size == transforms::TxSize::TX_64X16) {
+            expectedEnergy = oracle::handleTransform64x16(expected.data());
+        } else if (shape.size == transforms::TxSize::TX_16X64) {
+            expectedEnergy = oracle::handleTransform16x64(expected.data());
+        } else {
+            expectedEnergy = oracle::handleTransform64x64(expected.data());
+        }
+
+        std::vector<std::int32_t> actual(count);
+        std::uint64_t energy = 0xDEADBEEFDEADBEEFULL;
+        const auto ret = transforms::estimateTransformDefault(
+            residual.data(), shape.width, actual.data(), 0, shape.size, &energy, 8,
+            transforms::TxType::DCT_DCT, 0);
+        CAPTURE(shape.width);
+        CAPTURE(shape.height);
+        CHECK(ret == transforms::EB_ErrorNone);
+        CHECK_EQ(energy, expectedEnergy);
+        for (int i = 0; i < count; ++i) {
+            CHECK_EQ(actual[i], expected[i]);
         }
     }
 }

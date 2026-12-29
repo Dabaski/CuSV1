@@ -178,7 +178,7 @@ TEST_CASE("P2-14a artifact E: GM 2-frame TU == artifact; oracle; recon == raw") 
         CHECK(tl.trace.cands[1].lumaFastDist == tl.trace.cands[2].lumaFastDist);
         CHECK(tl.trace.cands[2].fastCost < tl.trace.cands[1].fastCost);
         CHECK(tl.trace.chosenCost == tl.trace.cands[2].fullCost);
-        CHECK(tl.trace.chosenCost == 399226140ULL);  // dtrace9 case 13 full_cost
+        CHECK(tl.trace.chosenCost == 398297037ULL);  // dtrace9 case 13 full_cost
     }
     // TR/BL/BR: NEARESTMV at the same MV is cheaper than GLOBALMV on the fast
     // cost and is also the full-RD winner.

@@ -3,11 +3,22 @@
 #include <nvrtc.h>
 
 #include <stdexcept>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace gpurt {
 
 namespace {
+
+std::mutex g_ptxCacheMutex;
+std::unordered_map<std::string, std::string> g_ptxCache;
 
 [[noreturn]] void throwCuda(const char* what, CUresult rc) {
     throw std::runtime_error(std::string(what) + " (CUresult " +
@@ -28,6 +39,17 @@ struct ExternalFrame {
 };
 
 thread_local std::vector<ExternalFrame> g_externalScopes;
+
+#ifdef _WIN32
+// On a CPU-only CI runner nvcuda.dll (the NVIDIA driver) is absent.
+// av1_gpurt is delay-loaded against it (see CMakeLists.txt); probe with
+// LoadLibrary before any CUDA entry point is touched so deviceCount() can
+// report 0 and tests can print their SKIP lines instead of failing at load.
+bool cudaDriverAvailable() {
+    static const HMODULE handle = LoadLibraryW(L"nvcuda.dll");
+    return handle != nullptr;
+}
+#endif
 
 // Returns the top adopted external context (nullptr when none is installed).
 CUcontext currentExternal() {
@@ -52,6 +74,11 @@ CUcontext context() {
     if (CUcontext ext = currentExternal(); ext != nullptr) {
         return ext;
     }
+#ifdef _WIN32
+    if (!cudaDriverAvailable()) {
+        throw std::runtime_error("CUDA driver nvcuda.dll is not available");
+    }
+#endif
     static const CUcontext ctx = []() {
         CUdevice dev = 0;
         CUcontext c = nullptr;
@@ -70,6 +97,11 @@ CUcontext context() {
 }
 
 int deviceCount() {
+#ifdef _WIN32
+    if (!cudaDriverAvailable()) {
+        return 0;
+    }
+#endif
     if (cuInit(0) != CUDA_SUCCESS) {
         return 0;
     }
@@ -78,6 +110,26 @@ int deviceCount() {
         return 0;
     }
     return count;
+}
+
+void synchronize() {
+#ifdef _WIN32
+    if (!cudaDriverAvailable()) {
+        throw std::runtime_error("CUDA driver nvcuda.dll is not available");
+    }
+#endif
+    CUstream stream = currentExternalStream();
+    if (stream != nullptr) {
+        const CUresult rc = cuStreamSynchronize(stream);
+        if (rc != CUDA_SUCCESS) {
+            throwCuda("cuStreamSynchronize failed", rc);
+        }
+    } else {
+        const CUresult rc = cuCtxSynchronize();
+        if (rc != CUDA_SUCCESS) {
+            throwCuda("cuCtxSynchronize failed", rc);
+        }
+    }
 }
 
 GpuContext::GpuContext() {
@@ -197,6 +249,14 @@ std::vector<std::string> ptxEntryNames(const std::string& ptx) {
 }
 
 std::optional<std::string> compileToPtx(const std::string& source, const std::string& arch) {
+    const std::string cacheKey = arch + "|" + source;
+    {
+        std::lock_guard<std::mutex> lock(g_ptxCacheMutex);
+        const auto cached = g_ptxCache.find(cacheKey);
+        if (cached != g_ptxCache.end()) {
+            return cached->second;
+        }
+    }
     nvrtcProgram prog{};
     if (nvrtcCreateProgram(&prog, source.c_str(), "kernel.cu", 0, nullptr, nullptr) !=
         NVRTC_SUCCESS) {
@@ -224,7 +284,16 @@ std::optional<std::string> compileToPtx(const std::string& source, const std::st
     std::string ptx(ptxSize, '\0');
     nvrtcGetPTX(prog, ptx.data());
     nvrtcDestroyProgram(&prog);
+    {
+        std::lock_guard<std::mutex> lock(g_ptxCacheMutex);
+        g_ptxCache.emplace(cacheKey, ptx);
+    }
     return ptx;
+}
+
+std::size_t ptxCacheSize() {
+    std::lock_guard<std::mutex> lock(g_ptxCacheMutex);
+    return g_ptxCache.size();
 }
 
 }  // namespace gpurt

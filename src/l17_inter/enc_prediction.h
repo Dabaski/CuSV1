@@ -145,8 +145,9 @@ void makeMaskedScaledInterPredictor(const std::uint8_t* srcPtr, const std::uint8
                                     std::uint8_t is16bit, Pack2dFn pack2d);
 
 // av1_make_masked_warp_inter_predictor, enc_inter_prediction.c:1638-:1713.
-// The use_hbd arm of the in-body svt_av1_warp_plane call ASSERT-PARKS (the
-// hbd warp twin is parked in the landed warp port); the 8-bit arm is live.
+// The in-body svt_av1_warp_plane call routes through av1WarpPlane: the
+// 8-bit arm uses warpPlane and the use_hbd arm uses highbdWarpPlane over the
+// packed 8-bit/2-bit reference planes.
 void makeMaskedWarpInterPredictor(const std::uint8_t* srcPtr, const std::uint8_t* src2bPtr, std::uint32_t srcStride,
                                   std::uint16_t bufWidth, std::uint16_t bufHeight, std::uint8_t* dstPtr,
                                   std::uint32_t dstStride, int bsize, std::uint8_t bwidth, std::uint8_t bheight,

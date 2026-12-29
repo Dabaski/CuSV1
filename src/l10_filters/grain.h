@@ -176,6 +176,28 @@ void addFilmGrainRun(const AomFilmGrain* params, std::uint8_t* luma,
                      std::int32_t chromaSubsampY,
                      std::int32_t chromaSubsampX);
 
+// Minimal EbPictureBufferDesc carrier for svt_av1_add_film_grain
+// (enc_dec_process.c:349-415): the fields the wrapper reads or writes.
+struct FilmGrainPicture {
+    std::uint8_t* y_buffer;
+    std::uint8_t* u_buffer;
+    std::uint8_t* v_buffer;
+    std::int32_t y_stride;
+    std::int32_t u_stride;
+    std::int32_t v_stride;
+    std::int32_t max_width;
+    std::int32_t max_height;
+    std::int32_t width;
+    std::int32_t height;
+    std::int32_t bit_depth;
+};
+
+// svt_av1_add_film_grain, enc_dec_process.c:349-415: copies the source planes
+// into the destination, then applies film grain to the destination. The
+// highbd path remains parked in addFilmGrainRun (named deviation there).
+void addFilmGrain(FilmGrainPicture* src, FilmGrainPicture* dst,
+                  AomFilmGrain* filmGrainPtr);
+
 // generate_luma_grain_block (grainSynthesis.c:328-:363): fill the grain
 // block with seeded white noise, then run the AR-coefficient filter pass
 // over the unpadded interior, clamping to the module grain range. The

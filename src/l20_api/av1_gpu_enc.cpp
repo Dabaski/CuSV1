@@ -14,9 +14,12 @@
 #include "cusv1/av1_gpu_enc.h"
 
 #include <cstring>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
+
+#include "gpurt.h"
 
 // CDEF-4d R4b-2: the restoration search/emission headers. restoration.h MUST
 // precede header_symbols.h (pulled by stream_writer.h): entropy.h #defines
@@ -68,6 +71,11 @@ std::int32_t miSizeKeyframeGrid(int bsize, std::int32_t isWide) {
 
 struct Av1GpuEnc {
     Av1GpuCfg cfg{};
+    // FFmpeg Phase 1: optional externally-owned CUcontext/CUstream. Adopted
+    // per operation on the calling thread (FFmpeg may init/encode/close on
+    // different threads; gpurt's adoption stack is thread-local).
+    void* externalCudaContext = nullptr;
+    void* externalCudaStream = nullptr;
     // P4-12b: the effective qindex the keyframe walk + frame header consume.
     // Rate control off (bitrate == 0): cfg.qp (byte-identical to every
     // pre-P4-12b session). On: the l15 one-pass CBR keyframe pick over the
@@ -433,7 +441,8 @@ bool encodeKeyframeTileMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys,
     entropy::DcSignLevelCoeffNa na;
     std::memset(&na, 0xFF, sizeof(na));
     w.ec.buf = tile.data();
-    pipeline::encodeFrameAuto64x64Q(srcY, recY, coeffs.data(), modes, enc->effQ, &w, &fc, &na);
+    pipeline::encodeFrameAuto64x64QEx(srcY, recY, coeffs.data(), modes, enc->effQ,
+                                      enc->cfg.use_gpu_64x64 != 0, &w, &fc, &na);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -878,16 +887,21 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "cfg is NULL";
         return nullptr;
     }
+    if (cfg->cuda_stream != nullptr && cfg->cuda_context == nullptr) {
+        createError() = "cuda_stream requires an external cuda_context";
+        return nullptr;
+    }
     const bool hbd10 = cfg->bit_depth == 10;
     if (cfg->bit_depth != 8 && !hbd10) {
         createError() = "bit_depth must be 8 or 10 (12-bit is not wired; P4-10a)";
         return nullptr;
     }
     if (hbd10) {
-        // P4-10a: 10-bit MAIN 4:2:0 single-frame keyframe walk (HBD
+        // P4-10a: 10-bit MAIN 4:2:0 keyframe walk (HBD
         // prediction/transform/quant/emission/recon); full-SB
-        // multiple-of-64 geometry. 10-bit mono, lossless, multi-frame,
-        // multi-tile and low-delay P are not wired.
+        // multiple-of-64 geometry. 10-bit mono, lossless, multi-tile and
+        // low-delay P are not wired. All-intra multi-frame (gop_size == 0)
+        // reuses the generic multi-frame TU assembly.
         if (cfg->chroma != AV1_GPU_CHROMA_420) {
             createError() = "10-bit keyframes support 4:2:0 only (P4-10a)";
             return nullptr;
@@ -897,8 +911,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "10-bit keyframe walk requires width/height multiples of 64 (full-SB surface)";
             return nullptr;
         }
-        if (cfg->gop_size != 1) {
-            createError() = "10-bit multi-frame / low-delay P is not wired (P4-10a single keyframe)";
+        if (cfg->gop_size > 1) {
+            createError() = "10-bit low-delay P is not wired (P4-10a: single keyframe or all-intra)";
             return nullptr;
         }
         if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
@@ -1224,6 +1238,19 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     enc->cfg = *cfg;
+    enc->externalCudaContext = cfg->cuda_context;
+    enc->externalCudaStream = cfg->cuda_stream;
+    if (cfg->cuda_context != nullptr) {
+        try {
+            gpurt::GpuContext probe(static_cast<CUcontext>(cfg->cuda_context),
+                                     static_cast<CUstream>(cfg->cuda_stream));
+            (void)probe;
+        } catch (const std::exception& e) {
+            createError() = std::string("failed to adopt external CUDA context: ") + e.what();
+            delete enc;
+            return nullptr;
+        }
+    }
     // P4-12d-2: store the resolved QP bounds (validated above) for the picks.
     enc->rcMinQpAllowed = effMinQp;
     enc->rcMaxQpAllowed = effMaxQp;
@@ -1262,6 +1289,17 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
 int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const void* v,
                            const int strides[3], int64_t pts) {
     if (enc == nullptr) return AV1_GPU_ENC_ERR_INVALID;
+    std::unique_ptr<gpurt::GpuContext> adopted;
+    if (enc->externalCudaContext != nullptr) {
+        try {
+            adopted = std::make_unique<gpurt::GpuContext>(
+                static_cast<CUcontext>(enc->externalCudaContext),
+                static_cast<CUstream>(enc->externalCudaStream));
+        } catch (const std::exception& e) {
+            setError(enc, std::string("failed to adopt external CUDA context: ") + e.what());
+            return AV1_GPU_ENC_ERR_INVALID;
+        }
+    }
     const bool allIntraMulti = enc->cfg.gop_size == 0;
     // P4-6 F1: the low-delay P session shares the multi-frame queue/flush
     // contract (one TU queued per frame, AGAIN until the flush marker, EOF).

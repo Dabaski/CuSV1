@@ -13,4 +13,10 @@ add_executable(av1_l19_encoder_tests tests/test_harness.cpp tests/test_inter_pre
 target_include_directories(av1_l19_encoder_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_l19_encoder_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_l19_encoder_tests PRIVATE av1_encoder)
+if(AV1_ASAN AND MSVC)
+  # Debug ASan instrumentation expands stack frames for the large 64x64
+  # multi-block artifact fixture; keep the test executable's default stack
+  # large enough without changing the test assertions.
+  target_link_options(av1_l19_encoder_tests PRIVATE /STACK:33554432)
+endif()
 av1_cuda_test(l19_encoder av1_l19_encoder_tests)

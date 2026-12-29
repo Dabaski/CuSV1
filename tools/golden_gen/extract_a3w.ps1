@@ -69,7 +69,7 @@ function Extract-Macro([string]$text, [string]$pattern, [string]$label) {
 }
 
 $out = New-Object System.Text.StringBuilder
-function Emit([string]$s) { [void]$out.AppendLine($s) }
+function Emit([string]$s) { [void]$out.Append($s + "`n") }
 
 function Emit-Verbatim([string]$file, [string]$pattern, [string]$label) {
     $r = Extract-Block $files[$file] $pattern $label
@@ -100,6 +100,7 @@ Emit "#include <string.h>"
 Emit-Verbatim "definitions.h" "static INLINE int32_t clamp" "clamp"
 Emit-Verbatim "definitions.h" "static INLINE int64_t clamp64" "clamp64"
 Emit-Verbatim "definitions.h" "static INLINE uint8_t clip_pixel" "clip_pixel"
+Emit-Verbatim "definitions.h" "static INLINE uint16_t clip_pixel_highbd" "clip_pixel_highbd"
 Emit-Verbatim "definitions.h" "/*static*/ INLINE int32_t get_msb" "get_msb (portable branch)"
 Emit-Verbatim "definitions.h" "typedef struct ScaleFactors" "ScaleFactors"
 
@@ -138,7 +139,10 @@ Emit-Verbatim "warped_motion.c" "int svt_get_shear_params" "svt_get_shear_params
 Emit-Verbatim "warped_motion.c" "static int find_affine_int" "find_affine_int"
 Emit-Verbatim "warped_motion.c" "bool svt_find_projection" "svt_find_projection"
 Emit-Verbatim "warped_motion.c" "void svt_av1_warp_affine_c" "svt_av1_warp_affine_c"
+Emit-Verbatim "warped_motion.c" "void svt_av1_highbd_warp_affine_c" "svt_av1_highbd_warp_affine_c"
+Emit-Verbatim "warped_motion.c" "void highbd_warp_plane" "highbd_warp_plane"
 Emit-Verbatim "warped_motion.c" "void svt_warp_plane" "svt_warp_plane"
+Emit-Verbatim "warped_motion.c" "void svt_av1_warp_plane" "svt_av1_warp_plane"
 Emit-Verbatim "warped_motion.c" "uint8_t svt_aom_select_samples" "svt_aom_select_samples"
 
 # ---- random.h: the lcg family ----
@@ -206,5 +210,5 @@ Emit-Verbatim "enc_inter_prediction.c" "void svt_av1_model_rd_from_var_lapndz" "
 Emit-Verbatim "enc_inter_prediction.c" "void model_rd_from_sse" "model_rd_from_sse"
 
 Emit ""
-$out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_a3w_gen.c") -Encoding ASCII
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot "svt_a3w_gen.c"), ($out.ToString() + "`n"), [Text.Encoding]::ASCII)
 Write-Host "svt_a3w_gen.c written:" $out.Length "chars"

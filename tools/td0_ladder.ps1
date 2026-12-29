@@ -10,7 +10,7 @@ param(
 # decoded picture diverges from the generator's expected recon.
 
 $ErrorActionPreference = "Stop"
-$exe = Join-Path $PSScriptRoot "..\build\golden_gen\Release\golden_primitives.exe"
+$exe = Join-Path $PSScriptRoot "..\build\tools\golden_gen\Release\golden_primitives.exe"
 if (-not (Test-Path -LiteralPath $exe)) {
     Write-Output "SKIP: golden_primitives.exe not built (cmake --build build/golden_gen --config Release)"
     exit 2
@@ -51,6 +51,7 @@ try {
         $ErrorActionPreference = $previousEap
         if ($ffExit -ne 0) {
             $summary.Add("rung $name : ffmpeg FAILED exit $ffExit")
+            if ($firstDivergent -lt 0) { $firstDivergent = $r }
             continue
         }
         $decoded = [System.IO.File]::ReadAllBytes($decPath)
@@ -82,7 +83,8 @@ Write-Output "TD0 bisect ladder results:"
 $summary | ForEach-Object { Write-Output $_ }
 if ($firstDivergent -ge 0) {
     Write-Output ("FIRST DIVERGENT RUNG: " + @("a", "b", "c", "d", "e", "f", "g")[$firstDivergent])
+    exit 1
 } else {
     Write-Output "FIRST DIVERGENT RUNG: none (all rungs byte-exact)"
+    exit 0
 }
-exit 0

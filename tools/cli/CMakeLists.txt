@@ -14,6 +14,14 @@ target_compile_definitions(av1_cli_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}"
 target_link_libraries(av1_cli_tests PRIVATE av1_cli)
 av1_cuda_test(cli av1_cli_tests)
 
+# Optional FFmpeg Phase 1 probe: compile only when an FFmpeg shared build is
+# supplied, e.g. -DAV1_FFMPEG_SHARED_DIR=<path>/ffmpeg-...-lgpl-shared-7.1.
+if(AV1_FFMPEG_SHARED_DIR)
+  add_executable(av1_ffmpeg_hwctx_test tests/ffmpeg_hwctx_test.cpp)
+  target_include_directories(av1_ffmpeg_hwctx_test SYSTEM PRIVATE ${AV1_FFMPEG_SHARED_DIR}/include)
+  target_link_libraries(av1_ffmpeg_hwctx_test PRIVATE av1_cli ${AV1_FFMPEG_SHARED_DIR}/lib/avutil.lib)
+endif()
+
 # FFmpeg integration Phase 0.5 acceptance line (v0): y4m -> .obu/.ivf -> ffmpeg decode,
 # exit 0. See tools/ffmpeg_acceptance.ps1. Self-test always runs; the acceptance
 # test is SKIP-style when ffmpeg is not on PATH.

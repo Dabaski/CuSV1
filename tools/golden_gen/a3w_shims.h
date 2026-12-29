@@ -231,6 +231,7 @@ typedef struct SubpelParams {
 // svt_warp_plane calls through the svt_av1_warp_affine function POINTER;
 // the generator resolves it to the extracted C body (the shims.h precedent).
 #define svt_av1_warp_affine svt_av1_warp_affine_c
+#define svt_av1_highbd_warp_affine svt_av1_highbd_warp_affine_c
 
 // inter_prediction.c:276-285 takes SeqHeader*; the extracted body reads only
 // the two order_hint_info fields - the minimal carrier.
