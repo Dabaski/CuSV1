@@ -1895,7 +1895,8 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                                    std::uint8_t* dst, std::uint32_t dstBytes,
                                    pixels::Plane* reconY, pixels::Plane* reconU,
                                    pixels::Plane* reconV, F1FrameDecision* result,
-                                   std::uint8_t baseQIdx, std::uint32_t fullLambda) {
+                                   std::uint8_t baseQIdx, std::uint32_t fullLambda,
+                                   double frameRate) {
     if (enc == nullptr || dst == nullptr || reconY == nullptr || reconU == nullptr ||
         reconV == nullptr)
         return 0;
@@ -2024,7 +2025,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
             pipeline::KeyframeRestorationState rst{};
             pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs,
                                                     &cm, &refs, &miSizeLowDelay, &rst);
-            // Pass 2 — re-emit with the restoration state threaded in.
+            // Pass 2 - re-emit with the restoration state threaded in.
             entropy::AomWriter w2{};
             entropy::EcFrameContext fc2{};
             entropy::DcSignLevelCoeffNa naY2, naU2, naV2;
@@ -2204,7 +2205,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     sc.maxHeight = 64;
     sc.stillPicture = 0;
     sc.monochrome = 0;
-    sc.frameRate = 30.0;
+    sc.frameRate = frameRate;
     // CDEF-4d R7: the enable_restoration SPS gate, plumbed for the
     // inter-frame restoration slice (anchored now; the search/emission/
     // frame-header plumbing follows in later slices).

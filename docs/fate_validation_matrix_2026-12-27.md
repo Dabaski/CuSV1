@@ -226,8 +226,9 @@ The decoded lossy frames are intentionally not equal to the normalized source
 raw (`source_equal=False` in the smoke record); this is not a bit-exact
 encoder-parity check. 10-bit all-intra multi-frame is now included for the
 six 10-bit sources with more than one frame; 10-bit low-delay P remains
-refused by the C ABI. Low-delay P is limited to 64x64 8-bit at 30 fps and
-qp 100, which is why the derived 64x64 row uses `-g 4` and `-r 30/1`.
+refused by the C ABI.
+Low-delay P is limited to 64x64 8-bit 4:2:0 single-tile/level-auto; as of
+2026-12-29 qp 1..255 and any positive fps are accepted, while the FATE row continues to use the committed `-g 4` and `-r 30/1` qp100 fixture.
 
 The C ABI multi-frame tests `P4-6 F0: C ABI multi-frame all-intra session`
 and `P4-6 F1: C ABI low-delay P session` also verify per-frame

@@ -1678,6 +1678,63 @@ TEST_CASE("P4-6 F1: C ABI low-delay P session (gop_size=4) == structural_f1_4fra
     av1_gpu_enc_destroy(enc);
 }
 
+TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    auto run = [&](int qp, int fn, int fd, std::vector<std::uint8_t>* packets,
+                   std::vector<std::uint8_t>* recon) -> bool {
+        Av1GpuCfg cfg;
+        std::memset(&cfg, 0, sizeof(cfg));
+        cfg.width = 64;
+        cfg.height = 64;
+        cfg.fps_num = fn;
+        cfg.fps_den = fd;
+        cfg.qp = qp;
+        cfg.gop_size = 4;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        if (enc == nullptr) return false;
+        for (int f = 0; f < 4; ++f) {
+            if (av1_gpu_enc_send_frame(enc, ys[(size_t)f].data(), us[(size_t)f].data(),
+                                        vs[(size_t)f].data(), nullptr, (int64_t)f) !=
+                AV1_GPU_ENC_OK) {
+                av1_gpu_enc_destroy(enc);
+                return false;
+            }
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            if (av1_gpu_enc_receive_packet(enc, &buf, &size, &pts) != AV1_GPU_ENC_OK ||
+                size == 0 || pts != (int64_t)f) {
+                av1_gpu_enc_destroy(enc);
+                return false;
+            }
+            packets->insert(packets->end(), buf, buf + size);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int rw = 0, rh = 0;
+            if (av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh) != AV1_GPU_ENC_OK) {
+                av1_gpu_enc_destroy(enc);
+                return false;
+            }
+            recon->insert(recon->end(), ry, ry + rw * rh);
+        }
+        av1_gpu_enc_destroy(enc);
+        return true;
+    };
+    std::vector<std::uint8_t> p100, r100, p50, r50, p25, r25, p60, r60;
+    REQUIRE(run(100, 30, 1, &p100, &r100));
+    REQUIRE(run(50, 30, 1, &p50, &r50));
+    REQUIRE(run(100, 25, 1, &p25, &r25));
+    REQUIRE(run(100, 60, 1, &p60, &r60));
+    CHECK(p50 != p100);
+    CHECK(r50 != r100);
+    CHECK(!p25.empty());
+    CHECK(!p60.empty());
+}
+
 TEST_CASE("P4-10: C ABI 10-bit all-intra multi-frame queues complete frames") {
     const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
     REQUIRE(raw.size() == 49152u);
@@ -1803,9 +1860,7 @@ TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
     static const BadCfg bad[] = {
         {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
         {"gop_size 4 mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
-        {"gop_size 4 qp 50", [](Av1GpuCfg* c) { c->qp = 50; }},
         {"gop_size 4 128x64", [](Av1GpuCfg* c) { c->width = 128; }},
-        {"gop_size 4 60 fps", [](Av1GpuCfg* c) { c->fps_num = 60; }},
         {"gop_size 4 level 40", [](Av1GpuCfg* c) { c->level = 40; }},
         {"gop_size 4 sps max 128x64", [](Av1GpuCfg* c) { c->max_width = 128; }},
     };

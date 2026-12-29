@@ -422,7 +422,8 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                                    pixels::Plane* reconY, pixels::Plane* reconU,
                                    pixels::Plane* reconV, F1FrameDecision* result,
                                    std::uint8_t baseQIdx = 100,
-                                   std::uint32_t fullLambda = 33847u);
+                                   std::uint32_t fullLambda = 33847u,
+                                   double frameRate = 30.0);
 
 // P4-6 F1: the committed 4-frame low-delay P fixture/artifact producer: the
 // same four CS4-derived frames as F0 (base, down 4, right 4, down+right),

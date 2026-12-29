@@ -172,8 +172,9 @@ the gitignored `build/ffmpeg_adapter_verify/` directory.
   operation on the calling thread because FFmpeg may init, encode, and close
   on different threads.
 - 10-bit CuSV1 encoding supports single keyframes and all-intra multi-frame
-  (`-g 0`); 10-bit low-delay P is refused. Low-delay P is 64x64 8-bit at
-  30 fps and qp 100.
+  (`-g 0`); 10-bit low-delay P is refused.
+Low-delay P is 64x64 8-bit
+  4:2:0 single-tile/level-auto; as of 2026-12-29 qp 1..255 and any positive fps are accepted.
 - The optional 64x64 mono all-intra GPU path
   (`AV1_ENABLE_GPU_64X64`, `-gpu`) is bit-exact in tests but measured
   1.2928 ms full median vs 0.7485 ms host median across five runs; it is

@@ -320,6 +320,7 @@ struct DecisionState {
     std::int32_t gmWmtype[8]{};
     std::uint8_t ifsLevel{};  // P2-15: IFS_MDS0 (1) when enableIfs is set
     mdc::MdSubPelCtrls subpelCtrls{};
+    std::int32_t qindex{100};
 
     // --- the fast-cost context surface for the 64x64 leaf ---
     InterCostCtx icCtx{};
@@ -778,7 +779,7 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.isISlice = 0;
     s.predC.temporalLayerIndex = 0;
     s.predC.yDequantQtx = s.yDequantQtx;
-    s.predC.baseQIdx = (std::uint8_t)kCellQindex;
+    s.predC.baseQIdx = (std::uint8_t)s.qindex;
     s.predC.bitDepth = 8;
     s.predC.encoderBitDepth = 8;
     s.predC.fullLambdaMd[0] = in.fullLambda;
@@ -937,6 +938,7 @@ mdc::MdSubPelCtrls deriveProductionSubpelCtrls() {
 
 void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t fullLambda,
                           std::uint8_t allowHighPrecisionMv) {
+    s.qindex = qindex;
     // G2: controls must be live before refineLeafMe, which runs before
     // runStage0/configureFullRd in both production decision drivers.
     s.subpelCtrls = deriveProductionSubpelCtrls();
@@ -1637,7 +1639,7 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         ic.hbdMd = 0;
         ic.fullLambdaMd[0] = in.fullLambda;
         ic.fullLambdaMd[1] = 0;
-        ic.quantizer = (std::uint16_t)s.yDequantQtx[kCellQindex][1];
+        ic.quantizer = (std::uint16_t)s.yDequantQtx[s.qindex][1];
         ic.predict = &iiPredictAdapter;
         ic.predictCtxt = &s;
         s.nsDriverCtxt.ii = &s.iiCtx;

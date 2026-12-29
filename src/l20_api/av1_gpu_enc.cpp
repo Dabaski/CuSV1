@@ -192,6 +192,24 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     return sc;
 }
 
+// Low-delay P full-RD lambda for the supported 8-bit IPPP configuration:
+// updateLambda for a temporal-layer-0 inter frame (the update type factor is
+// 150; at q100 this is 33,847, the committed F1 value).
+static std::uint32_t lowDelayPFullLambda(int qindex) {
+    const int q = qindex < 0 ? 0 : (qindex > 255 ? 255 : qindex);
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = l15_rc::kInterFrame;
+    pcs.updateType = l15_rc::kSvtAv1LfUpdate;
+    pcs.temporalLayerIndex = 0;
+    pcs.hierarchicalLevels = 0;
+    pcs.baseQIdx = static_cast<std::uint8_t>(q);
+    pcs.deltaQPresent = false;
+    pcs.r0DeltaQpMd = false;
+    return l15_rc::computeRdMult(pcs, static_cast<std::uint8_t>(q),
+                                  static_cast<std::uint8_t>(q), l15_rc::kEbEightBit,
+                                  false, false);
+}
+
 // P4-6 F0: append one all-intra KEY_FRAME temporal unit (TD + SPS + OBU_FRAME)
 // to the session packet queue. The RPS state for the all-intra sequence comes
 // from pipeline::pd::generateRpsInfo (refresh_frame_mask 0xFF, primary_ref
@@ -244,8 +262,8 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
 // P4-6 F1: encode one low-delay P frame (gop_size > 1) through the l19
 // carried-CDF chain (keyframe on every gop boundary, P frames otherwise) and
 // queue its temporal unit. The session config is validated at create to the
-// F1 surface (64x64 4:2:0 8-bit q100, 30 fps, level auto, max 64x64), which is
-// the committed artifact's config; the recon update is the frame's decode-
+// F1 surface (64x64 4:2:0 8-bit, qp 1..255, positive fps, level auto, max
+// 64x64); the recon update is the frame's decode-
 // side reconstruction (most recent frame until the next send).
 bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
@@ -271,10 +289,10 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     // session. On: the frame-0 keyframe pick seeds rcLastQIdx; each P frame
     // picks over the previous frame's qindex (refBaseQIdx) and assigns its MD
     // lambda, both threaded into the l19 encode.
-    std::uint8_t frameQIdx = 100;
-    std::uint32_t frameLambda = 33847u;
+    std::uint8_t frameQIdx = static_cast<std::uint8_t>(enc->cfg.qp);
+    std::uint32_t frameLambda = lowDelayPFullLambda(enc->cfg.qp);
+    const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
     if (enc->cfg.bitrate != 0) {
-        const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
         const int frameNumber = enc->framesSent;
         const bool keyframe =
             (frameNumber % static_cast<int>(enc->cfg.gop_size)) == 0;
@@ -293,7 +311,7 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     }
     const std::uint32_t n = l19_encoder::lowDelayPEncodeFrame(
         enc->lowDelay, srcY, srcU, srcV, out.data(), static_cast<std::uint32_t>(out.size()),
-        &recY, &recU, &recV, &dec, frameQIdx, frameLambda);
+        &recY, &recU, &recV, &dec, frameQIdx, frameLambda, fps);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
     enc->reconY.resize(static_cast<std::size_t>(kKeyWidth) * kKeyHeight);
@@ -1137,8 +1155,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->gop_size > 1) {
         // P4-6 F1 surface: the carried-CDF low-delay P chain is the 64x64
-        // 4:2:0 8-bit q100 fixture (30 fps, level auto, SPS max 64x64): the
-        // keyframe walk is q100 and the full-RD search lambda is q100's.
+        // 4:2:0 8-bit fixture (level auto, SPS max 64x64); any positive fps
+        // and qp 1..255 are accepted, with the P-frame lambda derived from qp.
         if (!isPinned64(cfg->width, cfg->height)) {
             createError() = "gop_size > 1 (low-delay P) supports the 64x64 fixture only (P4-6 F1)";
             return nullptr;
@@ -1147,22 +1165,12 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "gop_size > 1 (low-delay P) is 4:2:0 only (P4-6 F1)";
             return nullptr;
         }
-        if (cfg->qp != 100) {
-            createError() = "gop_size > 1 (low-delay P) is wired at qp 100 only (P4-6 F1)";
-            return nullptr;
-        }
         if (cfg->level != 0) {
             createError() = "gop_size > 1 (low-delay P) requires level 0 (auto) (P4-6 F1)";
             return nullptr;
         }
         if (cfg->max_width > kKeyWidth || cfg->max_height > kKeyHeight) {
             createError() = "gop_size > 1 (low-delay P) supports SPS max 64x64 only (P4-6 F1)";
-            return nullptr;
-        }
-        const int fn = cfg->fps_num == 0 ? 30 : cfg->fps_num;
-        const int fd = cfg->fps_den == 0 ? 1 : cfg->fps_den;
-        if (fn != 30 || fd != 1) {
-            createError() = "gop_size > 1 (low-delay P) is wired at 30 fps only (P4-6 F1)";
             return nullptr;
         }
     }
@@ -1380,7 +1388,7 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     }
     const std::uint8_t* yp = static_cast<const std::uint8_t*>(y);
     if (enc->cfg.gop_size > 1) {
-        // P4-6 F1: low-delay P chain. create validated 64x64 4:2:0 q100 30 fps.
+        // P4-6 F1: low-delay P chain: 64x64 4:2:0 8-bit.
         if (!emitLowDelayFrame(enc, yp, static_cast<const std::uint8_t*>(u),
                                static_cast<const std::uint8_t*>(v), ys, us, vs, pts)) {
             setError(enc, "low-delay P frame encode failed");

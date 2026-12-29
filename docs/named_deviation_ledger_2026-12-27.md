@@ -180,7 +180,7 @@ this inventory:
 
 - 10-bit low-delay P is refused (`src/l20_api/av1_gpu_enc.cpp:915` current
   working tree).
-- Low-delay P is limited to 64x64, 8-bit, 30 fps, qp 100.
+- Low-delay P is limited to 64x64, 8-bit, 4:2:0, single tile, level auto; as of 2026-12-29 qp 1..255 and any positive fps are accepted (P-frame lambda derives from qp; at q100 it remains 33,847).
 - `AV_PIX_FMT_CUDA` frames are copied to host with `av_hwframe_transfer_data`
   in `tools/ffmpeg_plugin/av1_gpuenc.c`; zero-copy device-buffer ABI does not
   exist.
@@ -322,7 +322,7 @@ and lowercase duplicates of the 28 already ratified markers.
   ratifications (INV-37), accepted as a scope limit, or retired as no action;
   **zero non-ratified deviation items remain**.
 - **Checkpoint 4 is MET.** Supporting measured evidence: Release CTest 25/25 in
-  215.21 s; Debug ASan CTest 25/25 in 779.51 s; GATE 920,796 bytes / 442 lines
+  213.97 s; Debug ASan CTest 25/25 in 792.28 s; GATE 920,796 bytes / 442 lines
   SHA-256
   `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`;
   FATE PASS 32 / FAIL 0; TD0 ladder rungs a-g all PASS byte-exact with
