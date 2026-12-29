@@ -11,6 +11,12 @@ JIT-compiled with NVRTC. In plain terms: this is a work in progress toward a
 real software AV1 encoder for CUDA hardware the codec vendors never gave
 software-encode support. Correctness comes first; speed is a later phase.
 
+**Current Checkpoint 4 disposition (2026-12-29): MET.** The owner formally ratified all remaining Checkpoint 4 inventory items as accepted scope limits or no-action on 2026-12-29; the 28 existing uppercase `NAMED DEVIATION` ratifications are unchanged.
+The separately named items are INV-01 (subpel binding: pruned tree always used; `min_blk_sz`/`mvp_th`/`hp_mv_th` not consumed in real `readRefineMeMvs`) and INV-20 (inter-intra top-left-only neighbours), both accepted scope limits, plus the parked/not-ported groups recorded in `docs/named_deviation_ledger_2026-12-27.md`.
+Measured evidence: Release CTest **25/25** in **215.21 s**; Debug ASan CTest **25/25** in **779.51 s**; GATE **920,796 bytes / 442 lines**, SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`; FATE **PASS 32 / FAIL 0**; TD0 ladder rungs **a-g all PASS byte-exact**, `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
+Earlier dated PARTIAL statements below are historical.
+Checkpoint 1 remains PARTIAL; FFmpeg B2 remainder/B3/B6 remain open.
+
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
 production-ready encoder (every mode, tool and setting); FFmpeg integration
 after production readiness. The plan and truthful baseline are in the
@@ -640,11 +646,8 @@ The former 9,301-assertion count was an
   `1f6c4ba`, `b4d7352`, `a877832`, `9bfc44c`, `8dd593e`), all on local
   `master` without pushing; this docs-only follow-up commit records the final
   status and changes no code.
-- Checkpoint 4 remains **PARTIAL** per owner instruction.
-Remaining limits
-  include `subpelTreeBinding` always using the pruned tree, unconsumed
-  `min_blk_sz`/`mvp_th`/`hp_mv_th` in the real `readRefineMeMvs` path,
-  unstarted chroma/B3 work, and the broader lowercase `/PARKED` inventory.
+- Checkpoint 4 is **MET** after the owner's 2026-12-29 ratification (see `named_deviation_ledger_2026-12-27.md`).
+Accepted scope limits include `subpelTreeBinding` always using the pruned tree, unconsumed `min_blk_sz`/`mvp_th`/`hp_mv_th` in the real `readRefineMeMvs` path, unstarted chroma/B3 work, and the broader lowercase `/PARKED` inventory.
 - INV-06 and INV-23 fixes (2026-12-29):
   - INV-06: `src/l6_pipeline/deblock_apply.cpp` no longer hardcodes
     `pq.doY = true`.
@@ -673,14 +676,14 @@ RED: `test_entropy.cpp:2472`, `:2473`, `:2483`, `:2484`,
     ASan CTest 25/25 in 779.51 s, GATE 920,796 B / 442 lines SHA-256
     `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`,
     FATE PASS 32 / FAIL 0.
-Checkpoint 4 remains PARTIAL.
+Checkpoint 4 is MET after the 2026-12-29 owner ratification.
 - Approved six-checkpoint Definition-of-Done baseline (2026-12-27):
   checkpoints **2, 3 and 6 are MET within their documented scopes**
   (checkpoint 2: standalone decoder matrix/SKIP-free aomdec plus standalone
   dav1d; checkpoint 3: owner-accepted quantified C1 performance gap, no GPU
   speedup claimed; checkpoint 6: green CPU-only GitHub Actions run
-  `52136694814` plus verified ZIP CPack). Checkpoints **1, 4 and 5 remain
-  PARTIAL**. These scoped MET results are not proof the entire project is
+  `52136694814` plus verified ZIP CPack). Checkpoint **1 remains
+  PARTIAL**; Checkpoint 4 was subsequently closed by the 2026-12-29 owner ratification (Checkpoint 5 is MET). These scoped MET results are not proof the entire project is
   ship-ready; see `docs/dod_tally_2026-12-27.md`.
 - Approved priority order for remaining work: formal deviation-ledger closure,
   final ASan declarations, clean-machine package verification, and FFmpeg
@@ -699,7 +702,7 @@ Checkpoint 4 remains PARTIAL.
   configuration; item 14 retains the HBD verification limitation; all original
   uncertainty and missing-test notes remain. This does **not** ratify the
   separate broader lowercase `named deviation` / `PARKED` inventory;
-  checkpoint 4 remains PARTIAL pending that separate review.
+  that separate review was completed by owner ratification on 2026-12-29 and Checkpoint 4 is now MET.
 - Final Debug ASan declaration (2026-12-28): full Debug ASan CTest **25/25
   passed, 0 failed**, 750.39 s. Two ASan-only test issues were fixed: the
   Phase 1 test destroyed its CUDA context before its stream (now stream then
@@ -755,8 +758,8 @@ ASan CTest **24/25 passed** in 751.55 s (only `l8_bitstream` fails; includes B0/
   artifacts stay untouched. GATE passes at 920,796 B / 442 lines,
   SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`;
   FATE harness after G1/G2 is 32/32 PASS with 16 CUDA probes, 96 reference
-  records and 2 timestamp probes PASS. Checkpoint 4 remains PARTIAL; no commit
-  was made.
+  records and 2 timestamp probes PASS. Checkpoint 4 remains PARTIAL at that historical point; it was subsequently closed by the 2026-12-29 owner ratification.
+No commit was made for that earlier check.
 - Per owner direction, wrote the GPU first-wave investigation plan at
   `docs/gpu_first_wave_plan_2026-12-27.md`: kernel-selection criteria, ranked
   candidates, dependency analysis, correctness strategy, measurable benchmark

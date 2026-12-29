@@ -37,7 +37,7 @@ pointer. Nothing here is required reading except the first two files.
 |---|---|
 | [project_status.md](project_status.md) | The status page: verified milestones, implemented areas, scope boundaries, current numbers. |
 | [dod_tally_2026-12-27.md](dod_tally_2026-12-27.md) | Fresh six-checkpoint Definition-of-Done and FFmpeg work-item tally with measured evidence and explicit remaining gaps. |
-| [named_deviation_ledger_2026-12-27.md](named_deviation_ledger_2026-12-27.md) | Read-only inventory of the 28 explicit uppercase NAMED DEVIATION markers plus known resolved deviations and open behavior limits; checkpoint-4 disposition remains partial. |
+| [named_deviation_ledger_2026-12-27.md](named_deviation_ledger_2026-12-27.md) | Read-only inventory of the 28 explicit uppercase NAMED DEVIATION markers plus known resolved deviations; remaining inventory owner-ratified or retired on 2026-12-29, Checkpoint 4 MET. |
 | [gpu_first_wave_plan_2026-12-27.md](gpu_first_wave_plan_2026-12-27.md) | Proposed GPU first-wave kernel-selection, dependency, correctness, and benchmark-criteria plan; no implementation authorized yet beyond investigation. |
 | [gpu_wave2_profile_design_2026-12-27.md](gpu_wave2_profile_design_2026-12-27.md) | C2 profiling data and architecture candidates from the clean GPU/host bench baseline; owner accepted C1 gap, no larger rewrite yet authorized. |
 | [production_program_2026-12-17.md](production_program_2026-12-17.md) | The current plan: a full-parity, bit-exact, production-ready encoder; the phase plan and the FFmpeg gate. |

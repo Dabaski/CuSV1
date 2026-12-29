@@ -197,7 +197,133 @@ this inventory:
   non-equivalent OOM exception behavior.
 - The separate broader inventory remains **not ratified**: 316 lowercase
   `named deviation` occurrences in 94 files, 116 `PARKED` in 50 files, and
-  170 `parked` in 60 files (plus 8 `named follow-up` in 7 files).
+  170 `parked` in 59 files (plus 8 `named follow-up` in 7 files; re-measured 2026-12-29, the earlier note said 60 files).
 - Therefore checkpoint 4 remains **PARTIAL** until the broader parked/named
   inventory is separately itemized and either ruled out of scope or ratified.
   Ratification of the 28 markers does not ratify that broader set.
+  **Superseded 2026-12-29:** the owner formally ratified the remaining inventory
+  as accepted scope limits/no-action below; Checkpoint 4 is **MET**.
+
+## Owner ratification of remaining Checkpoint 4 inventory (2026-12-29)
+
+On 2026-12-29 the owner formally ratified every remaining item in the
+Checkpoint 4 closure inventory as an accepted scope limit or as no action.
+No production fix was requested for the subpel-binding divergence or the
+inter-intra top-left-only neighbour limitation.
+The 28 uppercase markers above are unchanged in meaning.
+
+Inventory source: `build/n2_ref_probe/checkpoint4_inventory.md` (107,948 bytes,
+931 lines, SHA-256
+`E3AB83F9EE920543FBA78D73494AA823F98575587A58C4C0B8C978190F34E207`).
+Re-measured scope: non-test `src/**/*.{c,cpp,h,cu}` (234 files), excluding the
+28 ratified uppercase markers: **610 occurrences on 608 lines** across
+**41 grouped items** (`named deviation` 316 in 94 files, `PARKED` 116 in 50
+files, `parked` 170 in 59 files, `named follow-up` 8 in 7 files).
+
+### Accepted scope limits
+
+- **INV-01 - Subpel-binding divergence**: `subpelTreeBinding` always calls the
+  pruned tree even when mode-config derives `kSubpelTree`; `min_blk_sz` is not
+  consumed by the real `readRefineMeMvs` path, and `mvp_th`/`hp_mv_th` are not
+  copied into that path.
+Accepted as a scope limit.
+- **INV-20 - Inter-intra top-left-only neighbours**: real inter-intra
+  injection is restricted to the top-left 32x32 leaf; the other three leaves
+  emit the session flag 0.
+Accepted as a scope limit.
+- **INV-02 - HBD 10/12-bit twins**: deblock 10/12-bit tables, grain highbd,
+  restoration highbd, inter/convolve highbd, l9 highbd analysis/noise, and
+  `pad_hbd_pictures` remain parked/not ported.
+Accepted as an 8-bit supported-configuration scope limit.
+- **INV-03 - Mono 4:0:0 CDEF/deblock**: CDEF and deblock apply remain
+  4:2:0-only.
+Accepted as scope limit.
+- **INV-04 - Partial-edge CDEF geometry**: CDEF apply remains limited to
+  64-aligned/full 64x64 filter blocks; partial-edge geometry is a named
+  follow-up.
+Accepted as scope limit.
+- **INV-05 - CDEF MSE/search family**: `cdef_filter_fb` and the
+  `enc_cdef.c` MSE/search family remain parked.
+Accepted as a filter-scope limit.
+- **INV-07 - Superres/resize selection**: RC superres/resize selection remains
+  parked at this rung.
+Accepted as scope limit.
+- **INV-08 - Mode-decision configuration shells**: context ctor/dctor and
+  `kernel_iter`/`kernel` shells remain excluded.
+Accepted as coverage-only scope.
+- **INV-09 - MD inject overlappable-neighbour / WM-samples walls**: parked.
+Accepted as full-MD coverage scope limit.
+- **INV-10 - MD slices compound/warped-motion alpha/beta/gamma/delta tails**:
+  parked.
+Accepted as full-MD scope limit.
+- **INV-14 - Precomputed luma inter-intra path**: parked until wired.
+Accepted
+  as scope limit.
+- **INV-16 - MI-map mutation quartet**: `update_mi_map_enc_dec`,
+  `copy_mi_map_grid_c`, `get_mbmi`, and `update_mi_map` walls remain parked.
+Accepted as full-MD scope limit.
+- **INV-17 - Global-motion `GM_DOWN16` arms**: quarter/sixteenth downsampled
+  arms remain parked.
+Accepted as scope limit.
+- **INV-19 - Source-ops `mefn` table**: only the sizes used by the ported
+  caller are wired; the rest remain parked.
+Accepted as scope limit.
+- **INV-21 - UV CFL combine**: `UV_CFL_PRED` and the CFL alpha AC-from-luma
+  combine remain out of scope.
+Accepted as scope limit.
+- **INV-22 - UV palette writer**: UV-colour writer and the `uv modev=1`
+  continuation remain parked.
+Accepted as scope limit.
+- **INV-24 - Packetization lifecycle/error shells**: callback halt and
+  `SVT_ERROR`/release shells remain parked; standard C++ ownership is kept.
+Accepted as scope limit.
+- **INV-25 - Analysis GPU twins**: host-only analysis; GPU twins are parked/not
+  built.
+Accepted as scope limit under the correctness-first strategy.
+- **INV-26 - Temporal-filter TME/inter prediction walls**: ME step and A3 MC
+  driver remain parked.
+Accepted as scope limit.
+- **INV-28 - Threading/FIFO/mutex/object-lifecycle/allocation scaffolding**:
+  parked or replaced by the single-thread/process and callers-own-buffers model.
+Accepted as scope limit.
+- **INV-38 - OS clock shell `svt_av1_get_time`**: parked.
+Accepted as scope
+  limit.
+- **INV-39 - Rate-control parked sites/OOM/static ratio**: parked optional RC
+  statistics and OOM returns; static ratio approximated from frame rate.
+Accepted as scope limit.
+- **INV-40 - Unwired driver/glue shells**: `resize_frame`, palette RD/search,
+  segmentation ROI, `Av1Common`, kernel dispatcher/thread glue, picops
+  dispatchers, and `rest_process` ctor/kernel loop remain parked.
+Accepted as
+  scope limits.
+- **INV-41 - Full-RD design follow-ups**: `rd_cost.h` follow-ups including
+  `svt_aom_product_full_mode_decision`, `full_loop_core`/TX search, and
+  default tx-size/tx-fm partition CDF fill remain unported in the product path.
+Accepted as RD-lite/LightPd1 scope limits.
+
+### Retired as no action (wording / equivalent / pinned-build / duplicate / stale)
+
+The owner also retires the remaining wording and equivalent-implementation
+markers as no action:
+INV-11, INV-12, INV-13, INV-15, INV-18, INV-27, INV-29, INV-30, INV-31,
+INV-32, INV-33, INV-34, INV-35, INV-36, INV-37.
+These cover testability exports, scalar/carrier adaptations, type/const/void
+equivalences, standard C++ ownership and OOM semantics, dropped debug/logging
+text, pinned `CONFIG_ENABLE_HIGH_BIT_DEPTH=0` folds, uniform non-carried RDLite
+CDFs, fixed-inter/intrabc/palette parked families, a stale angleDelta comment,
+and lowercase duplicates of the 28 already ratified markers.
+
+### Result
+
+- INV-06 and INV-23 were fixed in commits `86107b2` and `245ab75` and are no
+  longer open.
+- The remaining Checkpoint 4 inventory is either covered by the existing 28
+  ratifications (INV-37), accepted as a scope limit, or retired as no action;
+  **zero non-ratified deviation items remain**.
+- **Checkpoint 4 is MET.** Supporting measured evidence: Release CTest 25/25 in
+  215.21 s; Debug ASan CTest 25/25 in 779.51 s; GATE 920,796 bytes / 442 lines
+  SHA-256
+  `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`;
+  FATE PASS 32 / FAIL 0; TD0 ladder rungs a-g all PASS byte-exact with
+  `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
