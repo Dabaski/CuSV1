@@ -139,6 +139,32 @@ if (-not (Test-Path $ldp0Obu) -or (Get-Item $ldp0Obu).Length -eq 0) {
     Write-Fail 'lossless low-delay P .obu output missing or empty'
 }
 
+# Multi-tile low-delay P: 128x128 (2x2 grid of 64x64 tiles), 4 frames.
+$ldpBigY4m = Join-Path $scratch 'ldp128_4f.y4m'
+$ldpBig = New-Object System.Collections.Generic.List[byte]
+$ldpBig.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420`n"))
+for ($f = 0; $f -lt 4; $f++) {
+    $ldpBig.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) { $ldpBig.Add([byte](($c * 3 + $r * 5 + $f * 7 + 11) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $ldpBig.Add([byte](($c * 7 + $r * 3 + $f * 5 + 29) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) { $ldpBig.Add([byte](255 - (($c * 7 + $r * 3 + $f * 5 + 29) -band 255))) }
+    }
+}
+[IO.File]::WriteAllBytes($ldpBigY4m, $ldpBig.ToArray())
+$ldpBigObu = Join-Path $scratch 'ldp128_4f.obu'
+$ldpBigOut = & $CliPath -i $ldpBigY4m -o $ldpBigObu --gop 4 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("multi-tile low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpBigOut -join " "))
+}
+if (-not (Test-Path $ldpBigObu) -or (Get-Item $ldpBigObu).Length -eq 0) {
+    Write-Fail 'multi-tile low-delay P .obu output missing or empty'
+}
+
 # Extra 10-bit all-intra multi-frame proof: 2 frames of 128x128.
 $tenY4m = Join-Path $scratch 'ten10_2f.y4m'
 $tenBytes = New-Object System.Collections.Generic.List[byte]
@@ -315,7 +341,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $tenObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

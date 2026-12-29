@@ -910,4 +910,16 @@ void interCdfEndCarryFrame() {
     loadSavedInterFc = 0;
 }
 
+std::vector<std::uint8_t> interCdfSnapshot() {
+    const std::uint8_t* p = reinterpret_cast<const std::uint8_t*>(&savedInterFc);
+    return std::vector<std::uint8_t>(p, p + sizeof(savedInterFc));
+}
+
+void interCdfRestore(const std::vector<std::uint8_t>& in) {
+    if (in.size() != sizeof(savedInterFc)) return;
+    std::memcpy(&savedInterFc, in.data(), sizeof(savedInterFc));
+    hasSavedInterFc = 1;
+    loadSavedInterFc = 0;
+}
+
 }  // namespace pipeline

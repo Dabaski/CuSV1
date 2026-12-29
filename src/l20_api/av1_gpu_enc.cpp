@@ -268,20 +268,19 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
 bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
     if (enc->lowDelay == nullptr) return false;
-    pixels::Plane srcY(kKeyWidth, kKeyHeight, 8), srcU(kKeyWidth / 2, kKeyHeight / 2, 8),
-        srcV(kKeyWidth / 2, kKeyHeight / 2, 8);
-    pixels::Plane recY(kKeyWidth, kKeyHeight, 8), recU(kKeyWidth / 2, kKeyHeight / 2, 8),
-        recV(kKeyWidth / 2, kKeyHeight / 2, 8);
-    for (int row = 0; row < kKeyHeight; ++row)
-        for (int col = 0; col < kKeyWidth; ++col)
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    pixels::Plane srcY(W, H, 8), srcU(W / 2, H / 2, 8), srcV(W / 2, H / 2, 8);
+    pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col)
             srcY.at(col, row) = y[row * ys + col];
-    for (int row = 0; row < kKeyHeight / 2; ++row)
-        for (int col = 0; col < kKeyWidth / 2; ++col) {
+    for (int row = 0; row < H / 2; ++row)
+        for (int col = 0; col < W / 2; ++col) {
             srcU.at(col, row) = u[row * us + col];
             srcV.at(col, row) = v[row * vs + col];
         }
     std::vector<std::uint8_t> out;
-    out.resize(1u << 20);
+    out.resize((std::size_t)W * H * 16u + (1u << 20));
     l19_encoder::F1FrameDecision dec{};
     // P4-12c F1-2: per-frame one-pass CBR rate control. Rate control off
     // (bitrate == 0) keeps the committed q100 / full_lambda_md[0] = 33847 path
@@ -316,16 +315,16 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         enc->cfg.max_height > 0 ? enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
-    enc->reconY.resize(static_cast<std::size_t>(kKeyWidth) * kKeyHeight);
-    enc->reconU.resize(static_cast<std::size_t>(kKeyWidth / 2) * (kKeyHeight / 2));
-    enc->reconV.resize(static_cast<std::size_t>(kKeyWidth / 2) * (kKeyHeight / 2));
-    for (int row = 0; row < kKeyHeight; ++row)
-        for (int col = 0; col < kKeyWidth; ++col)
-            enc->reconY[(std::size_t)row * kKeyWidth + col] = recY.at(col, row);
-    for (int row = 0; row < kKeyHeight / 2; ++row)
-        for (int col = 0; col < kKeyWidth / 2; ++col) {
-            enc->reconU[(std::size_t)row * (kKeyWidth / 2) + col] = recU.at(col, row);
-            enc->reconV[(std::size_t)row * (kKeyWidth / 2) + col] = recV.at(col, row);
+    enc->reconY.resize(static_cast<std::size_t>(W) * H);
+    enc->reconU.resize(static_cast<std::size_t>(W / 2) * (H / 2));
+    enc->reconV.resize(static_cast<std::size_t>(W / 2) * (H / 2));
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col)
+            enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
+    for (int row = 0; row < H / 2; ++row)
+        for (int col = 0; col < W / 2; ++col) {
+            enc->reconU[(std::size_t)row * (W / 2) + col] = recU.at(col, row);
+            enc->reconV[(std::size_t)row * (W / 2) + col] = recV.at(col, row);
         }
     enc->pending.push_back({std::move(out), pts});
     return true;
@@ -1151,15 +1150,26 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->gop_size > 1) {
-        // P4-6 F1 surface: the carried-CDF low-delay P chain is the 64x64
-        // 4:2:0 8-bit fixture; explicit level and SPS max dims are threaded;
-        // any positive fps and qp 1..255 are accepted.
-        if (!isPinned64(cfg->width, cfg->height)) {
-            createError() = "gop_size > 1 (low-delay P) supports the 64x64 fixture only (P4-6 F1)";
+        // Low-delay P uses one 64x64 tile per grid cell; tile counts must be
+        // powers of two in each dimension for the uniform tile layout.
+        const int sbCols = cfg->width / 64;
+        const int sbRows = cfg->height / 64;
+        const bool sizeOk = cfg->width >= 64 && cfg->height >= 64 &&
+            (cfg->width % 64) == 0 && (cfg->height % 64) == 0 &&
+            (sbCols & (sbCols - 1)) == 0 && (sbRows & (sbRows - 1)) == 0 &&
+            sbCols * sbRows <= 128;
+        if (!sizeOk) {
+            createError() =
+                "gop_size > 1 (low-delay P) requires width/height multiples of 64 "
+                "with a power-of-two 64x64 tile grid (at most 128 tiles)";
             return nullptr;
         }
         if (cfg->chroma != AV1_GPU_CHROMA_420) {
             createError() = "gop_size > 1 (low-delay P) is 4:2:0 only (P4-6 F1)";
+            return nullptr;
+        }
+        if (cfg->restoration != 0 && (cfg->width != 64 || cfg->height != 64)) {
+            createError() = "gop_size > 1 (low-delay P) restoration supports 64x64 only";
             return nullptr;
         }
     }
@@ -1290,7 +1300,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // session (R8/R9 wire the keyframe + P-frame two-pass restoration in
         // the l19 walk).
         enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
-                                                     enc->cfg.restoration != 0);
+                                                     enc->cfg.restoration != 0,
+                                                     enc->cfg.width, enc->cfg.height);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

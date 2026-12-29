@@ -1753,6 +1753,56 @@ TEST_CASE("P4-6 F1: low-delay P accepts non-30 fps and non-100 qp") {
     CHECK(!plevel.empty());
 }
 
+TEST_CASE("P4-6 F1: low-delay P supports multi-tile 64x64 grids") {
+    struct Cell {
+        int W;
+        int H;
+    };
+    static const Cell cells[] = {{128, 128}, {128, 64}, {64, 128}};
+    for (const Cell& c : cells) {
+        CAPTURE(c.W);
+        CAPTURE(c.H);
+        Av1GpuCfg cfg{};
+        cfg.width = c.W;
+        cfg.height = c.H;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 4;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const int cw = c.W / 2, ch = c.H / 2;
+        std::vector<std::uint8_t> y((std::size_t)c.W * c.H);
+        std::vector<std::uint8_t> u((std::size_t)cw * ch);
+        std::vector<std::uint8_t> v((std::size_t)cw * ch);
+        for (int f = 0; f < 4; ++f) {
+            for (int r = 0; r < c.H; ++r)
+                for (int x = 0; x < c.W; ++x)
+                    y[(std::size_t)r * c.W + x] =
+                        static_cast<std::uint8_t>((x * 3 + r * 5 + f * 7 + 11) & 255);
+            for (int r = 0; r < ch; ++r)
+                for (int x = 0; x < cw; ++x) {
+                    const std::uint8_t uv =
+                        static_cast<std::uint8_t>((x * 7 + r * 3 + f * 5 + 29) & 255);
+                    u[(std::size_t)r * cw + x] = uv;
+                    v[(std::size_t)r * cw + x] = static_cast<std::uint8_t>(255 - uv);
+                }
+            const int strides[3] = {c.W, cw, cw};
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = -1;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK(size > 0);
+            CHECK_EQ(pts, (int64_t)f);
+        }
+        av1_gpu_enc_destroy(enc);
+    }
+}
+
 TEST_CASE("P4-6 F1: lossless low-delay P session reconstructs exactly") {
     std::vector<std::vector<std::uint8_t>> ys, us, vs;
     f0Sources(&ys, &us, &vs);
@@ -2031,7 +2081,8 @@ TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
     static const BadCfg bad[] = {
         {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
         {"gop_size 4 mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
-        {"gop_size 4 128x64", [](Av1GpuCfg* c) { c->width = 128; }},
+        {"gop_size 4 192x64 (non-power-of-two tile grid)",
+         [](Av1GpuCfg* c) { c->width = 192; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);

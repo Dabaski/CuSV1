@@ -12,6 +12,12 @@ add_executable(av1_cli_tests tests/test_harness.cpp tests/test_cli.cpp)
 target_include_directories(av1_cli_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_cli_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_cli_tests PRIVATE av1_cli)
+if(AV1_ASAN AND MSVC)
+  # Debug ASan instrumentation expands stack frames for the deep multi-tile
+  # low-delay P encode path; keep the test executable's default stack large
+  # enough without changing test assertions (same precedent as l19_encoder).
+  target_link_options(av1_cli_tests PRIVATE /STACK:33554432)
+endif()
 av1_cuda_test(cli av1_cli_tests)
 
 # Optional FFmpeg Phase 1 probe: compile only when an FFmpeg shared build is

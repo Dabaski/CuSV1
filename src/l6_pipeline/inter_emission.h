@@ -11,6 +11,8 @@
 #pragma once
 
 #include <entropy.h>
+#include <cstdint>
+#include <vector>
 
 namespace pipeline {
 
@@ -28,6 +30,10 @@ void interCdfResetForKeyFrame();
 // refresh DISABLED shape).
 void interCdfBeginFrame(int keepCdfState);
 void interCdfEndCarryFrame();
+// Multi-tile low-delay carry: snapshot/restore the saved InterFc so every tile
+// starts from the same reference context and tile 0's final state is kept.
+std::vector<std::uint8_t> interCdfSnapshot();
+void interCdfRestore(const std::vector<std::uint8_t>& in);
 
 // M1-a4b: emit the forced 64x64-leaf inter MODE symbol block in decoder read
 // order (aom decodemv.c:1512-1555; SVT entropy_coding.c:5114-5403):

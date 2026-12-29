@@ -1829,19 +1829,23 @@ static constexpr int kF1Border = 128;
 static constexpr int kF1Extend = kF1Border - 1;
 
 struct LowDelayPEncoder {
-    LowDelayPEncoder(int g, bool restoration)
+    LowDelayPEncoder(int g, bool restoration, int w, int h)
         : gopSize(g),
           restoration(restoration),
+          width(w),
+          height(h),
           frameIndex(0),
-          prevY(64, 64, kF1Border),
-          prevU(32, 32, kF1Border),
-          prevV(32, 32, kF1Border),
+          prevY(w, h, kF1Border),
+          prevU(w / 2, h / 2, kF1Border),
+          prevV(w / 2, h / 2, kF1Border),
           tileBuf(1 << 16, 0) {
         pipeline::pd::initPdContextDefaults(&pdCtx);
         for (int s = 0; s < 8; ++s) dpbPictureNumber[s] = 0;
     }
     int gopSize;
     bool restoration;
+    int width;
+    int height;
     std::uint32_t frameIndex;
     pixels::Plane prevY;
     pixels::Plane prevU;
@@ -1871,10 +1875,10 @@ static void extendBordersFull(pixels::Plane& p) {
 static void copyReconToPrev(const pixels::Plane& rY, const pixels::Plane& rU,
                             const pixels::Plane& rV, pixels::Plane* pY, pixels::Plane* pU,
                             pixels::Plane* pV) {
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x) pY->at(x, y) = rY.at(x, y);
-    for (int y = 0; y < 32; ++y)
-        for (int x = 0; x < 32; ++x) {
+    for (int y = 0; y < rY.height(); ++y)
+        for (int x = 0; x < rY.width(); ++x) pY->at(x, y) = rY.at(x, y);
+    for (int y = 0; y < rU.height(); ++y)
+        for (int x = 0; x < rU.width(); ++x) {
             pU->at(x, y) = rU.at(x, y);
             pV->at(x, y) = rV.at(x, y);
         }
@@ -1883,12 +1887,247 @@ static void copyReconToPrev(const pixels::Plane& rY, const pixels::Plane& rU,
     extendBordersFull(*pV);
 }
 
-LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration) {
-    if (gopSize < 1) return nullptr;
-    return new LowDelayPEncoder(gopSize, restoration);
+LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int height) {
+    if (gopSize < 1 || width < 64 || height < 64 || width > 4096 || height > 4096) return nullptr;
+    if ((width % 64) != 0 || (height % 64) != 0) return nullptr;
+    const int tileCols = width / 64;
+    const int tileRows = height / 64;
+    if ((tileCols & (tileCols - 1)) != 0 || (tileRows & (tileRows - 1)) != 0) return nullptr;
+    if (tileCols * tileRows > 128) return nullptr;
+    return new LowDelayPEncoder(gopSize, restoration, width, height);
 }
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
+
+static std::uint32_t lowDelayPEncodeMultiTile(
+    LowDelayPEncoder* enc, const pixels::Plane& srcY, const pixels::Plane& srcU,
+    const pixels::Plane& srcV, std::uint8_t* dst, std::uint32_t dstBytes,
+    pixels::Plane* reconY, pixels::Plane* reconU, pixels::Plane* reconV,
+    F1FrameDecision* result, std::uint8_t baseQIdx, std::uint32_t fullLambda,
+    double frameRate, int maxWidth, int maxHeight, int level) {
+    const int W = enc->width, H = enc->height;
+    if (enc->restoration) return 0;
+    const int sbCols = W / 64, sbRows = H / 64;
+    int tileColsLog2 = 0;
+    while ((1 << tileColsLog2) < sbCols) ++tileColsLog2;
+    int tileRowsLog2 = 0;
+    while ((1 << tileRowsLog2) < sbRows) ++tileRowsLog2;
+    const int tileCount = sbCols * sbRows;
+    if (tileCount < 1 || tileCount > 128) return 0;
+    const bool keyframe = (enc->frameIndex % static_cast<std::uint32_t>(enc->gopSize)) == 0;
+
+    pipeline::pd::RpsPcs pcs{};
+    pcs.allintra = 0;
+    pcs.rtc = 0;
+    pcs.mrp.referencing_scheme = 0;
+    pcs.mrp.base_ref_list0_count = 1;
+    pcs.mrp.base_ref_list1_count = 0;
+    pcs.mrp.non_base_ref_list0_count = 1;
+    pcs.mrp.non_base_ref_list1_count = 0;
+    pcs.mrp.ld_reduce_ref_buffs = 0;
+    pcs.mrp.flat_max_refs = 8;
+    pcs.hierarchical_levels = 0;
+    pcs.scs_hierarchical_levels = 0;
+    pcs.temporal_layer_index = 0;
+    pcs.pred_type = pipeline::pd::kPredLowDelay;
+    pcs.pred_structure = pipeline::pd::kPredLowDelay;
+    pcs.rate_control_mode = 0;
+    pcs.picture_number = static_cast<std::uint64_t>(enc->frameIndex);
+    pcs.pred_struct_entry_count = static_cast<std::uint32_t>(enc->gopSize);
+    if (keyframe) {
+        pcs.slice_type = pipeline::pd::kISlice;
+        pcs.frame_type = pipeline::pd::kKeyFrame;
+        pcs.update_type = pipeline::pd::kKfUpdate;
+    } else {
+        pcs.slice_type = pipeline::pd::kPSlice;
+        pcs.frame_type = pipeline::pd::kInterFrame;
+        pcs.update_type = pipeline::pd::kLfUpdate;
+    }
+    for (int s = 0; s < 8; ++s) enc->pdCtx.dpb_picture_number[s] = enc->dpbPictureNumber[s];
+    pipeline::pd::SframeEnc sframeEnc{};
+    pipeline::pd::generateRpsInfo(pcs, enc->pdCtx, sframeEnc, 0, 0);
+    pipeline::pd::RpsHeaderState hs{};
+    pipeline::pd::rpsHeaderState(pcs, &hs, 1);
+
+    entropy::EcFrameContext frameBase = enc->cdf;
+    const std::vector<std::uint8_t> baseInter = pipeline::interCdfSnapshot();
+    std::vector<std::uint8_t> lastTileInter;
+    std::vector<std::vector<std::uint8_t>> tileData;
+    tileData.reserve(static_cast<std::size_t>(tileCount));
+    std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(1024, 0), coeffsV(1024, 0);
+    std::uint16_t eobsY[64] = {0}, eobsU[64] = {0}, eobsV[64] = {0};
+    int tileIndex = 0;
+    for (int ty = 0; ty < sbRows; ++ty) {
+        for (int tx = 0; tx < sbCols; ++tx, ++tileIndex) {
+            const int px = tx * 64, py = ty * 64;
+            pixels::Plane srcYT(64, 64, 8), srcUT(32, 32, 8), srcVT(32, 32, 8);
+            pixels::Plane recYT(64, 64, 8), recUT(32, 32, 8), recVT(32, 32, 8);
+            for (int r = 0; r < 64; ++r)
+                for (int c = 0; c < 64; ++c) srcYT.at(c, r) = srcY.at(px + c, py + r);
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) {
+                    srcUT.at(c, r) = srcU.at(px / 2 + c, py / 2 + r);
+                    srcVT.at(c, r) = srcV.at(px / 2 + c, py / 2 + r);
+                }
+            entropy::AomWriter wTile{};
+            wTile.ec.buf = enc->tileBuf.data();
+            entropy::EcFrameContext fcTile{};
+            if (!keyframe) fcTile = frameBase;
+            if (keyframe) {
+                if (baseQIdx == 0) {
+                    entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+                    std::memset(&naWY, 0xFF, sizeof(naWY));
+                    std::memset(&naWU, 0xFF, sizeof(naWU));
+                    std::memset(&naWV, 0xFF, sizeof(naWV));
+                    pipeline::encodeFrameKeyframeGridQ(
+                        srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(), coeffsU.data(),
+                        coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &wTile, &fcTile, &naWY,
+                        &naWU, &naWV, 0, 1);
+                } else {
+                    entropy::DcSignLevelCoeffNa naY, naU, naV;
+                    std::memset(&naY, 0xFF, sizeof(naY));
+                    std::memset(&naU, 0xFF, sizeof(naU));
+                    std::memset(&naV, 0xFF, sizeof(naV));
+                    std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
+                    pipeline::encodeFrameChromaQ(
+                        srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(), coeffsU.data(),
+                        coeffsV.data(), modesY, modesU, modesV, eobsY, eobsU, eobsV, baseQIdx, 64,
+                        &wTile, &fcTile, &naY, &naU, &naV);
+                }
+                if (tileIndex == tileCount - 1) enc->cdf = fcTile;
+            } else {
+                pixels::Plane refYT(64, 64, kF1Border), refUT(32, 32, kF1Border),
+                    refVT(32, 32, kF1Border);
+                for (int yy = -kF1Border; yy < 64 + kF1Border; ++yy) {
+                    int fy = py + yy;
+                    if (fy < 0) fy = 0;
+                    if (fy >= H) fy = H - 1;
+                    for (int xx = -kF1Border; xx < 64 + kF1Border; ++xx) {
+                        int fx = px + xx;
+                        if (fx < 0) fx = 0;
+                        if (fx >= W) fx = W - 1;
+                        refYT.at(xx, yy) = enc->prevY.at(fx, fy);
+                    }
+                }
+                for (int yy = -kF1Border; yy < 32 + kF1Border; ++yy) {
+                    int fy = py / 2 + yy;
+                    if (fy < 0) fy = 0;
+                    if (fy >= H / 2) fy = H / 2 - 1;
+                    for (int xx = -kF1Border; xx < 32 + kF1Border; ++xx) {
+                        int fx = px / 2 + xx;
+                        if (fx < 0) fx = 0;
+                        if (fx >= W / 2) fx = W / 2 - 1;
+                        refUT.at(xx, yy) = enc->prevU.at(fx, fy);
+                        refVT.at(xx, yy) = enc->prevV.at(fx, fy);
+                    }
+                }
+                pipeline::interCdfRestore(baseInter);
+                pipeline::InterDecisionInput in{};
+                in.srcY = &srcYT.at(0, 0);
+                in.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
+                in.srcU = &srcUT.at(0, 0);
+                in.srcStrideU = static_cast<std::uint32_t>(srcUT.stride());
+                in.srcV = &srcVT.at(0, 0);
+                in.srcStrideV = static_cast<std::uint32_t>(srcVT.stride());
+                in.refY = &refYT.at(0, 0);
+                in.refStrideY = static_cast<std::uint32_t>(refYT.stride());
+                in.refU = &refUT.at(0, 0);
+                in.refStrideU = static_cast<std::uint32_t>(refUT.stride());
+                in.refV = &refVT.at(0, 0);
+                in.refStrideV = static_cast<std::uint32_t>(refVT.stride());
+                in.qindex = baseQIdx;
+                in.fullLambda = fullLambda;
+                in.allowHighPrecisionMv = 1;
+                in.distToCostTh = 0xFFFF;
+                pipeline::cl::ClBlk blk{};
+                pipeline::InterDecisionTrace tr{};
+                std::vector<pipeline::InterCarriedState> carried(1);
+                (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                if (tileIndex == 0 && result != nullptr) {
+                    result->chosenIndex = tr.chosenIndex;
+                    result->chosenCost = tr.chosenCost;
+                    result->fullDist = tr.fullDist;
+                    result->totalRate = tr.totalRate;
+                    result->mode = blk.block_mi.mode;
+                    result->mvX = blk.block_mi.mv[0][0];
+                    result->mvY = blk.block_mi.mv[0][1];
+                    result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
+                    result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
+                }
+                entropy::DcSignLevelCoeffNa naY, naU, naV;
+                std::memset(&naY, 0xFF, sizeof(naY));
+                std::memset(&naU, 0xFF, sizeof(naU));
+                std::memset(&naV, 0xFF, sizeof(naV));
+                pipeline::encodeFrameInterQ(
+                    srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
+                    coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
+                    baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64, &blk,
+                    nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true, nullptr);
+                if (tileIndex == tileCount - 1) {
+                    lastTileInter = pipeline::interCdfSnapshot();
+                    enc->cdf = fcTile;
+                }
+            }
+            if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
+            for (int r = 0; r < 64; ++r)
+                for (int c = 0; c < 64; ++c) reconY->at(px + c, py + r) = recYT.at(c, r);
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) {
+                    reconU->at(px / 2 + c, py / 2 + r) = recUT.at(c, r);
+                    reconV->at(px / 2 + c, py / 2 + r) = recVT.at(c, r);
+                }
+            tileData.emplace_back(enc->tileBuf.begin(), enc->tileBuf.begin() + wTile.pos);
+        }
+    }
+    if (!keyframe) pipeline::interCdfRestore(lastTileInter);
+
+    bitstream::StreamConfig sc{};
+    sc.width = W;
+    sc.height = H;
+    sc.maxWidth = maxWidth;
+    sc.maxHeight = maxHeight;
+    sc.level = level;
+    sc.stillPicture = 0;
+    sc.monochrome = 0;
+    sc.frameRate = frameRate;
+    sc.enableRestoration = 0;
+    sc.tileColsLog2 = tileColsLog2;
+    sc.tileRowsLog2 = tileRowsLog2;
+    bitstream::FrameConfig frame{};
+    frame.frameType = keyframe ? 0 : 1;
+    frame.baseQIdx = baseQIdx;
+    frame.refreshFrameMask = hs.refresh_frame_mask;
+    frame.refreshFrameContextBackward = hs.refresh_frame_context;
+    if (!keyframe) {
+        for (int i = 0; i < 7; ++i) frame.refDpbIndex[i] = hs.ref_dpb_index[i];
+        frame.referenceMode = 0;
+        frame.allowHighPrecisionMv = 1;
+        frame.txModeSelect = 1;
+        frame.primaryRefFrame = hs.primary_ref_frame;
+        frame.interpolationFilter = 0;
+        frame.isMotionModeSwitchable = 0;
+        frame.allowWarpedMotion = 0;
+    }
+    std::vector<const std::uint8_t*> tilePtrs;
+    std::vector<std::uint32_t> tileSizes;
+    for (const auto& td : tileData) {
+        tilePtrs.push_back(td.data());
+        tileSizes.push_back(static_cast<std::uint32_t>(td.size()));
+    }
+    const std::uint32_t tuSize = bitstream::assembleFrameTilesTu(
+        dst, sc, frame, tilePtrs.data(), tileSizes.data(), tileCount);
+    if (tuSize == 0 || tuSize > dstBytes) return 0;
+
+    entropy::resetEcFrameContextCounters(&enc->cdf);
+    if (keyframe) pipeline::interCdfResetForKeyFrame();
+
+    for (int s = 0; s < 8; ++s)
+        if (hs.refresh_frame_mask & (1 << s))
+            enc->dpbPictureNumber[s] = static_cast<std::uint64_t>(enc->frameIndex);
+    copyReconToPrev(*reconY, *reconU, *reconV, &enc->prevY, &enc->prevU, &enc->prevV);
+    enc->frameIndex++;
+    return tuSize;
+}
 
 std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& srcY,
                                    const pixels::Plane& srcU, const pixels::Plane& srcV,
@@ -1900,13 +2139,20 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     if (enc == nullptr || dst == nullptr || reconY == nullptr || reconU == nullptr ||
         reconV == nullptr)
         return 0;
-    if (srcY.width() != 64 || srcY.height() != 64 || srcU.width() != 32 ||
-        srcU.height() != 32 || srcV.width() != 32 || srcV.height() != 32)
+    if (srcY.width() != enc->width || srcY.height() != enc->height ||
+        srcU.width() != enc->width / 2 || srcU.height() != enc->height / 2 ||
+        srcV.width() != enc->width / 2 || srcV.height() != enc->height / 2)
         return 0;
-    if (reconY->width() != 64 || reconY->height() != 64 || reconU->width() != 32 ||
-        reconU->height() != 32 || reconV->width() != 32 || reconV->height() != 32)
+    if (reconY->width() != enc->width || reconY->height() != enc->height ||
+        reconU->width() != enc->width / 2 || reconU->height() != enc->height / 2 ||
+        reconV->width() != enc->width / 2 || reconV->height() != enc->height / 2)
         return 0;
     if (result != nullptr) std::memset(result, 0, sizeof(*result));
+    if (enc->width != 64 || enc->height != 64) {
+        return lowDelayPEncodeMultiTile(enc, srcY, srcU, srcV, dst, dstBytes, reconY,
+                                         reconU, reconV, result, baseQIdx, fullLambda,
+                                         frameRate, maxWidth, maxHeight, level);
+    }
 
     const bool keyframe = (enc->frameIndex % static_cast<std::uint32_t>(enc->gopSize)) == 0;
 

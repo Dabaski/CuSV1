@@ -15,7 +15,7 @@ software-encode support. Correctness comes first; speed is a later phase.
 The separately named items are INV-01 (subpel binding: pruned tree always used; `min_blk_sz`/`mvp_th`/`hp_mv_th` not consumed in real `readRefineMeMvs`) and INV-20 (inter-intra top-left-only neighbours), both accepted scope limits, plus the parked/not-ported groups recorded in `docs/named_deviation_ledger_2026-12-27.md`.
 Measured evidence: Release CTest **25/25** in **213.97 s**; Debug ASan CTest **25/25** in **792.28 s**; GATE **920,796 bytes / 442 lines**, SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`; FATE **PASS 32 / FAIL 0**; TD0 ladder rungs **a-g all PASS byte-exact**, `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
 Earlier dated PARTIAL statements below are historical.
-Checkpoint 1 remains PARTIAL (10-bit low-delay P and wider low-delay P sizes/non-4:2:0 restrictions remain); FFmpeg B3 remains open (B2 landed 2026-12-29; B5/B6 measured 2026-12-29).
+Checkpoint 1 remains PARTIAL (10-bit low-delay P and non-power-of-two/non-4:2:0 low-delay P restrictions remain); FFmpeg B3 remains open (B2 landed 2026-12-29; B5/B6 measured 2026-12-29).
 - Checkpoint 1 geometry proof (2026-12-29): added an exhaustive test of `keyframeGridGeometryValid` over all 262,144 pairs of 8-bit dimensions 8..4096 step 8 (234 files scope), pinning the independently derived residue rule: accepted iff both dimensions are in split-safe residues {0,16,32,48} mod 64 or both are 64x64-leaf residues {0,40,48,56} mod 64 (114,688 accepted pairs), plus boundary-grid walk round-trips for 16x16, 40x48, 48x48, 1024x1024 and 16x16 mono (2,917 assertions) plus all 28 accepted residue-class minimum geometries (1,226 assertions).
 Full `av1_l6_pipeline_tests` is now 570/570 cases, 1,142,371/1,142,371 assertions; full Release CTest 25/25 in 211.06 s; GATE 920,796 B / 442 lines SHA-256 6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C.
 Checkpoint 1 remains PARTIAL because 10-bit low-delay P and broader low-delay P configurations/sizes remain unimplemented.
@@ -40,7 +40,12 @@ The existing 128x128 10-bit artifact remains byte-identical.
 RED/GREEN: the initial mixed-tree implementation failed external decode because the recursive node passed `(px/4, py/4)` instead of `(py/4, px/4)` to `updatePartitionContextFull`; after the fix all probed 10-bit sizes decode.
 Measured: `P4-10:*` 4 cases / 155,675 assertions; CLI 10-bit 128x96, 176x144, 128x32, 48x48, 80x64 etc.
 encode exit 0 and ffmpeg/libdav1d decode exit 0; decoded raw equals encoder recon for 128x80, 176x144 and 192x96; full `av1_l6_pipeline_tests` 572/572 cases, 1,180,427 assertions; full Release CTest 25/25 in 224.16 s; full Debug ASan CTest 25/25 in 834.62 s.
-Remaining Checkpoint 1 gaps: 10-bit low-delay P; low-delay P still 64x64 8-bit 4:2:0 single tile; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
+- Checkpoint 1 multi-tile low-delay P (2026-12-29): `LowDelayPEncoder` now stores the frame width/height and encodes a power-of-two 2D grid of 64x64 tiles (up to 128 tiles, 8-bit 4:2:0).
+Each tile is encoded independently with its own tile bitstream; new `pipeline::interCdfSnapshot`/`interCdfRestore` preserve AV1 multi-tile CDF carry.
+All tiles start from the reference frame context and the last tile's EcFrameContext/InterFc is saved for the next frame, matching `writeTileInfo`'s `context_update_tile_id = tile_count - 1`.
+Restoration remains 64x64-only.
+Measured: new test `P4-6 F1: low-delay P supports multi-tile 64x64 grids` 1 case / 51 assertions passed; 128x128 4-frame CLI decode raw equals encoder recon for moving luma/chroma (98,304 bytes); full av1_cli_tests 43/43 cases, 948,838 assertions; full av1_l6_pipeline_tests 572/572 cases, 1,180,427 assertions; FFmpeg acceptance includes 128x128 low-delay P; full Release CTest 25/25 in 223.88 s; full Debug ASan CTest 25/25 in 830.13 s.
+Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-power-of-two low-delay P tile grids and non-4:2:0 formats are refused; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,

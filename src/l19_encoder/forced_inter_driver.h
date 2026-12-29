@@ -408,7 +408,8 @@ struct LowDelayPEncoder;
 // the create-time gate (l20_api) refuses multi-frame restoration, so the flag
 // is never set by an accepted CLI session today. It is the anchor for the
 // later search/emission slices.
-LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false);
+LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false, int width = 64,
+                                   int height = 64);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =
