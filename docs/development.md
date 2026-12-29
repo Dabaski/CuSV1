@@ -55,6 +55,42 @@ authoritative results are in [decoder conformance](decode_conformance.md).
 a dated local report. `tools/test_decode_handoff.ps1` tests that reporting
 workflow.
 
+## Fuzz and ladder checks
+
+The robustness sweep is not a CTest target. The default run exercises
+8-bit 4:2:0 keyframes, random tiles on 128x128, and deblock where the CLI
+accepts it:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\fuzz_configs.ps1 -Iterations 12 -Seed 12345
+```
+
+Optional dimensions are `-IncludeMono`, `-IncludeGop` (64x64 low-delay P at
+qp 100), and `-IncludeTenBit`. The TD0 byte-exact ladder is separate:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\td0_ladder.ps1
+```
+
+Both scripts exit nonzero on a failing iteration or rung and print a summary
+line for each case.
+
+## FATE regression harness
+
+The optional FATE regression harness is separate from the default CTest suite
+and from AV1 specification conformance. It caches official samples only under
+the scratch directory and uses the rebuilt native FFmpeg `av1_gpu` encoder:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\fate\run_fate_matrix.ps1
+```
+
+Use `-CacheDir` / `-OutDir` to choose scratch/output directories,
+`-NoDownload` to require an existing cache, `-SingleOnly` / `-MultiOnly` to
+select subsets, and `-CudaFrames` / `-ReferenceEncoders` for the optional
+CUDA-frame and reference-encoder probes. See
+[`docs/fate_validation_matrix_2026-12-27.md`](fate_validation_matrix_2026-12-27.md).
+
 ## Benchmarks
 
 Build and run `tools/bench/av1_bench` separately from CTest:

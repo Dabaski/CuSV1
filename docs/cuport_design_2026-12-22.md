@@ -5,6 +5,12 @@ Status: design. M1 (inventory + classification, stage 1-2) has landed as
 differential-test harness are NOT implemented yet. No claim is made that any
 generated code exists.
 
+2026-12-25 update (working tree, not committed): M2-M6 now exist
+(generate.ps1, difftest.ps1, ledger.ps1, gencuda.ps1, genhybrid.ps1,
+audit.ps1, pipeline.ps1) and candidates have been generated; see
+[cuport_expansion_2026-12-25.md](cuport_expansion_2026-12-25.md). The dated
+text below is the original design record and is not rewritten.
+
 Sources read (all committed state): `AGENTS.md` (strategy, TDD, docs rules,
 test commands); `docs/parity_gap_tool.md` (the function-level gap locator and
 its evidence tiers); `docs/coverage_reset2_2026-12-17.md` and

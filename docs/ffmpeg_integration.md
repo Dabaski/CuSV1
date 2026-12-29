@@ -123,6 +123,25 @@ Two live contexts on the same device will clash.
 **Acceptance:** an encode session uses FFmpeg's `CUcontext`/stream, no "multiple
 contexts" error, no memory leak across frame submissions.
 
+**2026-12-27 update:** the l2 `gpurt::GpuContext` external-context/stream
+adoption and `Kernel::launchAsync` primitives are landed and tested, and the
+public `Av1GpuCfg` exposes optional `cuda_context` / `cuda_stream` fields.
+The adoption is scoped **per encoder operation on the calling thread** (FFmpeg
+may call init, encode and close on different threads; a handle-lifetime
+thread-local adoption crashed at close). Create validates the supplied context
+with a scoped adoption, and `av1_gpu_enc_send_frame` adopts it for that call.
+A stream without a context is refused at create. The `av1_cli_tests` case
+"FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional CUstream"
+passes 181 assertions, including create on the main thread and send/receive/
+destroy on a worker thread, with a keyframe byte-equal to
+`structural_keyframe_color32.obu`. Per-session NVRTC caching and routing the
+encode path through async launches remain open.
+An optional probe (`tools/cli/tests/ffmpeg_hwctx_test.cpp`, enabled with
+`-DAV1_FFMPEG_SHARED_DIR=<shared build>`) creates a CUDA device context with
+the premade FFmpeg 7.1 `av_hwdevice_ctx_create(AV_HWDEVICE_TYPE_CUDA)`, passes
+its `AVCUDAContext.cuda_ctx`/`stream` to `Av1GpuEnc`, and verified adoption
+plus a produced keyframe packet.
+
 ## Phase 2 - `libavcodec/av1_gpuenc.c`
 
 Implement the `AVCodec`:
@@ -159,6 +178,31 @@ AVCodec ff_av1_gpu_encoder = {
 
 **Acceptance:** `ffmpeg -encoders | grep av1_gpu` shows it; a trivial encode of a
 tiny YUV4MPEG file runs without crash.
+
+**2026-12-27 update:** the first `FFCodec` adapter is landed at
+`tools/ffmpeg_plugin/av1_gpuenc.c` and built in the sibling
+`../ffmpeg-cusv1` checkout at FFmpeg commit
+`adcf20da26a0ef6a2cfe1b735d933d8ac10a7562` with MSVC `/MD` and MSVC
+`--disable-x86asm` plus `--enable-ffnvcodec` (nv-codec-headers `sdk/12.2`
+commit `f8339c06648fb6642aac1261d76e4158dc0b5401`). The reproducible
+in-tree patch helper is `tools/ffmpeg_plugin/apply_to_ffmpeg.ps1`; the
+configure switch is `--enable-av1-gpu` and the encoder is disabled by default.
+`ffmpeg -encoders` lists
+`av1_gpu`, and 64x64 8-bit and 128x128 10-bit keyframes encode to packets
+byte-identical to the native C ABI CLI output; premade FFmpeg 7.1 decodes
+them to the port recon raw 1:1. The adapter also accepts `AV_PIX_FMT_CUDA`
+through `hwupload_cuda` during the initial phase; a 64x64 CUDA-frame encode
+produced the same 110-byte IVF / 66-byte payload as the software path and CLI,
+and independent decode matched the recon raw 1:1. The CUDA-frame path currently
+uses `av_hwframe_transfer_data` (copy to host), not zero-copy.
+
+**C1 experimental switch (2026-12-27):** CMake option
+`AV1_ENABLE_GPU_64X64` (default OFF) includes a 64x64 monochrome all-intra
+GPU path, selected at runtime by `Av1GpuCfg.use_gpu_64x64` or FFmpeg
+`-gpu`. It is bit-exact versus host (27,472 assertions across qindex
+0/50/100), but measured 1.2928 ms GPU full median versus 0.7485 ms host median
+across five runs (-72.7%); the candidate is rejected on performance and the
+host path remains the default.
 
 ## Phase 3 - Build integration in FFmpeg
 

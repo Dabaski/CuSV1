@@ -163,6 +163,595 @@ literals, elapsed ~52 s. Coverage re-measured 2026-12-23
 149,812 non-blank lines, WIRED SHARE 44.2% (49,240 / 111,418), INDEPENDENCE
 19 of 114 test files.
 
+**2026-12-26 addendum (fdct32N2 parity fix; supersedes older open-deviation entries).**
+
+- `fdct32N2` in `src/l3_transforms/transform.cpp` now runs the two stage-2
+  output-range loops separately, matching `svt_av1_fdct32_new_N2` in the
+  pinned vendored `transforms.c`. The previous fused loop differed on the
+  middle output lanes.
+- New compiled-vendor oracle `golden_fdct32_n2` in `tools/golden_gen` and
+  regression test `src/l3_transforms/tests/test_fdct32_n2_ref.cpp`. The
+  oracle includes the pinned vendor source directly and emits one vector at
+  `cos_bit` 11, 12 and 13. RED before the production edit: the test returned
+  odd outputs beginning `678 -1625 833 ...` instead of vendor
+  `-576 -688 1253 ...`. GREEN after the edit: 1 test, 81 assertions passed.
+- Ported the previously parked highbd warp pair using the CuPort-generated
+  references: `l17_inter::highbdWarpAffineC` (from
+  `build/cuport/needed/reference/svt_av1_highbd_warp_affine_c__719.c`),
+  `l17_inter::highbdWarpPlane` (from
+  `build/cuport/needed_extra/reference/highbd_warp_plane__829.c`), and
+  `l17_inter::av1WarpPlane` (from
+  `build/cuport/needed_extra/reference/svt_av1_warp_plane__868.c`) in
+  `src/l17_inter/warped_motion.h` / `warped_motion.cpp`. Extended the
+  compiled-vendor A3W golden with 18 rows (`hbwarp` x6, `hbwarpc` x1,
+  `hbwarp_comp` x3, `hbwplane` x6, `hwplane` x2) from
+  `tools/golden_gen/main_a3w.c`; the first 519 expected lines are
+  byte-identical and the file is now 537 lines / 15,499 B, SHA-256
+  `05104B70D337C4BA6568A5B1A914B3966143DAF96EDAC7653C267933B156DA13`.
+  New golden test `golden hbwarp/hbwarpc/hbwarp_comp` (plus highbd plane and
+  dispatcher rows): 1 case / 636 assertions passed; full `l17_inter`: 202/202
+  cases, 166,757 assertions passed. RED without the declarations:
+  C2039/C3861 at the highbd call sites. The highbd warp arm is now wired
+  into `makeMaskedWarpInterPredictor` and `encMakeInterPredictor` in
+  `src/l17_inter/enc_prediction.cpp` (the old `assert(!is16bit)` park is
+  gone; lowbd still routes through `av1WarpPlane(..., 0, ...)`).
+  New tests in `src/l17_inter/tests/test_enc_prediction.cpp` cover the
+  highbd route arm and 10-bit masked-warp staging + blend. RED before wiring:
+  `dst16` mismatches at the route test and 192 failed masked assertions;
+  GREEN: full `l17_inter` 203/203 cases, 167,271 assertions passed. The CLI
+  still refuses 10-bit inter, so this completes the primitive/helper route,
+  not an end-to-end 10-bit inter feature.
+- Borrowed the next generated reference: `svt_av1_add_film_grain`
+  (`Codec/enc_dec_process.c:349-415`) is now `l10_filters::grain::addFilmGrain`
+  in `src/l10_filters/grain.h` / `grain.cpp`, with a minimal
+  `FilmGrainPicture` carrier and the exact copy-then-grain composition.
+  New compiled-vendor target `golden_grain` compiles pinned
+  `grainSynthesis.c` plus the verbatim extracted wrapper; `expected_grain.txt`
+  is 42 B / 1 line (`grainwrap 1480618065 645328287 4151669123`, SHA-256
+  `A047F7C37D0858CB8BDF21BF3223AD933C012D75B72BE1B4525594CCF99D3D29`).
+  Regression test `l10 film grain wrapper matches the compiled vendor golden`:
+  1 case / 6 assertions passed. RED without the declaration: C2039/C3861.
+  `parity_gap` now recognizes `svt_av1_add_film_grain`; the highbd branch of
+  `addFilmGrainRun` and end-to-end film-grain signalling remain parked.
+- FFmpeg Phase 1 context adoption is now exposed through the C ABI:
+  `Av1GpuCfg` gained optional `cuda_context` and `cuda_stream` (`void*`, no
+  cuda.h in the public header). Adoption is scoped per encoder operation on
+  the calling thread (FFmpeg may init/encode/close on different threads; a
+  handle-lifetime thread-local adoption crashed at close). Create validates
+  the supplied context with a scoped `gpurt::GpuContext`, and
+  `av1_gpu_enc_send_frame` adopts it for that call. A non-NULL stream without
+  a context is refused at create, and the caller keeps ownership of the
+  context. Test
+  `FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional CUstream`
+  passed 181 assertions: create ran on the main thread, send/receive/destroy
+  ran on a worker thread, and the keyframe was byte-equal to
+  `structural_keyframe_color32.obu`. A process-level NVRTC PTX cache is now
+  implemented in `gpurt::compileToPtx` (keyed by architecture + source; tested
+  in `l2_gpurt`: 8/8 cases, 24/24 assertions); per-session precompile at
+  `av1_gpu_enc_create` and routing the encode path through async launches
+  remain open.
+- Added the optional FFmpeg-backed probe
+  `tools/cli/tests/ffmpeg_hwctx_test.cpp`, built by setting
+  `-DAV1_FFMPEG_SHARED_DIR=<premade shared build>` (no default-build
+  dependency). It creates a CUDA hwdevice context with FFmpeg 7.1
+  `av_hwdevice_ctx_create(AV_HWDEVICE_TYPE_CUDA)`, passes
+  `AVCUDAContext.cuda_ctx`/`stream` to `Av1GpuEnc`, confirms the adopted
+  context, and encodes a keyframe. Observed:
+  `ffmpeg_hwcontext cuda_ctx=0000027054A97FD0 stream=0000000000000000`,
+  `adopted=per-operation send=0 recv=0 packet_bytes=254`, final PASS exit 0. This proves
+  the chosen FFmpeg build's hwcontext is accepted by the public ABI; it does
+  not install a native FFmpeg encoder.
+- Landed the first native FFmpeg 7.1 `FFCodec` adapter at
+  `tools/ffmpeg_plugin/av1_gpuenc.c` and built it in the sibling checkout
+  `ffmpeg-cusv1` (FFmpeg commit `adcf20da26a0ef6a2cfe1b735d933d8ac10a7562`).
+  The sibling tree has the adapter plus the `allcodecs.c` extern and
+  `Makefile` object rule; it was configured with MSVC `/MD`, `--disable-x86asm`
+  and `--enable-encoder=av1_gpu`, then built to `ffmpeg.exe`; a later ffnvcodec
+  rebuild added `--enable-ffnvcodec` with nv-codec-headers `sdk/12.2`
+  (`f8339c06648fb6642aac1261d76e4158dc0b5401`). Measured:
+  `ffmpeg -encoders` lists `V....D av1_gpu  CuSV1 AV1 GPU encoder (codec av1)`;
+  `-h encoder=av1_gpu` lists hardware devices `cuda cuda`, pixel formats
+  `yuv420p yuv420p10le gray cuda`, and options `qp`, reserved `crf`/`preset`,
+  `deblock`, `cdef`, `restoration`. 8-bit software encode produced an
+  110-byte IVF with a 66-byte packet byte-identical to `av1_gpu_cli --qp 100`;
+  premade FFmpeg 7.1 decoded 6,144 bytes equal to the CuSV1 recon raw (SHA-256
+  `F1077E428CB788BE2AA73887CFA49C3FB8574A3AB958005F456582154B1AB419`).
+  10-bit encode produced a 137-byte IVF with a 93-byte packet byte-identical
+  to `av1_gpu_cli --qp 100`; decoded 49,152 bytes equal to recon raw (SHA-256
+  `514CA84F21C3589A9BA16038808BFD93E9BB99A3DE5BE11C0235CB1409C07A6F`).
+  A `AV_PIX_FMT_CUDA` path via `-init_hw_device cuda=cu:0 -vf
+  "format=yuv420p,hwupload_cuda"` also encoded successfully (exit 0): the
+  110-byte IVF / 66-byte payload is byte-identical to the software native
+  output and to `av1_gpu_cli --qp 100`; independent decode matched the 6,144-byte
+  recon raw 1:1. The CUDA-frame path uses `av_hwframe_transfer_data` to host
+  (not zero-copy). The adapter is not registered in the premade `ffmpeg.exe`;
+  see `tools/ffmpeg_plugin/README.md`.
+- Made the FFmpeg-side integration reproducible with
+  `tools/ffmpeg_plugin/apply_to_ffmpeg.ps1` (idempotent): copies the adapter,
+  patches `libavcodec/allcodecs.c`, `libavcodec/Makefile`, and `configure`.
+  The `configure` patch adds `--enable-av1-gpu` / `--disable-av1-gpu` and
+  disables `av1_gpu_encoder` by default. Measured 2026-12-27: configure without
+  the flag wrote `#define CONFIG_AV1_GPU_ENCODER 0`; configure with
+  `--enable-av1-gpu` wrote `#define CONFIG_AV1_GPU_ENCODER 1`; rebuilt
+  `ffmpeg -encoders` still lists `av1_gpu` and a 64x64 encode exited 0.
+- Explicit Phase 2 option surface (B4): `-qp` maps to `Av1GpuCfg.qp`
+  (0..255, default 100); `-g` maps to `gop_size` (`0` all-intra multi-frame,
+  `1` single still, `>1` low-delay P where supported); `-b:v` maps to
+  `Av1GpuCfg.bitrate` (one-pass CBR where the C ABI supports it; 0 = fixed QP);
+  `-deblock`/`-cdef`/`-restoration` map to their flags. `-crf` and `-preset`
+  are declared as reserved and values >= 0 are refused: measured `-crf 30` ->
+  exit -22 with `av1_gpu: crf is not supported by this C ABI; use qp or
+  bitrate`; `-preset 5` -> exit -22 with `av1_gpu: preset is reserved and not
+  supported by this C ABI`; `-b:v 1000000` -> exit 0, 6,070-byte IVF.
+- Phase 6 FFmpeg benchmark pass (B6): ran the rebuilt native `ffmpeg.exe`
+  with `-benchmark` on complete normalized FATE sequences (`-f null` output,
+  encode only). All exited 0:
+  - h264-ba3, 33 frames 176x144 all-intra: `bench: utime=0.078s
+    stime=0.000s rtime=0.074s` (445.9 fps derived; speed 17.3x).
+  - hevc-multislice, 32 frames 800x192 all-intra: `rtime=0.308s`
+    (103.9 fps derived; speed 4.03x).
+  - av1-8bit, 20 frames 1280x720 all-intra: FFmpeg `fps=17`, `rtime=1.170s`
+    (17.1 fps derived; speed 0.542x).
+  - h264-b-reorder-64x64-gop4, 20 frames low-delay P: `rtime=0.061s`
+    (327.9 fps derived; speed 10.5x).
+  No new GPU kernel was added, so `ptxas -v` register/spill reporting is not
+  applicable. Details: `docs/ffmpeg_benchmarks_2026-12-27.md`.
+- C0 (`av1_bench` GPU composite verification) is now closed. ASan in
+  `build-asan-dbg` localized a heap-buffer-overflow in the benchmark's 64x64
+  host reference allocation: `modes64L`/`modes64Q` held only 4 entries while
+  the 4x4 grid of 64x64 blocks writes 16 (`tools/bench/bench.cpp`). Fixed.
+  Also fixed missing per-block uploads of the chosen intra angle delta and
+  derived luma `TxType`, and updated the bench's 64x64 q100 path to use the
+  production 1024-position token-domain quant kernel. After the fixes:
+  - Release `av1_bench.exe` exited 0 and all 10 GPU composite cases
+    (`4x4`/`8x8`/`16x16`/`32x32`/`64x64`, lossless and q100) verified and
+    reported timings (2026-12-27, RTX 3090 driver 591.86, clocks 210/405 MHz).
+  - 64x64 q100: host median 12.445 ms, GPU composite median 44.334 ms;
+    64x64 lossless: host 12.378 ms, GPU 41.471 ms.
+  - Debug ASan `av1_bench.exe` exited 0 with no ASan report.
+  - Added CTest `av1_bench_verify` (`tools/bench/verify_bench.ps1`):
+    `1/1 Test #25: av1_bench_verify ... Passed 73.10 sec`.
+  - Because the measured synchronous GPU composite is still slower than the
+    host at every geometry, no GPU-first-wave speedup is claimed; checkpoint 3
+    is MET only through the quantified gap accepted by the owner on
+    2026-12-27 (see the plan and C2 design record).
+- Native adapter multi-frame behavior: `-g 0` maps to CuSV1 `gop_size == 0`
+  (all-intra multi-frame), `-g > 1` maps to low-delay P, and
+  `AV_CODEC_CAP_DELAY` plus the `frame == NULL` callback flush/drain the C ABI
+  session. Complete-sequence smoke tests on official FATE samples passed:
+  `h264-b-reorder` 20, `h264-ba3` 33, `hevc-multislice` 32, `vp9-66x66` 10,
+  `vp9-422` 10, `vp9-444` 10, `av1-8bit` 20 frames all encoded with exit 0,
+  IVF header/packet counts = N, PTS `0..N-1`, flush logged, and both
+  independent decoders produced identical raw output. A derived 64x64
+  20-frame `-g 4` low-delay P run at 30 fps also matched. Lossy decoded frames
+  intentionally differ from the normalized source raw; this is not an
+  SVT-AV1 bit-exact parity claim. 10-bit all-intra multi-frame is now
+  enabled in the C ABI and native adapter: six 10-bit FATE sequences
+  (2-20 frames, `yuv420p10le`, 128x128) passed with exact frame counts, PTS
+  `0..N-1`, flush logs, and identical default/libaom decoder output. 10-bit
+  low-delay P remains refused.
+- Implemented the FATE regression harness:
+  `tools/fate/fate_matrix.json` plus `tools/fate/run_fate_matrix.ps1`.
+  It caches only selected official samples under gitignored scratch, checks
+  byte size and SHA-256, normalizes with FFmpeg, encodes through native
+  `av1_gpu`, and independently decodes with FFmpeg's default decoder and
+  `libaom-av1`. Measured: full run PASS 32 FAIL 0 (18 single-frame + 14
+  complete-sequence multi-frame); fresh-cache multi-frame download run PASS 14 FAIL 0; the
+  built-in timestamp probes passed with PTS `100..103` at the row timebase
+  and timebase `1/1000` with PTS `250,290,330,370`. With `-CudaFrames`, all
+  16 `yuv420p` rows also encoded through `hwupload_cuda` with exit 0 and
+  byte-identical IVF output to the software-frame encodes (10-bit/gray
+  hwupload probes were rejected with unsupported pixel format 117). With
+  `-ReferenceEncoders`, all 96 comparison records passed (32 CuSV1 + 32
+  `libaom-av1` + 32 `libsvtav1`); PSNR/SSIM and bytes are recorded as
+  informational comparisons at unmatched rate-control settings, not parity
+  claims.
+  The harness is explicitly `fate_regression`, separate from AV1
+  specification conformance. New C ABI test
+  `FFmpeg Phase 1: multi-frame C ABI queues sends before receives in PTS order`
+  verified queued sends/draining and PTS order. No FATE sample is committed;
+  no SVT-AV1 parity is claimed from successful encode/decode.
+- The premade LGPL FFmpeg 7.1 static build
+  (`n7.1.4-7-gadcf20da26-20260531`) was used as the decoder for the full
+  conformance matrix: **PASS 72 / FAIL 0 / SKIP 0**, exit 0 (with
+  `TEMP`/`TMP` pointed at a workspace scratch directory because this
+  environment denied that executable writes under the user-profile temp
+  directory). This validates the chosen FFmpeg build against the current
+  artifacts; it does not add the native `av1_gpuenc.c` encoder.
+- Staged standalone decoders in gitignored `build/ucrt64/` from MSYS2 packages:
+  `dav1d` 1.5.3-1 and `aom` 3.14.1-1 (plus UCRT runtime DLLs). Re-ran the
+  conformance matrix with `aomdec` present: **PASS 72 / FAIL 0 / SKIP 0**,
+  with all 29 Section A rows reporting `aomdec --summary exit 0` and no
+  `aomdec: SKIP` rows. Separately, standalone `dav1d.exe` decoded all
+  **37/37** committed `.obu` artifacts with exit 0, and its raw output was
+  byte-identical to FFmpeg libdav1d for every artifact. Details:
+  `docs/decoder_evidence_2026-12-27.md`.
+- Fresh differential checks: the 7,020-case forward N2 2D matrix is
+  byte-identical to the compiled vendor (both SHA-256
+  `2BC29D7E93865D37DAD0A6FB7BAF630ACB6174300563B78F6C1E406B626FEF51`);
+  the 7,020-case base forward matrix is also equal.
+  A 729-case highbd inverse 2D differential probe over all 19 shapes (bd 8/10/12,
+  every port-supported TxType, including the 64x64 full-raster facade)
+  matched the compiled vendor byte-for-byte (both outputs SHA-256
+  `2ADBF50E7F7611E56E7B6BD3C4C51375283A9C526AEDA503F4A88C77FF94F962`).
+  `tools/cuport/audit.ps1` exits 0 on the live ledger: 2,642 rows,
+  16 verified / 17 failed / 2,609 untested, honesty invariant OK; every one
+  of the 16 verified reference function names was found in `src/`, and no
+  unverified CUDA/hybrid candidate was promoted.
+  `tools/fuzz_configs.ps1` with deblock re-enabled: PASS 12 FAIL 0 (seed
+  12345). The fuzzer now also has `-IncludeMono`, `-IncludeGop` and
+  `-IncludeTenBit`; the 24-iteration mixed run (seed 20261226) reported PASS
+  24 FAIL 0, the 120-iteration mixed run (seed 20261227) reported PASS 120
+  FAIL 0, and the 300-iteration mixed run (seed 20261228) reported PASS 300
+  FAIL 0 across 8-bit 4:2:0, mono, low-delay P and 10-bit keyframe streams.
+  The fuzzer now keeps running when a CLI refuses under Windows PowerShell
+  5.1: a scratch CLI failing with exit 7 was reported as two FAIL rows
+  (`enc=7 vs=0`) with script exit 1 instead of aborting the sweep.
+- Derived measured pins were rebaselined: 22 of 29 `dtrace9` rows in
+  `tools/golden_gen/main_rdo.c` / `expected_rdo.txt`, nine `.obu` artifacts
+  and their reconstruction raws under `src/l8_bitstream/tests/goldens`, and
+  the affected encoder/pipeline pins. All ten affected `verify_decode4.ps1`
+  modes exited 0 with `CONTENT 1:1` checks.
+- Regenerated `docs/conformance_matrix_2026-12-18.md` after the artifact
+  rebaseline: PASS 72 / FAIL 0 / SKIP 0. The table now carries the nine new
+  artifact sizes, F1 267 -> 268 B (TU1 29 -> 30 B), IVF 347 -> 348 B, and
+  B-37 5,494 -> 5,466 B; all rows remain PASS. The script's F1 prose and
+  hash were updated to the current artifact. (The script was run under
+  Windows PowerShell 5.1 because the harness denies pwsh 7 named-pipe process
+  launch; ST-01 records exit 1 instead of the older exit 3, still expected
+  nonzero.)
+- Fresh measurements on this working tree: Release CTest **23/23 passed,
+  0 failed, 430.09 s**; GATE **920,805 B / 442 lines**, SHA-256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B`, equal
+  to `expected_primitives.txt`; `tools/cite_check.ps1` exit 0, 3,930
+  citations, 3,911 resolved in-tree, 0 out-of-range, 19 external
+  unresolved.
+- Final-state re-run after the tooling, highbd warp and record edits: Release
+  CTest **23/23 passed, 0 failed, 387.12 s**; GATE again 920,805 B / 442
+  lines with the same SHA-256, byte-identical to `expected_primitives.txt`.
+- Latest final-state re-run after adding the no-driver test, 10-bit
+  all-intra multi-frame support and the NVRTC PTX cache: Release CTest
+**25/25 passed, 0 failed, 197.87 s**; GATE again 920,805 B / 442 lines with the same SHA-256,
+  byte-identical to `expected_primitives.txt`.
+- `tools/td0_ladder.ps1` now invokes the current build-tree generator at
+  `build/tools/golden_gen/Release/golden_primitives.exe` instead of a stale
+  duplicate under `build/golden_gen/Release`. Fresh run: rungs a-g all PASS
+  (byte-exact, ffmpeg exit 0), `FIRST DIVERGENT RUNG: none (all rungs
+  byte-exact)`, exit 0. The script now returns exit 1 when a rung diverges or
+  ffmpeg fails; a scratch failing ffmpeg (exit 9) produced `ffmpeg FAILED`
+  for a-g, `FIRST DIVERGENT RUNG: a`, exit 1.
+- Re-checked the packaging tree: `cmake --install build --prefix
+  build/install_verify` exited 0 and installed 1 CLI binary (`bin`), 19 static
+  libraries (`lib`) and 1 public header (`include/cusv1/av1_gpu_enc.h`). The
+  installed `av1_gpu_cli --version` printed `av1_gpu_cli 0.4.0` and
+  `av1_gpu_enc ABI 0.4.0`. The CPU-only hosted CI workflow is now demonstrated
+  green (below). Added a basic ZIP CPack package configuration: `cpack -G ZIP`
+  produced `build/CuSV1-0.4.0-win64.zip` (3,073,150 bytes on the current
+  regeneration, 25 archive entries
+  including directories: `bin/av1_gpu_cli.exe`, `include/cusv1/av1_gpu_enc.h`,
+  19 `lib/*.lib`); extracting it and running the packaged CLI printed
+  `av1_gpu_cli 0.4.0` / `av1_gpu_enc ABI 0.4.0`. A separate clean external
+  CMake consumer project built against only the extracted package plus CUDA
+  12.2, linked all 19 packaged libraries, and ran: `version=0.4.0`,
+  `send=0 recv=0 bytes=1012 pts=0`, exit 0. Checkpoint 6 is MET within this
+  documented scope; GPU-hosted CI remains unconfigured and overall project
+  ship-readiness is not claimed.
+- Added `.github/workflows/windows-ci.yml`: a `windows-2022` CPU-only workflow
+  that installs CUDA 12.2.2 via `Jimver/cuda-toolkit@v0.2.36`, configures and
+  builds Release, runs CTest, and checks the primitive GATE byte-for-byte.
+  To let binaries start on a runner without the NVIDIA display driver,
+  `av1_gpurt` now delay-loads `nvcuda.dll` and `gpurt::deviceCount()` returns
+  0 after a `LoadLibraryW(L"nvcuda.dll")` probe fails (with `context()`
+  throwing a clear error if called without a driver). Verified locally with
+  `dumpbin /dependents` reporting `nvcuda.dll` under delay-load
+  dependencies, and all GPU tests still pass on the RTX 3090. Actual GitHub
+  Actions run `52136694814` on branch `ci-audit-20261227`, commit
+  `c99b330a1e04cdeb30b5fd6a053a2e8e0407d5d5`: **completed / success**.
+  The run installed CUDA 12.2.2, built Release, passed `24/24` CTest tests
+  in 32.60 s, and passed the primitive GATE step. Record and raw log reference:
+  `docs/ci_github_actions_2026-12-27.md` and
+  `build/n2_ref_probe/gh_actions_run_52136694814.log`.
+- Fresh advisory measurements on this working tree: `tools/parity_gap.ps1
+  -Docs` exited 0 in 46.0 s with 2,642 reference functions, 1,929
+  name-matched and 713 unmatched (11 content-evidenced, 122
+  documented-parked, 580 unclassified). This follows the 2026-12-26 prefix
+  variant fix in the locator: stripping `svt_av1_` and `av1_` in addition to
+  the prior prefixes moved the measurement from 1,620/1,022 (and 1,618/1,024
+  before the warp symbols were renamed) to 1,928/714, and the landed
+  `addFilmGrain` wrapper made it 1,929/713. The newly matched
+  names include already-ported functions such as `filterIntraPredictor`,
+  `highbdWarpAffineC`, `kMeans`, and `calcIndices`; the tool remains a
+  name-based locator, not a parity proof. `tools/coverage.ps1` exited 0 with
+  PORTABLE-C COVERAGE 74.4% (111,418 / 149,812), WIRED SHARE 44.2% (49,240 /
+  111,418), INDEPENDENCE 19 of 114 test files. These are progress instruments,
+  not completion evidence.
+- Added `tools/ffmpeg_plugin/verify_adapter.ps1` as an explicit end-to-end
+  adapter verification script. Measured 2026-12-28:
+  `adapter_verify: PASS 15 FAIL 0`, exit 0, covering encoder/help/options,
+  reserved option refusals, bitrate, software color/mono/10-bit packet and
+  recon equality vs the native C ABI CLI, CUDA-frame vs software IVF equality,
+  and all-intra multi-frame count/PTS/flush/decoder agreement.
+- Added the test-only Slice B0 compiled-SVT oracle `golden_intra_fast_cost`
+  under `tools/golden_gen`:
+  `main_intra_fast_cost.cpp`, `intra_fast_cost_bridge.c`,
+  `svt_intra_fast_cost_gen.c`, `intra_fast_cost_stubs.c`, and
+  `expected_intra_fast_cost.txt` (5,430 lines, 252,855 bytes, SHA-256
+  `36126D85C78BD39E5CE8687C403EBB737619EAD7627F74F8FA6DBE6AE2AA3B61`).
+  The bridge compiles pinned vendor `rd_cost.c` directly with pinned CDF tables
+  and helper extracts; it emits 5,429 candidate rows over all 85 CS4 blocks
+  (B=8/16/32/64) plus 4 zero-residual flat blocks, with rate, distortion, cost
+  and winner. Replay test in
+  `src/l6_pipeline/tests/test_intra_fast_cost_golden.cpp` passed
+  **54,804/54,804 assertions** in Release and in Debug ASan. Release full
+  pipeline is now **564/564 cases, 1,091,906 assertions**; full Release CTest
+  is **24/25 passed** (only `l8_bitstream` 66/68 fails).
+- Slice B1 (prediction portion) added `golden_intra_prediction`:
+  `tools/golden_gen/main_intra_prediction.cpp`,
+  `intra_prediction_bridge.c`, `svt_intra_prediction_tables.c`, and
+  `expected_intra_prediction.txt` (90 lines, 69,220 bytes, SHA-256
+  `EFFB49D21B4AF4D6976E2C52A9A55C21F7F6933A824D16C30021B74307E2C1B1`).
+  It compiles the existing verbatim vendor intra predictor extract and emits
+  all 85 CS4 walk blocks at their chosen luma mode/angle delta plus 4 flat
+  zero-residual blocks; every predicted byte and hash matched the port in
+  `src/l6_pipeline/tests/test_intra_prediction_cs4_golden.cpp`
+  (**44,724/44,724 assertions** in Release and Debug ASan).
+  After adding and correcting the B1 stage oracle below, full l6 suite is
+  **566/566 cases and 1,138,164/1,138,164 assertions**.
+  Full Release CTest is **24/25 passed** in 212.53 s (only `l8_bitstream`
+  fails).
+- Slice B1 transform/quant/dequant/inverse/coefficient-cost oracle added as
+  `golden_intra_stage` (`main_intra_stage.cpp`, `intra_stage_bridge.c`,
+  `intra_stage_rtcd.c`, `svt_intra_stage_tables.c`, `intra_stage_stubs.c`,
+  `expected_intra_stage.txt`: 86 lines, 7,198 bytes, SHA-256
+  `CACCD566913374A752FA3E6D084FE096141BFCD1A1BD73B85C0C899FC6DDB7C9`).
+  The bridge compiles pinned vendor `rd_cost.c`, `transforms.c`,
+  `inv_transforms.c`, `full_loop.c`, `md_config_process.c`, `coefficients.c`,
+  `md_rate_estimation.c`, `cabac_context_model.c`, and
+  `C_DEFAULT/encode_txb_ref_c.c` without `svt_p3rd_gen`. Replay test
+  `golden intra_stage: CS4 chosen blocks match compiled SVT C` passes
+  **1,534/1,534 assertions** in Release and Debug ASan across all 85 CS4
+  blocks.
+  The initial oracle configuration was wrong in four test-only respects:
+  it called vendor `svt_aom_quantize_inv_quantize` (the non-RDOQ `_b` path)
+  instead of the vendor FP quantizer used by `composition.c:6778-6793` and
+  `pipeline.cpp`; it omitted `svt_aom_init_mode_probs` and
+  `svt_aom_estimate_syntax_rate`, leaving the vendor transform-type cost
+  table unfilled; it called `svt_av1_cost_coeffs_txb` for `eob == 0` instead
+  of `av1_cost_skip_txb`; and it hashed the post-`svt_handle_transform64x64`
+  compacted 64x64 buffer against the port's pre-compaction forward output.
+  After correcting the oracle only under `tools/golden_gen`, vendor
+  `svt_av1_quantize_fp_facade` matches the production FP path and all
+  eob/qcoeff/dqcoeff/recon/coefficient-bit and forward-hash checks pass.
+  Per authorization, production code, `composition.c`,
+  `expected_primitives.txt`, `ecs5_gate.inc`, and `.obu` artifacts were not
+  modified.
+- Full Debug ASan CTest with the corrected B1 stage oracle: **24/25 tests
+  passed** in **781.46 s**; only `l8_bitstream` failed (68 cases: 66 passed,
+  2 failed; 9,299 assertions: 9,297 passed, 2 failed; the two
+  `REQUIRE(rd == tuSize)` failures are at
+  `src/l8_bitstream/tests/test_bitstream.cpp:733` and `:897`).
+  Full Release CTest remains **24/25 passed** in **212.53 s**, only
+  `l8_bitstream`.
+- Borrowed SVT transform/quantize unit tests built out-of-source at
+  `build/svt_unit` with `BUILD_TESTING=ON`, `COMPILE_C_ONLY=OFF`,
+  `CMAKE_BUILD_TYPE=Release`, `CMAKE_OUTPUT_DIRECTORY=build/svt_unit/bin` and
+  NASM `C:/msys64/usr/bin/nasm.exe` (NASM 2.16.03): SvtAv1UnitTests build
+  succeeded; `third_party/SVT-AV1/Bin` was not created and the vendor tree
+  stayed clean.
+  GTest filter
+  `*Quantize*:*FwdTxfm1d*:*FwdTxfm2d*:*InvTxfm1d*:*InvTxfm2d*:*ForwardTransform*:*Fwht*:*AdaptiveScan*:*EncodeTxb*`
+  ran **1,936 tests from 38 suites, 1,936 passed, 0 failed, 342 disabled**, in
+  **111.933 s**; a separate `*ComputeCulLevelTest*` run passed **1/1**.
+  `ForwardtransformTests` (`AVX512_ForwardTransformTest`) ran 0 tests because
+  SVT's test main excludes `AVX512` when the host CPU does not advertise
+  AVX512F/AVX512ICL.
+  First configure without NASM failed at `CMakeLists.txt:113`
+  (`enable_language(ASM_NASM)`), and `COMPILE_C_ONLY=ON` failed during generate
+  because `test/CMakeLists.txt` still references `ASM_SSE4_1`/`ASM_AVX2`/
+  `ASM_AVX512`; the NASM-configured build succeeded.
+- Borrowed compiled-vendor fixture oracle added under `tools/golden_gen`:
+  `main_svt_tx_quant.cpp`, `svt_tx_quant_bridge.c`,
+  `svt_tx_quant_patterns.h`, `expected_svt_tx_quant.txt`, and
+  `replay_svt_tx_quant.cpp`, with CMake targets `golden_svt_tx_quant` and
+  `replay_svt_tx_quant` (neither registered with CTest).
+  Expected file: `svt_tx_quant_vendor_v1` + **2,660 rows** (2,661 lines,
+  **114,133 bytes**, SHA-256
+  `65D6AB0C43E58FF4BB7189FAB38A3E9F0D12CB167E1F00A9405EE344713EE251`).
+  Rows: `fwd2d` 486, `fwd2d_n2` 162, `fwd2d_n4` 162, `inv2d` 597,
+  `quant` 975, `fwd1d` 36, `inv1d` 36, `fwht` 23, `scan` 162,
+  `default_scan` 4, `token_scan64` 1, `levels` 16.
+  Replay through production port functions: **rows=2660, assertions=7857,
+  passed=7857, failed=0, unsupported=5**.
+  The 5 unsupported rows are TX_64X64 IDTX (`fwd2d` 3, `fwd2d_n2` 1,
+  `fwd2d_n4` 1): `transforms::fwdTxfmSupported` rejects non-DCT types at
+  width/height >= 64, so these SVT-allowed rows were not executed and remain
+  a named coverage gap.
+  No production code was changed in this slice, and the new oracle is outside
+  gating CTest.
+- Slice B2a (S=4 luma-only compiled-vendor full walk) added
+  `tools/golden_gen/main_svt_b2a_s4.cpp`, `svt_b2a_s4_bridge.c`,
+  `svt_b2a_s4_pred_rtcd.c`, `svt_b2a_s4_stubs.c`, `svt_b2a_s4_vendor.txt`,
+  and `replay_svt_b2a_s4.cpp`, with CMake targets `golden_svt_b2a_s4` and
+  `replay_svt_b2a_s4` (neither registered with CTest).
+The generator compiles
+  real vendor `entropy_coding.c` and `enc_intra_prediction.c` into the bridge
+  and links real vendor `transforms.c`, `inv_transforms.c`, `full_loop.c`,
+  `md_config_process.c`, `coefficients.c`, `C_DEFAULT/encode_txb_ref_c.c`,
+  `C_DEFAULT/filterintra_c.c`, `C_DEFAULT/variance.c`,
+  `C_DEFAULT/intra_prediction_c.c`, `intra_prediction.c`, `rd_cost.c`,
+  `md_rate_estimation.c`, `cabac_context_model.c`, `convolve.c`,
+  `bitstream_unit.c`, `common_utils.c`, and `svt_log.c`.
+It builds a real
+  `PictureControlSet`/`mi_grid_base`, a 64-leaf MI grid, per-leaf
+  `ModeDecisionContext`/`BlkStruct`/`EcBlkStruct`, luma coefficient and
+  partition neighbor arrays, and a live `FRAME_CONTEXT` updated in Z-order.
+  Golden file `svt_b2a_s4_vendor.txt`: 195 lines, 34,505 bytes, SHA-256
+  `4366CF4B8161DBF66EF427CA713248D5AAE1C3FFBE2682387D26D80106A860EC`.
+  Replay through production port luma-only functions: **rows=64,
+  assertions=25,668, passed=25,668, failed=0**, including **12,416/12,416**
+  vendor-vs-committed-`ecs44_*`-gate assertions.
+Final luma-only port state:
+  `bitstream_len=102 bitstream_hash=678561305 cdf_hash=3936177724
+  na_hash=2681817753`.
+No mismatch was found between the compiled-vendor walk, the
+  committed S=4 gate, and the production port luma-only walk.
+- TX_64X64 IDTX classification (no production change): SVT's test-only
+  `is_txfm_allowed` permits `TX_64X64` + `IDTX`, and the raw low-bit-depth
+  vendor forward kernels contain an IDTX path, but AV1 production ext-tx sets
+  force `EXT_TX_SET_DCTONLY` for `txsize_sqr_up > TX_32X32`
+  (`common_utils.h:get_ext_tx_set_type`), `av1_ext_tx_used` row 0 permits only
+  `DCT_DCT`, and the vendor inverse 64x64 facade asserts `DCT_DCT`.
+The
+  port's `transforms::fwdTxfmSupported` rejects non-`DCT_DCT` at
+  width/height >= 64, so the 5 unsupported rows are a port predicate/coverage
+  gap at an SVT-test-matrix-only combination, not a production-signalable path
+  and not a missing kernel.
+- Owner-accepted stale color-artifact refresh (2026-12-29): only
+  `src/l8_bitstream/tests/goldens/structural_keyframe_color4.obu` and
+  `structural_keyframe_color8.obu` were updated mechanically from the
+  already-updated `src/l8_bitstream/tests/ecs5_gate.inc` arrays, which equal
+  the `expected_primitives.txt` `tu_color4` / `tu_color8` gate lines.
+The
+  old bytes were preserved under
+  `build/n2_ref_probe/b2_audit_old_artifacts/`:
+  - color4: old 214 bytes, SHA-256
+    `18CCCA9F8F5265984002DB86942035471CFF919E7E0CE9529262D99260AE0816`;
+    new 209 bytes, SHA-256
+    `B622F54DD5FA83AAC1A2B90A5B5A597FA4106A40A964489F7D2C691B84F8B9E2`.
+- color8: old 161 bytes, SHA-256
+    `42C1C57BC59B4859277B4F6BC698F571D2703A6550CB8E00CE8AB9A6E3F0CBA3`;
+    new 161 bytes, SHA-256
+    `DBC0CC242B9C26918D77044E3242897F2E19CF6468AA2ECCF4FDD0FBA376577E`.
+- Final verification after that update:
+  - `av1_l8_bitstream_tests.exe`: **68/68 cases, 11,585/11,585
+    assertions, 0 failed**.
+The former 9,301-assertion count was an
+    aborted run in which two `REQUIRE` failures stopped their test cases
+    early; with both passing, all following CHECKs execute.
+- full Release CTest: **25/25 passed** in **200.03 s**
+- full Debug ASan CTest: **25/25 passed** in **768.42 s**
+- byte-safe GATE: **920,796 bytes / 442 lines**, SHA-256
+    `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`,
+    equal to `tools/golden_gen/expected_primitives.txt`
+- FATE (`tools/fate/run_fate_matrix.ps1 -CacheDir build/fate_samples
+    -OutDir build/fate_results -NoDownload`): **PASS 32 / FAIL 0**
+- Checkpoint 4 remains **PARTIAL** per owner instruction.
+Remaining limits
+  include `subpelTreeBinding` always using the pruned tree, unconsumed
+  `min_blk_sz`/`mvp_th`/`hp_mv_th` in the real `readRefineMeMvs` path,
+  unstarted chroma/B3 work, and the broader lowercase `/PARKED` inventory.
+- Approved six-checkpoint Definition-of-Done baseline (2026-12-27):
+  checkpoints **2, 3 and 6 are MET within their documented scopes**
+  (checkpoint 2: standalone decoder matrix/SKIP-free aomdec plus standalone
+  dav1d; checkpoint 3: owner-accepted quantified C1 performance gap, no GPU
+  speedup claimed; checkpoint 6: green CPU-only GitHub Actions run
+  `52136694814` plus verified ZIP CPack). Checkpoints **1, 4 and 5 remain
+  PARTIAL**. These scoped MET results are not proof the entire project is
+  ship-ready; see `docs/dod_tally_2026-12-27.md`.
+- Approved priority order for remaining work: formal deviation-ledger closure,
+  final ASan declarations, clean-machine package verification, and FFmpeg
+  adapter correctness before larger architectural work. All
+  implementation-dependent tasks remain separately gated behind explicit
+  authorization.
+- Formal deviation-ledger inventory added at
+  `docs/named_deviation_ledger_2026-12-27.md`: 28 explicit uppercase
+  `NAMED DEVIATION` markers across 15 non-test source/header files, plus known
+  resolved behavioral deviations and open behavior limits. On 2026-12-28 the
+  owner individually ratified all 28 exact uppercase markers with qualifications:
+  21 ABI/carrier/equivalent-shape adaptations, 3 reference-boundary guards,
+  3 functional scope limitations (accepted only for the currently supported
+  configuration), and 1 explicitly accepted non-equivalent OOM exception
+  behavior (`ransac.cpp:367`). Item 2 is scoped to the pinned production
+  configuration; item 14 retains the HBD verification limitation; all original
+  uncertainty and missing-test notes remain. This does **not** ratify the
+  separate broader lowercase `named deviation` / `PARKED` inventory;
+  checkpoint 4 remains PARTIAL pending that separate review.
+- Final Debug ASan declaration (2026-12-28): full Debug ASan CTest **25/25
+  passed, 0 failed**, 750.39 s. Two ASan-only test issues were fixed: the
+  Phase 1 test destroyed its CUDA context before its stream (now stream then
+  context), and the ASan-instrumented `l19_encoder` test needed a test-only
+  32 MiB stack reservation for the large 64x64 artifact fixture. Release
+  behavior and assertions were not weakened.
+- Authorized G1/G2 parity work (working tree, 2026-12-28): G1 replaced the
+  production `rdliteLambda` qindex approximation with
+  `l15_rc::computeRdMult` using the 8-bit KEY_FRAME production carrier
+  (`frameType=KEY_FRAME`, `updateType=KF`, non-RTC, no stats-based modulation);
+  `golden_gen/composition.c` was updated to mirror it and
+  `expected_primitives.txt` regenerated: 920,796 B / 442 lines, SHA-256
+  `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`.
+  Focused G1 tests: 2/2 cases, 261 assertions passed against
+  `l15_rc::computeRdMult` plus existing compiled-SVT `golden_rc` coverage.
+  G2 removed hardcoded `makeSubpelCtrls()` and derives controls from
+  `deriveMdCfgDefault(...).meSubpelLevel` via `setMdSubpelMeCtrls`; new
+  `golden_subpel_controls` compiles vendor `md_subpel_me_controls` for levels
+  0-10 (12-row golden) and G2 test passed 461 assertions. G4: existing compiled
+  golden covered only the DIFFWTD `pick_interinter_seg` arm (`pi_seg` x10);
+  added `golden_wedge` (`tools/golden_gen/main_wedge.c` includes pinned vendor
+  `inter_prediction.c` and `enc_inter_prediction.c` directly) emitting 36 WEDGE
+  rows (9 block sizes x 2 fixtures x useRate 0/1) plus 18 fixed-sign rows;
+  replay test `golden wedge: pickInterinterMask WEDGE branch matches compiled
+  SVT C` passed 602/602 assertions with no production compound-search change.
+  A lead review found `s.subpelCtrls` was assigned only in
+  `configureFullRd` (called from `runStage0` after `refineLeafMe`); fixed by
+  deriving/assigning the full ENC_MR controls in `prepareDecisionState` before
+  ME refinement. RED confirmed zero controls (`obs.enabled==0`, `meSad
+  4294967295`), GREEN confirmed both `decideInterBlock64` (P2-10 340/340) and
+  `decideInterGrid2x2` (P2-11 672/672) receive all 13 derived fields in
+  `refineLeafMe`. The per-field audit corrected an earlier overstatement: the
+  production `readRefineMeMvs` path consumes enabled, max_precision,
+  iters_per_step, subpel_search_type, pred_variance_th, abs_th_mult,
+  round_dev_th, skip_diag_refinement and bias_fp; `min_blk_sz` is consumed only
+  by `readRefineMeMvsLightPd1` (not this path), `mvp_th`/`hp_mv_th` are not
+  copied into its `FlCtx`, and `subpelTreeBinding` always calls the pruned tree
+  even when mode-config derives `kSubpelTree`. The method/mvp/hp gaps remain a
+  named reference divergence requiring separate authorization. After the fix:
+  full `av1_l6_pipeline_tests` 563/563
+  (1,037,102 assertions), `l19_encoder` 33/33, `cli` 36/36; full Release CTest
+  **24/25 passed** in 208.95 s (only `l8_bitstream` 66/68 fails), full Debug
+ASan CTest **24/25 passed** in 751.55 s (only `l8_bitstream` fails; includes B0/B1 prediction oracles). The two
+  remaining l8 failures are unresolved stale color4/color8 keyframe artifacts
+  awaiting independent compiled-SVT evidence. Feasibility check: the pinned
+  vendor full encoder was configured and built out-of-source under
+  `build/svt_ref` (MSVC x64 C-only);
+  `SvtAv1EncApp.exe` ran on the exact 64x64 CS4 fixture at qp25/preset8
+  (126-byte payload) and qp25/preset-1 (87-byte payload), but its full-RD
+  preset/tune/partition policy has no direct configuration mapping to the
+  custom CS4/CS5 D2 RD-lite S=4..32 fixtures, and no same-input compiled-SVT
+  oracle for `ecs44/ecs48` or `tu_color4/8` was achieved; the two `.obu`
+  artifacts stay untouched. GATE passes at 920,796 B / 442 lines,
+  SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`;
+  FATE harness after G1/G2 is 32/32 PASS with 16 CUDA probes, 96 reference
+  records and 2 timestamp probes PASS. Checkpoint 4 remains PARTIAL; no commit
+  was made.
+- Per owner direction, wrote the GPU first-wave investigation plan at
+  `docs/gpu_first_wave_plan_2026-12-27.md`: kernel-selection criteria, ranked
+  candidates, dependency analysis, correctness strategy, measurable benchmark
+  criteria and execution order. After plan approval, implemented the narrow
+  C1 64x64 monochrome all-intra GPU path behind CMake
+  `AV1_ENABLE_GPU_64X64` (default OFF) and runtime
+  `Av1GpuCfg.use_gpu_64x64` / FFmpeg `-gpu` (default false). Bit-exact test
+  passed 27,472 assertions across qindex 0/50/100. Performance rejected:
+  five measured runs gave median host full 0.7485 ms vs GPU full 1.2928 ms
+  (-72.7%, required +10%); upload0.1992, download0.2086, kernel/sync0.2126 ms.
+  Host decision alone was0.5311 ms. Owner accepted the quantified C1 gap on
+  2026-12-27 and directed C2 profiling/design without committing to a larger
+  GPU rewrite. C2 clean bench data and architecture candidates E1-E4 are in
+  `docs/gpu_wave2_profile_design_2026-12-27.md`; default remains host. First C2
+  measurements: N=256 async launches cost 4.529 us/launch vs 40.405 us sync;
+  16x4 KiB uploads 0.624 ms vs one 64 KiB upload 0.043 ms; host decision
+  medians B4/B8/B16/B32/B64 = 1.5/13.4/36.6/129/472 us plus ~44 us init.
+  E3 batched five-kernel 64x64 chain (no transfers): 90.5 us/block at N=1,
+  69.6 at N=4, 61.1 at N=16 and 59.4 at N=64; Candidate B is the measured
+  next direction for any further authorization, not yet implemented.
+- Older open-deviation pointers are superseded by landed commits: FS5d was
+  closed by `c3e352a` (TX_64X64 unified on the 1024-position token domain,
+  including the GPU token kernel); P5-3f was closed by `4333bcf`
+  (chroma deblock junction order restored, regression test
+  `test_p5_3f_junction.cpp` passes); low-delay P-frame loop restoration was
+  restored by `27c58e5`. The historical entries below remain as history.
+  These corrections do not by themselves establish that all six DoD
+  checkpoints are met; the project goal remains active.
+
 ## Verified milestones
 
 - The project has **23 CTest targets** (`ctest -N` at HEAD, 2026-12-23; ffcb59a added

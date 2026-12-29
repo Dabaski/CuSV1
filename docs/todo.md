@@ -324,10 +324,13 @@ A0. SLICE-LEVEL STATE (the live register)
   The production call sites still hardcode FILTER_INTRA_MODES - asserted
   in the same test (Part A). Suite 9/9 (273.77 s); coverage unchanged
   (20,659/157,718 = 13.1%, tests are not reference lines).
-- [~] NAMED FOLLOW-UP (FS5d): the 64x64 dual-domain unification - the
+- [x] RESOLVED (FS5d, c3e352a): the 64x64 dual-domain unification - the
   emission case runs the compacted 1024-position token domain; the
   legacy/GPU callers keep the 4096-wide facade; unification = a
-  1024-position GPU quant kernel + bench protocol.
+  1024-position GPU quant kernel + bench protocol. The 2026-12-23 commit
+  c3e352a added quant_dequant_64x64_token and collapsed the emission-relevant
+  call sites to the token domain; the dormant 4096 facade stays for host
+  cross-checks.
 - [~] NAMED FOLLOW-UP (M1-a2b): the full SVT-faithful quantizer-table port -
   svt_av1_build_quantizer (md_config_process.c:101-152) across every
   plane/qindex/txsize to build a faithful l16 QuantTableBases (the carrier
@@ -3520,15 +3523,18 @@ shipped feature set (mono/color intra streams).
 - AomReader struct-shape deviation (l7 vs vendored layout - harmless in
   self-consistent use; the TD2 harness crash taught the exchange rule)
 - 4096-facade vs 1024 token domain at 64x64 (FS5d, OPEN)
-- P5-3f (OPEN, named follow-up, not started): l10 chroma deblock edge/strength
+- P5-3f (RESOLVED 2026-12-23 by 4333bcf): l10 chroma deblock edge/strength
   trace at coding-block junction corners. 128x128 gradient qp91 `--deblock`
   decodes 1/24576 differing (plane U row 32 col 32; encoder leaves U=97,
   decoder filters to 96 - encoder UNDER-filters the block-junction corner
   pixel). Default no-deblock path is decoder-verified bit-exact (matrix
   B-33 checkerboard 176x144 qp100 clean 0/38016). Fix = trace the l10 chroma
   edge/strength logic vs the reference chroma path, fix the 1-level
-  divergence, re-add deblock to the fuzz sweep. Open.
-- **P-frame loop-restoration descope (OPEN, named deviation, do not revert;
+  divergence, re-add deblock to the fuzz sweep. Fixed by 4333bcf (reference
+  walk order restored); test_p5_3f_junction.cpp passes and the fuzz sweep
+  re-enables deblock.
+- **P-frame loop-restoration descope (RESOLVED by 27c58e5; historical text:
+  named deviation, do not revert;
   corrected 2026-12-25 at 31df94a).** The low-delay P session wires
   loop-restoration for the KEYFRAME only. The P-frame two-pass restoration
   emission (`1a2572f`, `src/l19_encoder/forced_inter_driver.cpp`) was
@@ -3552,7 +3558,10 @@ shipped feature set (mono/color intra streams).
   P prediction from the restored keyframe reference. This is a named
   deviation from the reference (which applies restoration to every frame).
   Decoder-clean is not reference-bit-exact. Fix = trace the reference-side
-  inter-frame restoration emission and add the P-frame pass. The rest of the
+  inter-frame restoration emission and add the P-frame pass. 27c58e5 restored
+  the two-pass P-frame restoration path and carried inter CDF; the
+  low-delay restoration test pins the P-frame signalling and coefficients.
+  The rest of the
   low-delay P session and the R10 CDF carry are decoder-verified; the
   restoration-enabled single-frame keyframe remains matrix row B-39.
 - **GM_DOWN / GM_DOWN16 arms (PARKED, not ported).** The quarter/sixteenth

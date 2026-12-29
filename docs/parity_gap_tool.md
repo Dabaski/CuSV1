@@ -20,9 +20,10 @@ every function definition in it. Then it looks for a matching function name in
 our `src/` tree. Names rarely match exactly, because a port usually renames
 things, so for each reference function the tool tries a small set of name
 variants: the name as written, without a trailing `_c`, without the
-`svt_aom_` / `svt_` / `aom_` prefixes, and the camelCase form of each (for
-example `svt_aom_highbd_blend_a64_hmask_16bit_c` matches the ported
-`highbdBlendA64Hmask16bit`).
+`svt_aom_` / `svt_av1_` / `svt_` / `aom_` / `av1_` prefixes, and the
+camelCase form of each (for example `svt_aom_highbd_blend_a64_hmask_16bit_c`
+matches the ported `highbdBlendA64Hmask16bit`, and
+`svt_av1_warp_affine_c` matches `warpAffineC`).
 
 A function with at least one matching variant is counted as **matched by
 name**. But "matching" is strict: a variant only counts when it appears in

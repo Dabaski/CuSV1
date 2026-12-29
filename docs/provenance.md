@@ -8777,13 +8777,15 @@ between code slices and are not build inputs.
     only as a partition leaf; the d4 artifact codes the 8x8 frame as
     [part@8 SPLIT][4x 4x4-TU leaf walks]. A single-4x4-TU tile desyncs
     the real decoder at its first symbol.
-12. FS5d (OPEN, named follow-up): the Auto64x64Q carries two domains -
+12. FS5d (RESOLVED by c3e352a): the Auto64x64Q carried two domains -
     the legacy (non-emission) callers keep the 4096-wide facade (the
     GPU twin quant_dequant_64x64 is a 4096-position kernel), the
     emission case runs the vendored compacted 1024-position token
     domain. Unification = a 1024-position GPU kernel + bench work;
     for the fs264 fixture the two domains' recons coincide (the
-    outer-ring coefficients quantize to 0 at q100).
+   outer-ring coefficients quantize to 0 at q100). c3e352a added the
+   1024-position GPU token kernel and collapsed the emission-relevant call
+   sites to the token domain.
 13. a4c6 mutation equivalence (M3a/M3b, `791343c`): in the 2x2 a4c
     fixture the generator-side probes that hardcode luma `dc_sign_ctx`
     0 (M3a) or chroma `dc_sign_ctx` 0 (M3b) are observationally

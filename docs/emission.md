@@ -189,7 +189,7 @@ audit deltas in `docs/cs5c_deltas.md`.
   the l7 reader round-tripping content-exact; the production D2
   policy is unchanged (FI stays parked as a candidate - the
   decision-override lives only in the test walk).
-- FS5d (open): the 64x64 dual-domain unification - the emission case
+- FS5d (RESOLVED by c3e352a): the 64x64 dual-domain unification - the emission case
   runs the vendored compacted token domain while the legacy/GPU
   callers keep the 4096 facade (the GPU quant_dequant_64x64 is a
   4096-position kernel); for the fs264 fixture the two domains' recon
