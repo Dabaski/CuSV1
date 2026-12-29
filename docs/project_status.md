@@ -16,6 +16,10 @@ The separately named items are INV-01 (subpel binding: pruned tree always used; 
 Measured evidence: Release CTest **25/25** in **215.21 s**; Debug ASan CTest **25/25** in **779.51 s**; GATE **920,796 bytes / 442 lines**, SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`; FATE **PASS 32 / FAIL 0**; TD0 ladder rungs **a-g all PASS byte-exact**, `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
 Earlier dated PARTIAL statements below are historical.
 Checkpoint 1 remains PARTIAL; FFmpeg B3 remains open (B2 landed 2026-12-29; B5/B6 measured 2026-12-29).
+- Checkpoint 1 geometry proof (2026-12-29): added an exhaustive test of `keyframeGridGeometryValid` over all 262,144 pairs of 8-bit dimensions 8..4096 step 8 (234 files scope), pinning the independently derived residue rule: accepted iff both dimensions are in split-safe residues {0,16,32,48} mod 64 or both are 64x64-leaf residues {0,40,48,56} mod 64 (114,688 accepted pairs), plus boundary-grid walk round-trips for 16x16, 40x48, 48x48, 1024x1024 and 16x16 mono (2,917 assertions).
+Full `av1_l6_pipeline_tests` is now 569/569 cases, 1,141,145/1,141,145 assertions; full Release CTest 25/25 in 211.06 s; GATE 920,796 B / 442 lines SHA-256 6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C.
+Checkpoint 1 remains PARTIAL because 10-bit low-delay P and broader low-delay P configurations/sizes remain unimplemented.
+
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
 production-ready encoder (every mode, tool and setting); FFmpeg integration

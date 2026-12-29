@@ -390,3 +390,53 @@ TEST_CASE("P4-3 tail: recursive tree mono (80x64 mono, 16x16 leaves; no UV symbo
     CHECK(o.reconU.empty());
     readBack(o, true);
 }
+
+
+
+TEST_CASE("P4-3: 8-bit keyframe geometry predicate matches the derived grid lattice") {
+    int checked = 0;
+    int valid = 0;
+    for (int w = 8; w <= 4096; w += 8) {
+        for (int h = 8; h <= 4096; h += 8) {
+            const int wr = w % 64;
+            const int hr = h % 64;
+            const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };
+            const auto leafOk = [](int r) { return r == 0 || r == 40 || r == 48 || r == 56; };
+            const bool expect = (splitOk(wr) && splitOk(hr)) || (leafOk(wr) && leafOk(hr));
+            const bool got = pipeline::keyframeGridGeometryValid(w, h, nullptr);
+            if (got != expect) {
+                CAPTURE(w);
+                CAPTURE(h);
+                CHECK(got == expect);
+            }
+            ++checked;
+            if (got) ++valid;
+        }
+    }
+    CHECK(checked == 262144);
+    CHECK(valid == 114688);
+}
+
+TEST_CASE("P4-3: minimum and boundary keyframe grids round-trip (16x16, 40x48, 48x48, 1024x1024)") {
+    struct Case {
+        int W;
+        int H;
+        int leaves;
+    };
+    static const Case cases[] = {{16, 16, 1}, {40, 48, 1}, {48, 48, 1}, {1024, 1024, 256}};
+    for (const Case& c : cases) {
+        CAPTURE(c.W);
+        CAPTURE(c.H);
+        WalkOut o = runWalk(c.W, c.H, false);
+        CHECK(o.tileSize > 0);
+        CHECK(o.leafCount == c.leaves);
+        readBack(o, false);
+    }
+    {
+        WalkOut o = runWalk(16, 16, true);
+        CHECK(o.tileSize > 0);
+        CHECK(o.leafCount == 1);
+        CHECK(o.reconU.empty());
+        readBack(o, true);
+    }
+}
