@@ -180,6 +180,6 @@ the gitignored `build/ffmpeg_adapter_verify/` directory.
   default off and the candidate was rejected on performance.
 - `AVOption` surface is currently `qp`, `deblock`, `cdef`, `restoration`;
   generic FFmpeg options such as `-g` and `-b` map to `gop_size` and `bit_rate`.
-- NVRTC compilation is not cached per session.
+- Per-session NVRTC precompile (2026-12-29): `av1_gpu_enc_create` warms the five GPU64 kernel sources when `-gpu` is eligible (Release build with `AV1_ENABLE_GPU_64X64=ON`), backed by the process-level `gpurt::compileToPtx` cache; module/workspace creation remains per thread/context at first encode.
 - The encoder is not registered into the premade FFmpeg executable; it exists
   only in the rebuilt sibling checkout.

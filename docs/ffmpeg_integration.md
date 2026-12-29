@@ -134,8 +134,15 @@ A stream without a context is refused at create. The `av1_cli_tests` case
 "FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional CUstream"
 passes 181 assertions, including create on the main thread and send/receive/
 destroy on a worker thread, with a keyframe byte-equal to
-`structural_keyframe_color32.obu`. Per-session NVRTC caching and routing the
-encode path through async launches remain open.
+`structural_keyframe_color32.obu`. **2026-12-29 update:**
+per-session NVRTC precompile at `av1_gpu_enc_create` is landed for
+GPU64-eligible sessions (`precompileGpuIntra64` warms the five kernel sources
+in the process PTX cache; a second session reuses it), and the GPU64 encode
+path uses `Kernel::launchAsync` with explicit `gpurt::synchronize()` at stage
+boundaries.
+New tests `B2:*` in `av1_cli_tests` pass 2 cases / 457 assertions,
+including a GPU64 encode through an adopted external CUstream that equals
+`structural_keyframe_d64.obu`.
 An optional probe (`tools/cli/tests/ffmpeg_hwctx_test.cpp`, enabled with
 `-DAV1_FFMPEG_SHARED_DIR=<shared build>`) creates a CUDA device context with
 the premade FFmpeg 7.1 `av_hwdevice_ctx_create(AV_HWDEVICE_TYPE_CUDA)`, passes

@@ -19,17 +19,28 @@
 namespace pipeline {
 namespace {
 
-std::unique_ptr<gpurt::Kernel> makeKernel(const std::string& source,
-                                           const char* entry,
-                                           const char* sourceName) {
-    const auto ptx = gpurt::compileToPtx(source, "compute_61");
+struct KernelDesc {
+    std::string (*source)();
+    const char* entry;
+};
+
+const KernelDesc kKernels[5] = {
+    {&intra::predictBlock64x64CuSource, "predict_block_64x64"},
+    {&pipeline::subtractCuSource, "subtract_64x64_plane"},
+    {&transforms::fwdTxfmCuSource, "fwd_txfm_2d_64x64"},
+    {&transforms::invTxfmCuSource, "inv_txfm_2d_add_64x64"},
+    {&transforms::quantCuSource, "quant_dequant_64x64_token"},
+};
+
+std::unique_ptr<gpurt::Kernel> makeKernel(const KernelDesc& desc) {
+    const auto ptx = gpurt::compileToPtx(desc.source(), "compute_61");
     if (!ptx.has_value()) {
-        throw std::runtime_error(std::string("NVRTC compile failed: ") + sourceName);
+        throw std::runtime_error(std::string("NVRTC compile failed for ") + desc.entry);
     }
     const std::vector<std::string> names = gpurt::ptxEntryNames(*ptx);
-    const auto it = std::find(names.begin(), names.end(), entry);
+    const auto it = std::find(names.begin(), names.end(), desc.entry);
     if (it == names.end()) {
-        throw std::runtime_error(std::string("missing PTX entry: ") + entry);
+        throw std::runtime_error(std::string("missing PTX entry: ") + desc.entry);
     }
     return std::make_unique<gpurt::Kernel>(*ptx, *it);
 }
@@ -59,16 +70,11 @@ struct Workspace {
     gpurt::DeviceBuffer dLeft{128};
 
     explicit Workspace(CUcontext ctx) : owner(ctx) {
-        pred = makeKernel(intra::predictBlock64x64CuSource(), "predict_block_64x64",
-                           "predictBlock64x64CuSource");
-        sub = makeKernel(pipeline::subtractCuSource(), "subtract_64x64_plane",
-                          "subtractCuSource");
-        tx = makeKernel(transforms::fwdTxfmCuSource(), "fwd_txfm_2d_64x64",
-                         "fwdTxfmCuSource");
-        inv = makeKernel(transforms::invTxfmCuSource(), "inv_txfm_2d_add_64x64",
-                          "invTxfmCuSource");
-        quant = makeKernel(transforms::quantCuSource(), "quant_dequant_64x64_token",
-                            "quantCuSource");
+        pred = makeKernel(kKernels[0]);
+        sub = makeKernel(kKernels[1]);
+        tx = makeKernel(kKernels[2]);
+        inv = makeKernel(kKernels[3]);
+        quant = makeKernel(kKernels[4]);
         std::int16_t scan[32 * 32] = {0};
         transforms::defaultScan32x32(scan);
         dScan.uploadFrom(scan, sizeof(scan));
@@ -91,6 +97,16 @@ Workspace& getWorkspace() {
 }  // namespace
 
 bool gpuIntra64x64Compiled() { return true; }
+
+bool precompileGpuIntra64() {
+    for (const KernelDesc& desc : kKernels) {
+        const auto ptx = gpurt::compileToPtx(desc.source(), "compute_61");
+        if (!ptx.has_value()) return false;
+        const std::vector<std::string> names = gpurt::ptxEntryNames(*ptx);
+        if (std::find(names.begin(), names.end(), desc.entry) == names.end()) return false;
+    }
+    return true;
+}
 
 bool encodeFrameAuto64x64Gpu(const pixels::Plane& src, pixels::Plane& recon,
                                std::int32_t* coeffs, std::uint8_t* modes,
@@ -296,6 +312,8 @@ bool encodeFrameAuto64x64Gpu(const pixels::Plane& src, pixels::Plane& recon,
 namespace pipeline {
 
 bool gpuIntra64x64Compiled() { return false; }
+
+bool precompileGpuIntra64() { return false; }
 
 bool encodeFrameAuto64x64Gpu(const pixels::Plane& src, pixels::Plane& recon,
                                std::int32_t* coeffs, std::uint8_t* modes,

@@ -29,6 +29,7 @@
 
 #include "cli.h"
 #include "gpurt.h"
+#include "gpu_intra64.h"
 #include "ivf_writer.h"
 #include "y4m_reader.h"
 
@@ -202,6 +203,39 @@ std::vector<std::uint8_t> hbdY4m420p10(int w, int h) {
 }
 
 }  // namespace
+
+TEST_CASE("B2: av1_gpu_enc_create precompiles GPU64 kernels into the PTX cache") {
+    if (!pipeline::gpuIntra64x64Compiled()) {
+        MESSAGE("SKIP: AV1_ENABLE_GPU_64X64 not compiled");
+        return;
+    }
+    if (gpurt::deviceCount() == 0) {
+        MESSAGE("SKIP: no CUDA device");
+        return;
+    }
+    const std::size_t before = gpurt::ptxCacheSize();
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_MONO;
+    cfg.bit_depth = 8;
+    cfg.use_gpu_64x64 = 1;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    av1_gpu_enc_destroy(enc);
+    const std::size_t after = gpurt::ptxCacheSize();
+    CHECK(after == before + 5);
+
+    // A second session reuses the warmed process cache; no extra PTX entries.
+    Av1GpuEnc* enc2 = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc2 != nullptr);
+    av1_gpu_enc_destroy(enc2);
+    CHECK(gpurt::ptxCacheSize() == after);
+}
 
 // ---------------------------------------------------------------------------
 // y4m header parser grid.
@@ -862,6 +896,65 @@ TEST_CASE("FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional C
     CHECK(after == previous);
     CUcontext own = gpurt::context();
     CHECK(own != ext);
+    cuStreamDestroy(extStream);
+    cuCtxDestroy(ext);
+}
+
+TEST_CASE("B2: GPU64 encode through an adopted external CUstream matches golden") {
+    if (!pipeline::gpuIntra64x64Compiled()) {
+        MESSAGE("SKIP: AV1_ENABLE_GPU_64X64 not compiled");
+        return;
+    }
+    if (gpurt::deviceCount() == 0) {
+        MESSAGE("SKIP: no CUDA device");
+        return;
+    }
+    REQUIRE(cuInit(0) == CUDA_SUCCESS);
+    CUdevice dev = 0;
+    REQUIRE(cuDeviceGet(&dev, 0) == CUDA_SUCCESS);
+    CUcontext ext = nullptr;
+    REQUIRE(cuCtxCreate(&ext, CU_CTX_SCHED_AUTO, dev) == CUDA_SUCCESS);
+    CUstream extStream = nullptr;
+    REQUIRE(cuStreamCreate(&extStream, CU_STREAM_NON_BLOCKING) == CUDA_SUCCESS);
+    CUcontext previous = nullptr;
+    REQUIRE(cuCtxGetCurrent(&previous) == CUDA_SUCCESS);
+
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_MONO;
+    cfg.bit_depth = 8;
+    cfg.use_gpu_64x64 = 1;
+    cfg.cuda_context = (void*)ext;
+    cfg.cuda_stream = (void*)extStream;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+
+    const std::vector<std::uint8_t> y = d64Y();
+    const int strides[3] = {64, 0, 0};
+    std::vector<std::uint8_t> artifact;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_d64.obu", &artifact));
+    std::thread worker([&]() {
+        REQUIRE(av1_gpu_enc_send_frame(enc, y.data(), nullptr, nullptr, strides, 0) ==
+                AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts) == AV1_GPU_ENC_OK);
+        CHECK_EQ(pts, 0);
+        REQUIRE(size == artifact.size());
+        for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact[i]);
+        av1_gpu_enc_destroy(enc);
+    });
+    worker.join();
+
+    CUcontext after = nullptr;
+    REQUIRE(cuCtxGetCurrent(&after) == CUDA_SUCCESS);
+    CHECK(after == previous);
     cuStreamDestroy(extStream);
     cuCtxDestroy(ext);
 }

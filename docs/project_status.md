@@ -15,7 +15,7 @@ software-encode support. Correctness comes first; speed is a later phase.
 The separately named items are INV-01 (subpel binding: pruned tree always used; `min_blk_sz`/`mvp_th`/`hp_mv_th` not consumed in real `readRefineMeMvs`) and INV-20 (inter-intra top-left-only neighbours), both accepted scope limits, plus the parked/not-ported groups recorded in `docs/named_deviation_ledger_2026-12-27.md`.
 Measured evidence: Release CTest **25/25** in **215.21 s**; Debug ASan CTest **25/25** in **779.51 s**; GATE **920,796 bytes / 442 lines**, SHA-256 `6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C`; FATE **PASS 32 / FAIL 0**; TD0 ladder rungs **a-g all PASS byte-exact**, `FIRST DIVERGENT RUNG: none (all rungs byte-exact)`.
 Earlier dated PARTIAL statements below are historical.
-Checkpoint 1 remains PARTIAL; FFmpeg B2 remainder/B3/B6 remain open.
+Checkpoint 1 remains PARTIAL; FFmpeg B3/B6 remain open (B2 landed 2026-12-29).
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
 production-ready encoder (every mode, tool and setting); FFmpeg integration
@@ -231,11 +231,21 @@ literals, elapsed ~52 s. Coverage re-measured 2026-12-23
   `FFmpeg Phase 1: Av1GpuEnc adopts an external CUcontext and optional CUstream`
   passed 181 assertions: create ran on the main thread, send/receive/destroy
   ran on a worker thread, and the keyframe was byte-equal to
-  `structural_keyframe_color32.obu`. A process-level NVRTC PTX cache is now
+  `structural_keyframe_color32.obu`.
+A process-level NVRTC PTX cache is now
   implemented in `gpurt::compileToPtx` (keyed by architecture + source; tested
-  in `l2_gpurt`: 8/8 cases, 24/24 assertions); per-session precompile at
-  `av1_gpu_enc_create` and routing the encode path through async launches
-  remain open.
+  in `l2_gpurt`: 8/8 cases, 24/24 assertions).
+On 2026-12-29, `av1_gpu_enc_create`
+  gained per-session precompile: for GPU64-eligible sessions
+  (`AV1_ENABLE_GPU_64X64` compiled in, device present, 64x64 mono 8-bit qp != 0,
+  no restoration/tiles), `precompileGpuIntra64()` warms the five GPU64 kernel
+  sources in the process PTX cache; new tests `B2:*` pass 2 cases / 457
+  assertions.
+The GPU64 encode path routes its five kernels through
+  `Kernel::launchAsync` with explicit `gpurt::synchronize()` at stage boundaries,
+  and a new test encodes through an adopted external CUstream matching
+  `structural_keyframe_d64.obu`; module/workspace creation remains thread-local
+  per context at first encode.
 - Added the optional FFmpeg-backed probe
   `tools/cli/tests/ffmpeg_hwctx_test.cpp`, built by setting
   `-DAV1_FFMPEG_SHARED_DIR=<premade shared build>` (no default-build

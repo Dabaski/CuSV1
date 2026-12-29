@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "gpurt.h"
+#include "gpu_intra64.h"
 
 // CDEF-4d R4b-2: the restoration search/emission headers. restoration.h MUST
 // precede header_symbols.h (pulled by stream_writer.h): entropy.h #defines
@@ -1243,10 +1244,26 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->cuda_context != nullptr) {
         try {
             gpurt::GpuContext probe(static_cast<CUcontext>(cfg->cuda_context),
-                                     static_cast<CUstream>(cfg->cuda_stream));
+                                    static_cast<CUstream>(cfg->cuda_stream));
             (void)probe;
         } catch (const std::exception& e) {
             createError() = std::string("failed to adopt external CUDA context: ") + e.what();
+            delete enc;
+            return nullptr;
+        }
+    }
+    // B2: warm the session's GPU kernel PTX at create instead of the first frame.
+    // Match encodeKeyframeTileMono's exact eligibility (pinned 64x64, mono,
+    // 8-bit, qp != 0, restoration off, single tile).
+    const bool gpu64Eligible = enc->cfg.use_gpu_64x64 != 0 &&
+        pipeline::gpuIntra64x64Compiled() && gpurt::deviceCount() > 0 &&
+        isPinned64(enc->cfg.width, enc->cfg.height) && enc->cfg.qp != 0 &&
+        enc->cfg.bit_depth == 8 && enc->cfg.chroma == AV1_GPU_CHROMA_MONO &&
+        enc->cfg.restoration == 0 && enc->cfg.tile_cols_log2 == 0 &&
+        enc->cfg.tile_rows_log2 == 0;
+    if (gpu64Eligible) {
+        if (!pipeline::precompileGpuIntra64()) {
+            createError() = "failed to precompile GPU64 kernels at encoder create";
             delete enc;
             return nullptr;
         }

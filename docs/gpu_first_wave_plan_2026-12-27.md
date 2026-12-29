@@ -169,10 +169,15 @@ production encode (host decisions)
 ```
 
 To introduce the first GPU wave, the following dependencies must be resolved:
-1. **Runtime primitives:** `gpurt::Kernel::launchAsync` is present but unused by
-   production. `DeviceBuffer` needs asynchronous/pinned staging or batched
-   transfers if per-block H2D/D2H is not amortized. A persistent GPU session
-   stream must be stored/used on the calling thread.
+1.
+**Runtime primitives:** `gpurt::Kernel::launchAsync` is now used by the GPU64
+   encode path (2026-12-29) with explicit `gpurt::synchronize()`; at the time of
+   this 2026-12-27 plan it was unused by production.
+`DeviceBuffer` still needs
+   asynchronous/pinned staging or batched transfers if per-block H2D/D2H is not
+   amortized.
+A persistent GPU session stream is adopted per operation on the
+   calling thread via `Av1GpuCfg.cuda_stream`.
 2. **Per-frame buffers:** currently each host call uses stack/pipeline buffers.
    GPU needs device buffers for source/reference/pred/residual/coeff/recon and
    transfer points at frame boundaries, not per block.
