@@ -35,7 +35,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit 4:2:2 lossy keyframes are supported at 64-multiple dimensions (single-tile, multi-tile and all-intra multi-frame); a 64x64 luma leaf maps to a 32x64 chroma block coded as two TX_32X32 DCT_DCT TUs (AV1 4:2:2 chroma tx for a 64x64 luma block is TX_32X32, not TX_32X64). FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit lossy and partial-edge lossy 4:2:2, 4:2:2 in-loop filters, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 10-bit 4:2:2 lossy keyframes are supported at 64-multiple dimensions (single-tile, multi-tile and all-intra multi-frame) via two TX_32X32 DCT_DCT chroma TUs per 32x64 chroma block; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le to the exact encoder recon. Lossy partial-edge 4:2:2, 4:2:2 in-loop filters, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: deblocking is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the deblock glue now takes a trailing chroma422 flag and sets chromaSubsamplingY=0 with full-height chroma planes. FFmpeg/libdav1d and libaom-av1 decode to the exact deblocked encoder recon. 4:2:2 CDEF/restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 235.22 s; full Debug ASan CTest 25/25 in 901.20 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,125 assertions.
+2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the CDEF glue now takes a trailing chroma422 flag, filters full-height half-width chroma planes and drives the CDEF driver with chroma subsampling 1/0. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon. 4:2:2 restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 235.33 s; full Debug ASan CTest 25/25 in 901.84 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,139 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -388,9 +389,9 @@ This record lists the measured state at HEAD
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
    8-bit and 10-bit 4:2:2 lossy keyframes (single/multi-tile,
    single/all-intra multi-frame) are supported at 64-multiple dimensions via
-   two TX_32X32 chroma TUs per 32x64 chroma block, with deblock wired at
-   subsampling 1/0 (4:2:2 slices 1-7, 2026-12-30); lossy partial-edge,
-   4:2:2 CDEF/restoration, lossy/low-delay P 4:2:2, partial-edge multi-tile
+   two TX_32X32 chroma TUs per 32x64 chroma block, with deblock and CDEF
+   wired at subsampling 1/0 (4:2:2 slices 1-8, 2026-12-30); lossy partial-
+   edge, 4:2:2 restoration, lossy/low-delay P 4:2:2, partial-edge multi-tile
    4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
@@ -747,3 +748,50 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_422_deblock.log`
   - `build/n2_ref_probe/ctest_asan_422_deblock.log`
   - `build/n2_ref_probe/fate_422_deblock.log`
+
+### 8-bit and 10-bit 4:2:2 CDEF on lossy keyframes
+
+- 64x64 1f q100, 128x128 2f q100, 128x128 2f q200 2x1, 192x128 1f q100 and
+  256x128 2f q200 2x2 for both bit depths; single-tile and multi-tile lossy
+  4:2:2 keyframes at 64-multiple dims.
+- `applyCdefToRecon8` / `applyCdefToRecon10` gained a trailing `chroma422`
+  flag: `chh = (chroma444 || chroma422) ? height : height/2` and
+  `ctx.chromaSubsamplingX = chroma444 ? 0 : 1`,
+  `ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1`. The CDEF
+  driver already derives chroma filter-block extents from `xdec[pli]` /
+  `ydec[pli]` (`miWideL2 = 4 - xdec`, `miHighL2 = 4 - ydec`), so a 32x64
+  chroma filter block at 4:2:2 needs no driver change.
+- `cdefApplyEnc` (8-bit) and `keyframeCdef10` (10-bit) pass the 4:2:2 flag;
+  the recon planes are already full-height half-width at 4:2:2. Single-tile
+  and multi-tile lossy paths both call these helpers.
+- Create allows `--cdef` for lossy 4:2:2 at 64-multiple dims and refuses only
+  restoration: "4:2:2 restoration is not wired yet (lossy 4:2:2 keyframes:
+  deblock and CDEF only)".
+- RED evidence:
+  - `build/n2_ref_probe/red_422_cdef.log`: the extended 8-bit 4:2:2 test
+    failed at `tools/cli/tests/test_cli.cpp:5012` and the 10-bit test at
+    `tools/cli/tests/test_cli.cpp:5211`, REQUIRE_EQ(runCli({... "--qp", "100",
+    "--cdef", "--recon" ...}), 0) values 4, 0 with CLI error `4:2:2
+    CDEF/restoration are not wired yet (lossy 4:2:2 keyframes: deblock
+    only)`.
+- GREEN measured:
+  - Focused 4:2:2 tests: 2 cases / 136 assertions (qp 100 CDEF recon differs
+    from the unfiltered qp 100 recon and from the source for both bit depths;
+    restoration remains refused).
+  - Full `av1_cli_tests`: 67/67 cases, 950,139 assertions.
+  - External probe `build/n2_ref_probe/probe_422_cdef.py` over 10 cases
+    (8-bit and 10-bit for 64x64 1f q100, 128x128 2f q100, 128x128 2f q200
+    2x1, 192x128 1f q100, 256x128 2f q200 2x2): enc=0 dec=0 aom=0 on every
+    case and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p /
+    yuv422p10le equal to the CDEF-filtered encoder recon. FFmpeg acceptance
+    adds `y422_cdef_128_2f.obu` and `y422p10_cdef_128_2f.obu`.
+  - Full Release CTest 25/25 in 235.33 s; full Debug ASan CTest 25/25 in
+    901.84 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_422_cdef.log`
+  - `build/n2_ref_probe/probe_422_cdef.py`
+  - `build/n2_ref_probe/probe_422_cdef.log`
+  - `build/n2_ref_probe/cli_after_422_cdef.log`
+  - `build/n2_ref_probe/ctest_release_422_cdef.log`
+  - `build/n2_ref_probe/ctest_asan_422_cdef.log`
+  - `build/n2_ref_probe/fate_422_cdef.log`

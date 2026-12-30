@@ -30,12 +30,12 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
                        int yStride, int cStride, int qindex, std::int32_t strengthOut[2],
-                       bool monochrome, bool chroma444) {
+                       bool monochrome, bool chroma444, bool chroma422) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
     const int cw = chroma444 ? width : width / 2;
-    const int chh = chroma444 ? height : height / 2;
+    const int chh = (chroma444 || chroma422) ? height : height / 2;
     if (yStride < width || cStride < cw) return false;
 
     // The reference strength pick: the use_qp_strength path (enc_mode_config.c
@@ -119,7 +119,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     ctx.numPlanes = 3;
     if (monochrome) ctx.numPlanes = 1;
     ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
-    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1;
     ctx.reconBuf[0] = padY.data() + border * lumaStride;
     ctx.reconBuf[1] = padU.data() + border * chromaStride;
     ctx.reconBuf[2] = padV.data() + border * chromaStride;
@@ -158,12 +158,13 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
-                        std::int32_t strengthOut[2], bool monochrome, bool chroma444) {
+                        std::int32_t strengthOut[2], bool monochrome, bool chroma444,
+                        bool chroma422) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
     const int cw = chroma444 ? width : width / 2;
-    const int chh = chroma444 ? height : height / 2;
+    const int chh = (chroma444 || chroma422) ? height : height / 2;
     if (yStride < width || cStride < cw) return false;
 
     l10_filters::cdef_driver::PickQpParams pq{};
@@ -238,7 +239,7 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
     ctx.numPlanes = monochrome ?
 1 : 3;
     ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
-    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1;
     ctx.reconBuf[0] = reinterpret_cast<std::uint8_t*>(padY.data() + border * lumaStride);
     ctx.reconBuf[1] = reinterpret_cast<std::uint8_t*>(padU.data() + border * chromaStride);
     ctx.reconBuf[2] = reinterpret_cast<std::uint8_t*>(padV.data() + border * chromaStride);

@@ -470,6 +470,7 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
 static bool cdefApplyEnc(Av1GpuEnc* enc) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     std::int32_t strength[2] = {0, 0};
     std::uint8_t* cdefU = nullptr;
@@ -480,7 +481,7 @@ static bool cdefApplyEnc(Av1GpuEnc* enc) {
     }
     if (!pipeline::applyCdefToRecon8(enc->reconY.data(), cdefU, cdefV, W, H, W,
                                      chroma444 ? W : W / 2, enc->effQ, strength, monochrome,
-                                     chroma444))
+                                     chroma444, chroma422))
         return false;
     enc->cdefStrength[0] = strength[0];
     enc->cdefStrength[1] = strength[1];
@@ -858,6 +859,7 @@ static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u
 static bool keyframeCdef10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u,
                            std::uint16_t* v) {
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     std::uint16_t* cdefU = nullptr;
     std::uint16_t* cdefV = nullptr;
@@ -868,7 +870,7 @@ static bool keyframeCdef10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u,
     std::int32_t strength[2] = {0, 0};
     if (!pipeline::applyCdefToRecon10(y, cdefU, cdefV, enc->cfg.width, enc->cfg.height,
                                       enc->cfg.width, chroma444 ? enc->cfg.width : enc->cfg.width / 2,
-                                      enc->effQ, strength, monochrome, chroma444))
+                                      enc->effQ, strength, monochrome, chroma444, chroma422))
         return false;
     enc->cdefStrength[0] = strength[0];
     enc->cdefStrength[1] = strength[1];
@@ -1653,8 +1655,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 createError() = "4:2:2 lossy keyframes require width/height multiples of 64 (lossless covers the partial-edge grid)";
                 return nullptr;
             }
-            if (cfg->cdef != 0 || cfg->restoration != 0) {
-                createError() = "4:2:2 CDEF/restoration are not wired yet (lossy 4:2:2 keyframes: deblock only)";
+            if (cfg->restoration != 0) {
+                createError() = "4:2:2 restoration is not wired yet (lossy 4:2:2 keyframes: deblock and CDEF only)";
                 return nullptr;
             }
         }

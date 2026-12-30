@@ -33,16 +33,18 @@ int cdefDampingForQp(int qindex);
 // content region copied back. Returns false on a null / out-of-range /
 // non-64-aligned argument. 4:2:0 or monochrome (filters only plane 0) by
 // default; trailing chroma444 = true selects full-size 4:4:4 U/V planes
-// (cStride >= width, chroma subsampling 0/0 in the CDEF driver).
+// (cStride >= width, chroma subsampling 0/0 in the CDEF driver); trailing
+// chroma422 = true selects half-width/full-height 4:2:2 U/V planes (cStride
+// >= width/2, chroma subsampling 1/0 in the CDEF driver).
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                        int height, int yStride, int cStride, int qindex,
                        std::int32_t strengthOut[2], bool monochrome = false,
-                       bool chroma444 = false);
+                       bool chroma444 = false, bool chroma422 = false);
 
 // 10-bit twin of applyCdefToRecon8 (uint16_t planes, strides in samples).
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome = false,
-                        bool chroma444 = false);
+                        bool chroma444 = false, bool chroma422 = false);
 
 }  // namespace pipeline
