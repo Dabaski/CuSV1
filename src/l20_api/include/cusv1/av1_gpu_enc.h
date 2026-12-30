@@ -145,11 +145,15 @@ typedef struct Av1GpuCfg {
      * orchestration (pass 1 builds the recon, restorationDriveFrame searches +
      * filters it, pass 2 emits the restoration coefficients), filter the recon
      * and declare the per-plane restoration type/unit size in the frame header
-     * (SPS enable_restoration = 1). Supported for 8-bit 4:2:0 or monochrome
-     * single-frame keyframes, all-intra multi-frame and low-delay P (including
-     * explicit multi-tile keyframe/all-intra grids and multi-tile low-delay P
-     * grids) with width/height multiples of 64; lossless / 10-bit restoration
-     * are refused at create. */
+     * (SPS enable_restoration = 1).
+     * Supported for 8/10-bit 4:2:0 or monochrome single-frame keyframes and
+     * all-intra multi-frame (including explicit multi-tile keyframe/all-intra
+     * grids), and for 8-bit low-delay P (including multi-tile low-delay P
+     * grids), with width/height multiples of 64.
+     * The 10-bit search uses 8-bit downshifted planes and applies the selected
+     * coefficients to the 10-bit recon.
+     * Lossless restoration and 10-bit low-delay P restoration are refused at create.
+     */
     int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's
      * min_qp_allowed / max_qp_allowed, EbSvtAv1Enc.h:417/420). 0 = unset

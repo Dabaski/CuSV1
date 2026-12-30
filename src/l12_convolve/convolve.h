@@ -222,6 +222,14 @@ void wienerConvolveAddSrc(const std::uint8_t* src, std::ptrdiff_t srcStride, std
                           std::ptrdiff_t dstStride, const std::int16_t* filterX, const std::int16_t* filterY,
                           std::int32_t w, std::int32_t h, const ConvolveParams* convParams);
 
+// convolve.c:200-:243 (svt_av1_highbd_wiener_convolve_add_src_c).
+// uint8 pointers carry real uint16_t addresses; strides are uint16_t elements.
+void wienerConvolveAddSrcHighbd(const std::uint8_t* src, std::ptrdiff_t srcStride,
+                                std::uint8_t* dst, std::ptrdiff_t dstStride,
+                                const std::int16_t* filterX, const std::int16_t* filterY,
+                                std::int32_t w, std::int32_t h, const ConvolveParams* convParams,
+                                std::int32_t bd);
+
 // convolve.c:253-:268.
 void convolveHoriz(const std::uint8_t* src, std::ptrdiff_t srcStride, std::uint8_t* dst, std::ptrdiff_t dstStride,
                    const InterpKernel* xFilters, std::int32_t x0Q4, std::int32_t xStepQ4, std::int32_t w,

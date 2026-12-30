@@ -250,6 +250,103 @@ void wienerConvolveAddSrc(const std::uint8_t* src, std::ptrdiff_t srcStride, std
                           yStepQ4, w, h, convParams->round1);
 }
 
+namespace {
+
+// definitions.h:704-:714.
+std::uint16_t clipPixelHighbd(std::int32_t val, std::int32_t bd) {
+    switch (bd) {
+    case 8: return static_cast<std::uint16_t>(val < 0 ? 0 : (val > 255 ? 255 : val));
+    case 9: return static_cast<std::uint16_t>(val < 0 ? 0 : (val > 511 ? 511 : val));
+    case 10: return static_cast<std::uint16_t>(val < 0 ? 0 : (val > 1023 ? 1023 : val));
+    case 11: return static_cast<std::uint16_t>(val < 0 ? 0 : (val > 2047 ? 2047 : val));
+    default: return static_cast<std::uint16_t>(val < 0 ? 0 : (val > 4095 ? 4095 : val));
+    }
+}
+
+// convolve.c:155-:176.
+void highbdConvolveAddSrcHorizHip(const std::uint8_t* src8, std::ptrdiff_t srcStride,
+                                  std::uint16_t* dst, std::ptrdiff_t dstStride,
+                                  const InterpKernel* xFilters, std::int32_t x0Q4,
+                                  std::int32_t xStepQ4, std::int32_t w, std::int32_t h,
+                                  std::int32_t round0Bits, std::int32_t bd) {
+    const std::int32_t extraprecClampLimit = wienerClampLimit(round0Bits, bd);
+    const std::uint16_t* src = reinterpret_cast<const std::uint16_t*>(src8);
+    src -= subpelTaps / 2 - 1;
+    for (std::int32_t y = 0; y < h; ++y) {
+        std::int32_t xQ4 = x0Q4;
+        for (std::int32_t x = 0; x < w; ++x) {
+            const std::uint16_t* srcX = &src[xQ4 >> subpelBits];
+            const std::int16_t* xFilter = xFilters[xQ4 & subpelMask];
+            const std::int32_t rounding =
+                (static_cast<std::int32_t>(srcX[subpelTaps / 2 - 1]) << filterBits) +
+                (1 << (bd + filterBits - 1));
+            std::int32_t sum = rounding;
+            for (std::int32_t k = 0; k < subpelTaps; ++k) sum += srcX[k] * xFilter[k];
+            dst[x] = static_cast<std::uint16_t>(
+                clampI32(roundPowerOfTwoI32(sum, round0Bits), 0, extraprecClampLimit - 1));
+            xQ4 += xStepQ4;
+        }
+        src += srcStride;
+        dst += dstStride;
+    }
+}
+
+// convolve.c:178-:198.
+void highbdConvolveAddSrcVertHip(const std::uint16_t* src, std::ptrdiff_t srcStride,
+                                std::uint8_t* dst8, std::ptrdiff_t dstStride,
+                                const InterpKernel* yFilters, std::int32_t y0Q4,
+                                std::int32_t yStepQ4, std::int32_t w, std::int32_t h,
+                                std::int32_t round1Bits, std::int32_t bd) {
+    std::uint16_t* dst = reinterpret_cast<std::uint16_t*>(dst8);
+    src -= srcStride * (subpelTaps / 2 - 1);
+    for (std::int32_t x = 0; x < w; ++x) {
+        std::int32_t yQ4 = y0Q4;
+        for (std::int32_t y = 0; y < h; ++y) {
+            const std::uint16_t* srcY = &src[(yQ4 >> subpelBits) * srcStride];
+            const std::int16_t* yFilter = yFilters[yQ4 & subpelMask];
+            const std::int32_t rounding =
+                (static_cast<std::int32_t>(srcY[(subpelTaps / 2 - 1) * srcStride]) << filterBits) -
+                (1 << (bd + round1Bits - 1));
+            const std::int32_t sum = highbdVertScalarProduct(srcY, srcStride, yFilter) + rounding;
+            dst[y * dstStride] = clipPixelHighbd(roundPowerOfTwoI32(sum, round1Bits), bd);
+            yQ4 += yStepQ4;
+        }
+        ++src;
+        ++dst;
+    }
+}
+
+}  // namespace
+
+// convolve.c:200-:243 svt_av1_highbd_wiener_convolve_add_src_c.
+void wienerConvolveAddSrcHighbd(const std::uint8_t* src, std::ptrdiff_t srcStride,
+                                std::uint8_t* dst, std::ptrdiff_t dstStride,
+                                const std::int16_t* filterX, const std::int16_t* filterY,
+                                std::int32_t w, std::int32_t h, const ConvolveParams* convParams,
+                                std::int32_t bd) {
+    const std::int32_t xStepQ4 = 16;
+    const std::int32_t yStepQ4 = 16;
+    const InterpKernel* filtersX = getFilterBase(filterX);
+    const std::int32_t x0Q4 = getFilterOffset(filterX, filtersX);
+    const InterpKernel* filtersY = getFilterBase(filterY);
+    const std::int32_t y0Q4 = getFilterOffset(filterY, filtersY);
+    std::uint16_t temp[wienerMaxExtSize * maxSbSize];
+    const std::int32_t intermediateHeight =
+        (((h - 1) * yStepQ4 + y0Q4) >> subpelBits) + subpelTaps;
+    assert(w <= maxSbSize);
+    assert(h <= maxSbSize);
+    assert(yStepQ4 <= 32);
+    assert(xStepQ4 <= 32);
+    assert(bd + filterBits - convParams->round0 + 2 <= 16);
+    const std::uint16_t* src16 = reinterpret_cast<const std::uint16_t*>(src);
+    highbdConvolveAddSrcHorizHip(
+        reinterpret_cast<const std::uint8_t*>(src16 - srcStride * (subpelTaps / 2 - 1)),
+        srcStride, temp, maxSbSize, filtersX, x0Q4, xStepQ4, w, intermediateHeight,
+        convParams->round0, bd);
+    highbdConvolveAddSrcVertHip(temp + maxSbSize * (subpelTaps / 2 - 1), maxSbSize, dst,
+                                 dstStride, filtersY, y0Q4, yStepQ4, w, h, convParams->round1, bd);
+}
+
 // convolve.c:253-:268.
 void convolveHoriz(const std::uint8_t* src, std::ptrdiff_t srcStride, std::uint8_t* dst, std::ptrdiff_t dstStride,
                    const InterpKernel* xFilters, std::int32_t x0Q4, std::int32_t xStepQ4, std::int32_t w,

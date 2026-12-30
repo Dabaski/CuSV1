@@ -691,6 +691,18 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     const std::uint8_t* preFilteredY = nullptr, const std::uint8_t* preFilteredU = nullptr,
     const std::uint8_t* preFilteredV = nullptr, int monochrome = 0);
 
+// 10-bit drive:
+// search on 8-bit downshifted planes, then filter the real uint16 planes with
+// the selected coefficients. Strides are uint16_t elements.
+// reconY/U/V are filtered in place; input planes are read only.
+// outRsi/outUnitInfo receive the chosen per-plane/unit parameters.
+bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
+    std::uint16_t* reconV, const std::uint16_t* inputY, const std::uint16_t* inputU,
+    const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
+    std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
+    std::int32_t outType[3], restoration::RestorationInfo* outRsi,
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome = 0);
+
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
 // Av1Common-walled frame walker the restoration.h:420 park note named; it

@@ -195,10 +195,46 @@ std::vector<std::uint8_t> hbdRaw420p10(int w, int h) {
 }
 std::vector<std::uint8_t> hbdY4m420p10(int w, int h) {
     const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
-                            " F30:1 Ip A1:1 C420p10\nFRAME\n";
+                             " F30:1 Ip A1:1 C420p10\nFRAME\n";
     std::vector<std::uint8_t> bytes(hdr.begin(), hdr.end());
     const std::vector<std::uint8_t> raw = hbdRaw420p10(w, h);
     bytes.insert(bytes.end(), raw.begin(), raw.end());
+    return bytes;
+}
+std::vector<std::uint8_t> noisyHbdY4m420p10(int w, int h, int frames = 1) {
+    std::vector<std::uint8_t> bytes;
+    const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                             " F30:1 Ip A1:1 C420p10\n";
+    bytes.insert(bytes.end(), hdr.begin(), hdr.end());
+    for (int f = 0; f < frames; ++f) {
+        const std::string marker = "FRAME\n";
+        bytes.insert(bytes.end(), marker.begin(), marker.end());
+        std::uint32_t s = 123456789u + static_cast<std::uint32_t>(f) * 7919u;
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c) {
+                s = s * 1664525u + 1013904223u;
+                const std::uint16_t val = static_cast<std::uint16_t>(
+                    ((((s >> 16) & 0x7u) + (c * 3 + r * 5 + f * 7 + 11)) & 0xff) * 4 +
+                    ((c + r) & 3));
+                appendLe16(&bytes, static_cast<std::uint16_t>(val & 0x3FF));
+            }
+        const std::uint32_t sU = s;
+        for (int r = 0; r < h / 2; ++r)
+            for (int c = 0; c < w / 2; ++c) {
+                s = s * 1664525u + 1013904223u;
+                const std::uint16_t uv = static_cast<std::uint16_t>(
+                    ((((s >> 16) & 0x7u) + (c * 7 + r * 3 + f * 5 + 29)) & 0xff) * 4);
+                appendLe16(&bytes, static_cast<std::uint16_t>(uv & 0x3FF));
+            }
+        s = sU;
+        for (int r = 0; r < h / 2; ++r)
+            for (int c = 0; c < w / 2; ++c) {
+                s = s * 1664525u + 1013904223u;
+                const std::uint16_t uv = static_cast<std::uint16_t>(
+                    ((((s >> 16) & 0x7u) + (c * 7 + r * 3 + f * 5 + 29)) & 0xff) * 4);
+                appendLe16(&bytes, static_cast<std::uint16_t>((1023 - uv) & 0x3FF));
+            }
+    }
     return bytes;
 }
 
@@ -3801,10 +3837,52 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
                      "2x1"}),
              4);
     {
+        // 10-bit restoration: noisy 128x128 4:2:0 fixture.
         const std::filesystem::path in10 = dir / "rest_10.y4m";
-        writeFile(in10.string(), hbdY4m420p10(128, 128));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--restoration"}), 4);
+        writeFile(in10.string(), noisyHbdY4m420p10(128, 128));
+        const std::filesystem::path out10Res = dir / "rest_10.obu";
+        const std::filesystem::path out10No = dir / "noRest_10.obu";
+        const std::filesystem::path rec10Res = dir / "rest_10_recon.raw";
+        const std::filesystem::path rec10No = dir / "noRest_10_recon.raw";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out10Res.string(), "--qp",
+                           "100", "--restoration", "--recon", rec10Res.string()}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out10No.string(), "--qp",
+                           "100", "--recon", rec10No.string()}),
+                   0);
+        std::vector<std::uint8_t> r10a, r10b;
+        REQUIRE(readFile(out10Res.string(), &r10a));
+        REQUIRE(readFile(out10No.string(), &r10b));
+        CHECK(r10a != r10b);
+        REQUIRE(readFile(rec10Res.string(), &r10a));
+        REQUIRE(readFile(rec10No.string(), &r10b));
+        REQUIRE(r10a.size() == r10b.size());
+        std::size_t d10 = 0;
+        for (std::size_t i = 0; i < r10a.size(); ++i)
+            if (r10a[i] != r10b[i]) ++d10;
+        CHECK(d10 > 0);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                         "--restoration", "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        const std::filesystem::path in10_2f = dir / "rest_10_2f.y4m";
+        writeFile(in10_2f.string(), noisyHbdY4m420p10(128, 128, 2));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp",
+                         "100", "--restoration", "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp",
+                         "100", "--restoration", "--gop", "4"}),
+                 4);
+        std::filesystem::remove(out);
         std::filesystem::remove(in10);
+        std::filesystem::remove(in10_2f);
+        std::filesystem::remove(out10Res);
+        std::filesystem::remove(out10No);
+        std::filesystem::remove(rec10Res);
+        std::filesystem::remove(rec10No);
     }
     {
         // Mono restoration: noisy 128x128 monochrome fixture (the noisy luma

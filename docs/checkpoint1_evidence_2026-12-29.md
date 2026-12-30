@@ -10,7 +10,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: restoration is supported on explicit multi-tile keyframes and all-intra multi-frame grids (not only single-tile keyframes); see the CDEF-4d R4b-3 evidence below.
 2026-12-30 update: restoration is also supported for monochrome input (single-frame, all-intra multi-frame, low-delay P, single-tile and multi-tile); see the CDEF-4d R4b-4 evidence below.
 2026-12-30 update: deblock and CDEF are supported on explicit multi-tile keyframes and all-intra multi-frame keyframes, including the chained deblock -> CDEF -> restoration path; low-delay P deblock/CDEF remains refused.
-2026-12-30 latest measured: full Release CTest 25/25 in 227.68 s; full Debug ASan CTest 25/25 in 866.11 s; `av1_cli_tests` 56/56 cases, 949,562 assertions.
+2026-12-30 update: loop restoration is also supported for 10-bit keyframes (single-frame and all-intra multi-frame, single-tile and multi-tile, 4:2:0 and monochrome); the 10-bit search uses 8-bit downshifted planes and highbd restoration filtering applies the selected coefficients; 10-bit low-delay P restoration remains refused.
+2026-12-30 latest measured: full Release CTest 25/25 in 231.05 s; full Debug ASan CTest 25/25 in 874.27 s; `av1_cli_tests` 56/56 cases, 949,577 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -58,14 +59,15 @@ This record lists the measured state at HEAD
 - Partial-edge 16x16 HBD leaves.
 - Multi-tile 10-bit keyframes (single-frame and all-intra multi-frame).
 - 10-bit lossless multi-tile keyframes.
+- 10-bit restoration on single-frame and all-intra multi-frame keyframes, single-tile and multi-tile, 4:2:0 and monochrome (CDEF-4d R4b-5, 2026-12-30).
 
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
-2. **Restoration coverage**: multi-tile keyframes (single-frame and all-intra), all-intra
-   multi-frame, low-delay P and monochrome restoration are wired, including explicit multi-tile
-   keyframes (CDEF-4d R4b-3/R4b-4, 2026-12-30); restoration remains 8-bit only, and lossless/10-bit
-   restoration are refused.
+2. **Restoration coverage**: single/multi-tile keyframes (single-frame and all-intra), all-intra
+   multi-frame, low-delay P and monochrome restoration are wired; 8-bit and 10-bit keyframes are
+   supported (CDEF-4d R4b-3/R4b-4/R4b-5, 2026-12-30), low-delay P restoration is 8-bit, and
+   lossless / 10-bit low-delay P restoration remain refused.
 3. **Non-4:2:0 / 4:4:4 / 4:2:2 encoding**: not supported by the current 4:2:0/mono
 stream surface.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
@@ -97,6 +99,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/cli_after_mt_filters.log`
 - `build/n2_ref_probe/ctest_release_mt_filters.log`
 - `build/n2_ref_probe/ctest_asan_mt_filters.log`
+- `build/n2_ref_probe/probe_hbd_rest.py`
+- `build/n2_ref_probe/cli_after_hbd_rest.log`
+- `build/n2_ref_probe/ctest_release_hbd_rest.log`
+- `build/n2_ref_probe/ctest_asan_hbd_rest.log`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`
 - `build/n2_ref_probe/cli_full_after_10b_mt.log`

@@ -570,9 +570,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
     const int lossless = enc->cfg.qp == 0 ? 1 : 0;
 
-    // CDEF-4d R4b-2: the two-pass loop-restoration orchestration (8-bit only;
-    // lossless/10-bit are refused at create; mono uses the drive's monochrome
-    // mode; multi-tile grids run through encodeKeyframeTilesGrid below).
+    // CDEF-4d R4b-2: the two-pass loop-restoration orchestration for the 8-bit
+    // path (lossless is refused at create; mono uses the drive's monochrome
+    // mode; multi-tile grids run through encodeKeyframeTilesGrid below; 10-bit
+    // grids run through encodeKeyframeTileGrid10/encodeKeyframeTilesGrid10).
     // Pass 1 builds the recon with no emission; deblock + CDEF run on it (the
     // reference order deblock -> CDEF -> restoration); the restoration search +
     // apply runs over tight-stride copies of the filtered recon and the source;
@@ -795,7 +796,8 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
     recY.assign((std::size_t)W * H, 0);
     recU.assign((std::size_t)cw * ch, 0);
     recV.assign((std::size_t)cw * ch, 0);
-    std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
+    const std::size_t tileCap = (std::size_t)W * H * 8 + 65536;
+    std::vector<std::uint8_t> tile(tileCap, 0);
     entropy::AomWriter w{};
     entropy::EcFrameContext fc{};
     entropy::DcSignLevelCoeffNaWide naY, naU, naV;
@@ -804,10 +806,93 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
     std::memset(&naV, 0xFF, sizeof(naV));
     w.ec.buf = tile.data();
     pipeline::encodeFrameKeyframeGridHbd10Q(
-        srcY.data(), recY.data(), monochrome ? nullptr : srcU.data(),
-        monochrome ? nullptr : srcV.data(), monochrome ? nullptr : recU.data(),
-        monochrome ? nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
-        monochrome ? 1 : 0);
+        srcY.data(), recY.data(), monochrome ?
+nullptr : srcU.data(),
+        monochrome ?
+nullptr : srcV.data(), monochrome ?
+nullptr : recU.data(),
+        monochrome ?
+nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
+        monochrome ?
+1 : 0);
+    if (enc->cfg.restoration) {
+        const int restUnits = (W / 64) * (H / 64);
+        l10_filters::restoration_pick::RestSegPcs restPc{};
+        std::int32_t restype[3] = {0, 0, 0};
+        l10_filters::restoration::RestorationInfo rsi[3]{};
+        std::vector<l10_filters::restoration::RestorationUnitInfo> srcUnitInfo(
+            (std::size_t)3 * restUnits);
+        if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
+                recY.data(), monochrome ?
+nullptr : recU.data(),
+                monochrome ?
+nullptr : recV.data(), srcY.data(),
+                monochrome ?
+nullptr : srcU.data(), monochrome ?
+nullptr : srcV.data(),
+                W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
+                monochrome ?
+1 : 0)) {
+            return false;
+        }
+        std::vector<std::uint16_t> filteredY = recY;
+        std::vector<std::uint16_t> filteredU = recU;
+        std::vector<std::uint16_t> filteredV = recV;
+        std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
+        const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+        for (int p = 0; p < 3; ++p) {
+            dstUnitInfo[p].resize((std::size_t)restUnits);
+            for (int ui = 0; ui < restUnits; ++ui)
+                dstUnitInfo[p][(std::size_t)ui] = pipeline::convertRestorationUnitInfo(
+                    srcUnitInfo[(std::size_t)p * restUnits + ui]);
+            if (rsi[p].frameRestorationType != l10_filters::restoration::RESTORE_NONE)
+                unitInfoPtrs[p] = dstUnitInfo[p].data();
+            else
+                unitInfoPtrs[p] = nullptr;
+        }
+        l10_filters::restoration::SaverCm cm{};
+        cm.frameWidth = static_cast<std::uint16_t>(W);
+        cm.frameHeight = static_cast<std::uint16_t>(H);
+        cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
+        cm.superresDenominator = 0;
+        cm.subsamplingX = 1;
+        cm.subsamplingY = 1;
+        cm.bitDepth = 10;
+        cm.useHighbd = 1;
+        entropy::RestorationRunningRefs refs{};
+        entropy::resetLoopRestoration(&refs);
+        pipeline::KeyframeRestorationState rst{};
+        rst.cm = &cm;
+        rst.rsi = rsi;
+        rst.unit_info = unitInfoPtrs;
+        rst.refs = &refs;
+        rst.mi_size = &miSizeKeyframeGrid;
+        tile.assign(tileCap, 0);
+        w = entropy::AomWriter{};
+        w.ec.buf = tile.data();
+        fc = entropy::EcFrameContext{};
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        pipeline::encodeFrameKeyframeGridHbd10Q(
+            srcY.data(), recY.data(), monochrome ?
+nullptr : srcU.data(),
+            monochrome ?
+nullptr : srcV.data(), monochrome ?
+nullptr : recU.data(),
+            monochrome ?
+nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
+            monochrome ?
+1 : 0, &rst);
+        recY = std::move(filteredY);
+        recU = std::move(filteredU);
+        recV = std::move(filteredV);
+        for (int p = 0; p < 3; ++p) {
+            enc->restorationType[p] = restype[p];
+            enc->restorationUnitSize[p] = rsi[p].restorationUnitSize;
+        }
+        enc->restorationApplied = true;
+    }
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -849,63 +934,147 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
     int cols = 0, rows = 0;
     int cs[65], ce[65], rs[65], re[65];
     const int tileCount = pipeline::keyframeUniformTiles(W, H, enc->cfg.tile_cols_log2,
-                                                         enc->cfg.tile_rows_log2, &cols, &rows,
-                                                         cs, ce, rs, re);
+                                                        enc->cfg.tile_rows_log2, &cols, &rows,
+                                                        cs, ce, rs, re);
     if (tileCount <= 0) return false;
-    tileOut->assign((std::size_t)tileCount, {});
-    int t = 0;
-    for (int tr = 0; tr < rows; ++tr) {
-        for (int tc = 0; tc < cols; ++tc, ++t) {
-            const int x0 = cs[tc], y0 = rs[tr];
-            const int tw = ce[tc] - x0, th = re[tr] - y0;
-            if (tw <= 0 || th <= 0 || (tw % 64) != 0 || (th % 64) != 0) return false;
-            const int tcw = tw / 2, tch = th / 2;
-            std::vector<std::uint16_t> ty((std::size_t)tw * th);
-            std::vector<std::uint16_t> tu((std::size_t)tcw * tch);
-            std::vector<std::uint16_t> tv((std::size_t)tcw * tch);
-            for (int r = 0; r < th; ++r)
-                for (int c = 0; c < tw; ++c)
-                    ty[(std::size_t)r * tw + c] = srcY[(std::size_t)(y0 + r) * W + x0 + c];
-            if (!monochrome) {
-                for (int r = 0; r < tch; ++r)
-                    for (int c = 0; c < tcw; ++c) {
-                        tu[(std::size_t)r * tcw + c] =
-                            srcU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
-                        tv[(std::size_t)r * tcw + c] =
-                            srcV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+
+    auto encodeTiles = [&](const pipeline::KeyframeRestorationState* rstBase,
+                             entropy::RestorationRunningRefs* const* refsPerTile,
+                             bool writeRecon) -> bool {
+        tileOut->assign((std::size_t)tileCount, {});
+        int t = 0;
+        for (int tr = 0; tr < rows; ++tr) {
+            for (int tc = 0; tc < cols; ++tc, ++t) {
+                const int x0 = cs[tc], y0 = rs[tr];
+                const int tw = ce[tc] - x0, th = re[tr] - y0;
+                if (tw <= 0 || th <= 0 || (tw % 64) != 0 || (th % 64) != 0) return false;
+                const int tcw = tw / 2, tch = th / 2;
+                std::vector<std::uint16_t> ty((std::size_t)tw * th);
+                std::vector<std::uint16_t> tu((std::size_t)tcw * tch);
+                std::vector<std::uint16_t> tv((std::size_t)tcw * tch);
+                for (int r = 0; r < th; ++r)
+                    for (int c = 0; c < tw; ++c)
+                        ty[(std::size_t)r * tw + c] = srcY[(std::size_t)(y0 + r) * W + x0 + c];
+                if (!monochrome) {
+                    for (int r = 0; r < tch; ++r)
+                        for (int c = 0; c < tcw; ++c) {
+                            tu[(std::size_t)r * tcw + c] =
+                                srcU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                            tv[(std::size_t)r * tcw + c] =
+                                srcV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                        }
+                }
+                std::vector<std::uint16_t> tryY((std::size_t)tw * th, 0);
+                std::vector<std::uint16_t> tryU((std::size_t)tcw * tch, 0);
+                std::vector<std::uint16_t> tryV((std::size_t)tcw * tch, 0);
+                std::vector<std::uint8_t> buf((std::size_t)tw * th * 8 + 65536, 0);
+                entropy::AomWriter tileWriter{};
+                tileWriter.ec.buf = buf.data();
+                entropy::EcFrameContext tileFc{};
+                entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+                std::memset(&naY, 0xFF, sizeof(naY));
+                std::memset(&naU, 0xFF, sizeof(naU));
+                std::memset(&naV, 0xFF, sizeof(naV));
+                pipeline::KeyframeRestorationState tileRst{};
+                const pipeline::KeyframeRestorationState* passRst = nullptr;
+                if (rstBase != nullptr && refsPerTile != nullptr) {
+                    tileRst = *rstBase;
+                    tileRst.refs = refsPerTile[t];
+                    tileRst.miRow = y0 / 4;
+                    tileRst.miCol = x0 / 4;
+                    passRst = &tileRst;
+                }
+                pipeline::encodeFrameKeyframeGridHbd10Q(
+                    ty.data(), tryY.data(), monochrome ?
+nullptr : tu.data(),
+                    monochrome ?
+nullptr : tv.data(), monochrome ?
+nullptr : tryU.data(),
+                    monochrome ?
+nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
+                    &naY, &naU, &naV, monochrome ?
+1 : 0, passRst);
+                if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
+                if (writeRecon) {
+                    for (int r = 0; r < th; ++r)
+                        for (int c = 0; c < tw; ++c)
+                            recY[(std::size_t)(y0 + r) * W + x0 + c] =
+                                tryY[(std::size_t)r * tw + c];
+                    if (!monochrome) {
+                        for (int r = 0; r < tch; ++r)
+                            for (int c = 0; c < tcw; ++c) {
+                                recU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                                    tryU[(std::size_t)r * tcw + c];
+                                recV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                                    tryV[(std::size_t)r * tcw + c];
+                            }
                     }
+                }
+                (*tileOut)[t].assign(buf.begin(), buf.begin() + tileWriter.pos);
             }
-            std::vector<std::uint16_t> tryY((std::size_t)tw * th, 0);
-            std::vector<std::uint16_t> tryU((std::size_t)tcw * tch, 0);
-            std::vector<std::uint16_t> tryV((std::size_t)tcw * tch, 0);
-            std::vector<std::uint8_t> buf((std::size_t)tw * th * 8 + 65536, 0);
-            entropy::AomWriter tileWriter{};
-            tileWriter.ec.buf = buf.data();
-            entropy::EcFrameContext tileFc{};
-            entropy::DcSignLevelCoeffNaWide naY, naU, naV;
-            std::memset(&naY, 0xFF, sizeof(naY));
-            std::memset(&naU, 0xFF, sizeof(naU));
-            std::memset(&naV, 0xFF, sizeof(naV));
-            pipeline::encodeFrameKeyframeGridHbd10Q(
-                ty.data(), tryY.data(), monochrome ? nullptr : tu.data(),
-                monochrome ? nullptr : tv.data(), monochrome ? nullptr : tryU.data(),
-                monochrome ? nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
-                &naY, &naU, &naV, monochrome ? 1 : 0);
-            if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
-            for (int r = 0; r < th; ++r)
-                for (int c = 0; c < tw; ++c)
-                    recY[(std::size_t)(y0 + r) * W + x0 + c] = tryY[(std::size_t)r * tw + c];
-            if (!monochrome) {
-                for (int r = 0; r < tch; ++r)
-                    for (int c = 0; c < tcw; ++c) {
-                        recU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
-                            tryU[(std::size_t)r * tcw + c];
-                        recV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
-                            tryV[(std::size_t)r * tcw + c];
-                    }
-            }
-            (*tileOut)[t].assign(buf.begin(), buf.begin() + tileWriter.pos);
         }
+        return true;
+    };
+
+    if (!encodeTiles(nullptr, nullptr, true)) return false;
+    if (enc->cfg.restoration) {
+        const int restUnits = (W / 64) * (H / 64);
+        l10_filters::restoration_pick::RestSegPcs restPc{};
+        std::int32_t restype[3] = {0, 0, 0};
+        l10_filters::restoration::RestorationInfo rsi[3]{};
+        std::vector<l10_filters::restoration::RestorationUnitInfo> srcUnitInfo(
+            (std::size_t)3 * restUnits);
+        if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
+                recY.data(), monochrome ?
+nullptr : recU.data(),
+                monochrome ?
+nullptr : recV.data(), srcY.data(),
+                monochrome ?
+nullptr : srcU.data(), monochrome ?
+nullptr : srcV.data(),
+                W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
+                monochrome ?
+1 : 0)) {
+            return false;
+        }
+        std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
+        const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+        for (int p = 0; p < 3; ++p) {
+            dstUnitInfo[p].resize((std::size_t)restUnits);
+            for (int ui = 0; ui < restUnits; ++ui)
+                dstUnitInfo[p][(std::size_t)ui] = pipeline::convertRestorationUnitInfo(
+                    srcUnitInfo[(std::size_t)p * restUnits + ui]);
+            if (rsi[p].frameRestorationType != l10_filters::restoration::RESTORE_NONE)
+                unitInfoPtrs[p] = dstUnitInfo[p].data();
+            else
+                unitInfoPtrs[p] = nullptr;
+        }
+        l10_filters::restoration::SaverCm cm{};
+        cm.frameWidth = static_cast<std::uint16_t>(W);
+        cm.frameHeight = static_cast<std::uint16_t>(H);
+        cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
+        cm.superresDenominator = 0;
+        cm.subsamplingX = 1;
+        cm.subsamplingY = 1;
+        cm.bitDepth = 10;
+        cm.useHighbd = 1;
+        std::vector<entropy::RestorationRunningRefs> refs((std::size_t)tileCount);
+        std::vector<entropy::RestorationRunningRefs*> refsPerTile((std::size_t)tileCount);
+        for (int ti = 0; ti < tileCount; ++ti) {
+            entropy::resetLoopRestoration(&refs[(std::size_t)ti]);
+            refsPerTile[(std::size_t)ti] = &refs[(std::size_t)ti];
+        }
+        pipeline::KeyframeRestorationState rstBase{};
+        rstBase.cm = &cm;
+        rstBase.rsi = rsi;
+        rstBase.unit_info = unitInfoPtrs;
+        rstBase.mi_size = &miSizeKeyframeGrid;
+        if (!encodeTiles(&rstBase, refsPerTile.data(), false)) return false;
+        for (int p = 0; p < 3; ++p) {
+            enc->restorationType[p] = restype[p];
+            enc->restorationUnitSize[p] = rsi[p].restorationUnitSize;
+        }
+        enc->restorationApplied = true;
     }
     enc->reconY16 = std::move(recY);
     enc->reconU16 = std::move(recU);
@@ -1428,13 +1597,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
         // low-delay P surface (R8/R9, keyframe + P frames). Multi-tile
         // keyframes, all-intra frames and low-delay P frames are supported.
-        // Lossless / 10-bit / non-64-multiples remain refused (named).
+        // Lossless / 10-bit low-delay P / non-64-multiples remain refused (named).
         if (cfg->restoration != 1) {
             createError() = "restoration must be 0 or 1";
             return nullptr;
         }
-        if (hbd10) {
-            createError() = "10-bit restoration is not wired (CDEF-4d R4b-2 8-bit only)";
+        if (hbd10 && cfg->gop_size > 1) {
+            createError() = "10-bit restoration low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {

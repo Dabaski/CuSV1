@@ -9,6 +9,8 @@
 #include <cstring>
 #include <cstring>
 
+#include "convolve.h"
+
 namespace l10_filters {
 
 namespace restoration_pick {
@@ -1938,6 +1940,7 @@ struct DriveFrameBufs {
     std::int32_t strides[2]; // [is_uv]
     std::int32_t cropW[2];
     std::int32_t cropH[2];
+    int highbd = 0;
 };
 
 void driveCopyPlane(void* srcP, void* dstP, int plane) {
@@ -1946,9 +1949,18 @@ void driveCopyPlane(void* srcP, void* dstP, int plane) {
     const int isUv = plane > 0;
     const std::int32_t w = d->cropW[isUv];
     const std::int32_t h = d->cropH[isUv];
-    for (std::int32_t r = 0; r < h; ++r)
-        std::memcpy(d->bufs[plane] + (std::size_t)r * d->strides[isUv],
-            s->bufs[plane] + (std::size_t)r * s->strides[isUv], (std::size_t)w);
+    if (d->highbd) {
+        auto* db = reinterpret_cast<std::uint16_t*>(d->bufs[plane]);
+        auto* sb = reinterpret_cast<const std::uint16_t*>(s->bufs[plane]);
+        for (std::int32_t r = 0; r < h; ++r)
+            std::memcpy(db + (std::size_t)r * d->strides[isUv],
+                        sb + (std::size_t)r * s->strides[isUv],
+                        (std::size_t)w * sizeof(std::uint16_t));
+    } else {
+        for (std::int32_t r = 0; r < h; ++r)
+            std::memcpy(d->bufs[plane] + (std::size_t)r * d->strides[isUv],
+                        s->bufs[plane] + (std::size_t)r * s->strides[isUv], (std::size_t)w);
+    }
 }
 void driveCopyY(void* src, void* dst) { driveCopyPlane(src, dst, 0); }
 void driveCopyU(void* src, void* dst) { driveCopyPlane(src, dst, 1); }
@@ -1981,8 +1993,10 @@ void driveFilterUnit(std::uint8_t needBounadaries, const restoration::Restoratio
     std::int32_t ssX, std::int32_t ssY, std::int32_t highbd, std::int32_t bitDepth, std::uint8_t* data8,
     std::int32_t stride, std::uint8_t* dst8, std::int32_t dstStride, std::int32_t* tmpbuf,
     std::int32_t optimizedLr) {
+    restoration::HighbdWienerConvolveFn hbdConvolve = nullptr;
+    if (highbd) hbdConvolve = &convolve::wienerConvolveAddSrcHighbd;
     restoration::loopRestorationFilterUnit(needBounadaries, limits, rui, rsb, rlbs, tile_rect, tileStripe0, ssX, ssY,
-        highbd, bitDepth, data8, stride, dst8, dstStride, tmpbuf, optimizedLr, nullptr);
+        highbd, bitDepth, data8, stride, dst8, dstStride, tmpbuf, optimizedLr, hbdConvolve);
 }
 
 } // namespace
@@ -2337,6 +2351,239 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
                 outUnitInfo[p * units + u] = cm.rstInfo[p].unitInfo[u];
             outRsi[p].unitInfo = &outUnitInfo[p * units];
         }
+    }
+    return true;
+}
+
+bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
+    std::uint16_t* reconV, const std::uint16_t* inputY, const std::uint16_t* inputU,
+    const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
+    std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
+    std::int32_t outType[3], restoration::RestorationInfo* outRsi,
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome) {
+    if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
+    if (reconY == nullptr || inputY == nullptr) return false;
+    const std::int32_t cw = width / 2;
+    const std::int32_t ch = height / 2;
+    if (!monochrome && (reconU == nullptr || reconV == nullptr || inputU == nullptr ||
+                           inputV == nullptr))
+        return false;
+    const std::int32_t unitsCols = width / 64;
+    const std::int32_t unitsRows = height / 64;
+    const std::int32_t units = unitsCols * unitsRows;
+
+    // The search runs on 8-bit downshifted planes (named limitation); the
+    // selected coefficients are then applied to the real 10-bit planes below.
+    std::vector<std::uint8_t> recY8((std::size_t)width * height);
+    std::vector<std::uint8_t> srcY8((std::size_t)width * height);
+    for (std::int32_t r = 0; r < height; ++r)
+        for (std::int32_t c = 0; c < width; ++c) {
+            recY8[(std::size_t)r * width + c] =
+                static_cast<std::uint8_t>(reconY[(std::size_t)r * strideY + c] >> 2);
+            srcY8[(std::size_t)r * width + c] =
+                static_cast<std::uint8_t>(inputY[(std::size_t)r * strideY + c] >> 2);
+        }
+    std::vector<std::uint8_t> recU8, recV8, srcU8, srcV8;
+    if (!monochrome) {
+        recU8.resize((std::size_t)cw * ch);
+        recV8.resize((std::size_t)cw * ch);
+        srcU8.resize((std::size_t)cw * ch);
+        srcV8.resize((std::size_t)cw * ch);
+        for (std::int32_t r = 0; r < ch; ++r)
+            for (std::int32_t c = 0; c < cw; ++c) {
+                const std::size_t i = (std::size_t)r * cw + c;
+                recU8[i] = static_cast<std::uint8_t>(reconU[(std::size_t)r * strideU + c] >> 2);
+                recV8[i] = static_cast<std::uint8_t>(reconV[(std::size_t)r * strideV + c] >> 2);
+                srcU8[i] = static_cast<std::uint8_t>(inputU[(std::size_t)r * strideU + c] >> 2);
+                srcV8[i] = static_cast<std::uint8_t>(inputV[(std::size_t)r * strideV + c] >> 2);
+            }
+    }
+    RestSegPcs pcs8{};
+    std::int32_t type8[3] = {0, 0, 0};
+    restoration::RestorationInfo rsi8[3]{};
+    std::vector<restoration::RestorationUnitInfo> unitInfo8((std::size_t)3 * units);
+    if (!restorationDriveFrame(recY8.data(), monochrome ?
+nullptr : recU8.data(),
+            monochrome ?
+nullptr : recV8.data(), srcY8.data(), monochrome ?
+nullptr : srcU8.data(),
+            monochrome ?
+nullptr : srcV8.data(), width, cw, cw, width, height, &pcs8, type8, rsi8,
+            unitInfo8.data(), nullptr, nullptr, nullptr, monochrome))
+        return false;
+    if (outPcs != nullptr) *outPcs = pcs8;
+    for (std::int32_t p = 0; p < 3; ++p) {
+        outType[p] = type8[p];
+        if (outRsi != nullptr) {
+            outRsi[p] = rsi8[p];
+            outRsi[p].boundaries = restoration::RestorationStripeBoundaries{};
+        }
+        if (outUnitInfo != nullptr)
+            for (std::int32_t u = 0; u < units; ++u)
+                outUnitInfo[p * units + u] = unitInfo8[p * units + u];
+    }
+    if (outRsi != nullptr && outUnitInfo != nullptr)
+        for (std::int32_t p = 0; p < 3; ++p) outRsi[p].unitInfo = &outUnitInfo[p * units];
+
+    bool anyRestore = false;
+    for (std::int32_t p = 0; p < 3; ++p)
+        if (type8[p] != 0) anyRestore = true;
+    if (!anyRestore) return true;
+
+    const std::int32_t pad = 8;
+    const std::int32_t strideL = width + 2 * pad;
+    const std::int32_t strideC = cw + 2 * pad;
+    std::vector<std::uint16_t> appY((std::size_t)strideL * (height + 2 * pad), 0);
+    std::vector<std::uint16_t> appU((std::size_t)strideC * (ch + 2 * pad), 0);
+    std::vector<std::uint16_t> appV((std::size_t)strideC * (ch + 2 * pad), 0);
+    for (std::int32_t r = 0; r < height; ++r)
+        for (std::int32_t c = 0; c < width; ++c)
+            appY[(std::size_t)(r + pad) * strideL + c + pad] =
+                reconY[(std::size_t)r * strideY + c];
+    if (!monochrome) {
+        for (std::int32_t r = 0; r < ch; ++r)
+            for (std::int32_t c = 0; c < cw; ++c) {
+                appU[(std::size_t)(r + pad) * strideC + c + pad] =
+                    reconU[(std::size_t)r * strideU + c];
+                appV[(std::size_t)(r + pad) * strideC + c + pad] =
+                    reconV[(std::size_t)r * strideV + c];
+            }
+    }
+
+    RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 10;
+    cm.useHighbd = 1;
+    cm.frameIsIntraOnly = 1;
+    cm.frmSize.frameHeight = static_cast<std::uint16_t>(height);
+    cm.frmSize.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+
+    const std::int32_t mi_h_calc =
+        (height + restoration::miSize - 1) >> restoration::miSizeLog2;
+    const std::int32_t ext_h_calc =
+        restoration::restorationUnitOffset + (mi_h_calc << restoration::miSizeLog2);
+    const std::int32_t num_stripes = (ext_h_calc + 63) / 64;
+    const std::int32_t luma_stride =
+        restoration::alignPowerOfTwo(width + 2 * restoration::restorationExtraHorz, 5);
+    const std::int32_t chroma_stride =
+        restoration::alignPowerOfTwo(cw + 2 * restoration::restorationExtraHorz, 5);
+    const std::size_t luma_buf_bytes =
+        (std::size_t)num_stripes * luma_stride * restoration::restorationCtxVert * 4;
+    const std::size_t chroma_buf_bytes =
+        (std::size_t)num_stripes * chroma_stride * restoration::restorationCtxVert * 4;
+    std::vector<std::uint8_t> bndYAbove(luma_buf_bytes, 0), bndYBelow(luma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndUAbove(chroma_buf_bytes, 0), bndUBelow(chroma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndVAbove(chroma_buf_bytes, 0), bndVBelow(chroma_buf_bytes, 0);
+    for (std::int32_t p = 0; p < 3; ++p) {
+        cm.rstInfo[p] = rsi8[p];
+        cm.rstInfo[p].unitInfo = &unitInfo8[p * units];
+        cm.rstInfo[p].boundaries.stripe_boundary_stride = (p == 0) ?
+luma_stride : chroma_stride;
+        cm.rstInfo[p].boundaries.stripe_boundary_above =
+            (p == 0) ?
+bndYAbove.data() : (p == 1) ?
+bndUAbove.data() : bndVAbove.data();
+        cm.rstInfo[p].boundaries.stripe_boundary_below =
+            (p == 0) ?
+bndYBelow.data() : (p == 1) ?
+bndUBelow.data() : bndVBelow.data();
+    }
+    restoration::SaverCm saverCm{};
+    saverCm.frameWidth = static_cast<std::uint16_t>(width);
+    saverCm.frameHeight = static_cast<std::uint16_t>(height);
+    saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+    saverCm.superresDenominator = 0;
+    saverCm.subsamplingX = 1;
+    saverCm.subsamplingY = 1;
+    saverCm.bitDepth = 10;
+    saverCm.useHighbd = 1;
+    restoration::SaverFrame saverFrame{};
+    saverFrame.buf[0] = reinterpret_cast<std::uint8_t*>(appY.data() + (std::size_t)pad * strideL + pad);
+    saverFrame.buf[1] = reinterpret_cast<std::uint8_t*>(appU.data() + (std::size_t)pad * strideC + pad);
+    saverFrame.buf[2] = reinterpret_cast<std::uint8_t*>(appV.data() + (std::size_t)pad * strideC + pad);
+    saverFrame.stride[0] = strideL;
+    saverFrame.stride[1] = strideC;
+    saverFrame.stride[2] = strideC;
+    saverFrame.cropWidth[0] = width;
+    saverFrame.cropWidth[1] = cw;
+    saverFrame.cropHeight[0] = height;
+    saverFrame.cropHeight[1] = ch;
+    restoration::RestorationStripeBoundaries* bnds[3] = {
+        &cm.rstInfo[0].boundaries, &cm.rstInfo[1].boundaries, &cm.rstInfo[2].boundaries};
+    restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 0, bnds, nullptr);
+    restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 1, bnds, nullptr);
+
+    const std::int32_t dstPad = kAomRestorationFrameBorder;
+    const std::int32_t dstStrideL = width + 2 * dstPad;
+    const std::int32_t dstStrideC = cw + 2 * dstPad;
+    std::vector<std::uint16_t> dstY((std::size_t)dstStrideL * (height + 2 * dstPad), 0);
+    std::vector<std::uint16_t> dstU((std::size_t)dstStrideC * (ch + 2 * dstPad), 0);
+    std::vector<std::uint16_t> dstV((std::size_t)dstStrideC * (ch + 2 * dstPad), 0);
+
+    DriveFrameBufs dstBufs{}, frameBufs{};
+    dstBufs.bufs[0] = reinterpret_cast<std::uint8_t*>(dstY.data() + (std::size_t)dstPad * dstStrideL + dstPad);
+    dstBufs.bufs[1] = reinterpret_cast<std::uint8_t*>(dstU.data() + (std::size_t)dstPad * dstStrideC + dstPad);
+    dstBufs.bufs[2] = reinterpret_cast<std::uint8_t*>(dstV.data() + (std::size_t)dstPad * dstStrideC + dstPad);
+    dstBufs.strides[0] = dstStrideL;
+    dstBufs.strides[1] = dstStrideC;
+    dstBufs.cropW[0] = width;
+    dstBufs.cropW[1] = cw;
+    dstBufs.cropH[0] = height;
+    dstBufs.cropH[1] = ch;
+    dstBufs.highbd = 1;
+    frameBufs.bufs[0] = reinterpret_cast<std::uint8_t*>(appY.data() + (std::size_t)pad * strideL + pad);
+    frameBufs.bufs[1] = reinterpret_cast<std::uint8_t*>(appU.data() + (std::size_t)pad * strideC + pad);
+    frameBufs.bufs[2] = reinterpret_cast<std::uint8_t*>(appV.data() + (std::size_t)pad * strideC + pad);
+    frameBufs.strides[0] = strideL;
+    frameBufs.strides[1] = strideC;
+    frameBufs.cropW[0] = width;
+    frameBufs.cropW[1] = cw;
+    frameBufs.cropH[0] = height;
+    frameBufs.cropH[1] = ch;
+    frameBufs.highbd = 1;
+
+    std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
+    RestFrameWalkerWalls w{};
+    w.cm = &cm;
+    w.rstFrame = &dstBufs;
+    w.rstFrameBuffers[0] = dstBufs.bufs[0];
+    w.rstFrameBuffers[1] = dstBufs.bufs[1];
+    w.rstFrameBuffers[2] = dstBufs.bufs[2];
+    w.rstFrameStrides[0] = dstStrideL;
+    w.rstFrameStrides[1] = dstStrideC;
+    w.frame = &frameBufs;
+    w.frameBuffers[0] = frameBufs.bufs[0];
+    w.frameBuffers[1] = frameBufs.bufs[1];
+    w.frameBuffers[2] = frameBufs.bufs[2];
+    w.frameStrides[0] = strideL;
+    w.frameStrides[1] = strideC;
+    w.cropWidths[0] = width;
+    w.cropWidths[1] = cw;
+    w.cropHeights[0] = height;
+    w.cropHeights[1] = ch;
+    w.byteAlignment = 0;
+    w.rstTmpbuf = tmpbuf.data();
+    w.optimizedLr = 0;
+    w.reallocFrameBuffer = &driveReallocFrameBuffer;
+    w.copyFun[0] = &driveCopyY;
+    w.copyFun[1] = &driveCopyU;
+    w.copyFun[2] = &driveCopyV;
+    w.filterUnit = &driveFilterUnit;
+    w.forEachRestUnit = &foreachRestUnitInFrame;
+    loopRestorationFilterFrame(tmpbuf.data(), w);
+
+    auto writeBack = [&](std::vector<std::uint16_t>& src, std::int32_t srcStride,
+        std::uint16_t* out, std::int32_t outStride, std::int32_t bw, std::int32_t bh) {
+        for (std::int32_t r = 0; r < bh; ++r)
+            for (std::int32_t c = 0; c < bw; ++c)
+                out[(std::size_t)r * outStride + c] =
+                    src[(std::size_t)(r + pad) * srcStride + c + pad];
+    };
+    writeBack(appY, strideL, reconY, strideY, width, height);
+    if (!monochrome) {
+        writeBack(appU, strideC, reconU, strideU, cw, ch);
+        writeBack(appV, strideC, reconV, strideV, cw, ch);
     }
     return true;
 }

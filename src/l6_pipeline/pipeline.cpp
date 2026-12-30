@@ -3351,7 +3351,8 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::EcFrameContext* fc,
                                    entropy::DcSignLevelCoeffNaWide* naY,
                                    entropy::DcSignLevelCoeffNaWide* naU,
-                                   entropy::DcSignLevelCoeffNaWide* naV, int monochrome) {
+                                   entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                                   const KeyframeRestorationState* rst) {
     if (writer == nullptr || fc == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr || srcY == nullptr || reconY == nullptr)
         return;
@@ -3681,6 +3682,12 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
         const entropy::PartitionType part =
             leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
+        if (size == 64 && rst != nullptr) {
+            const int rstMiRow = py / 4 + rst->miRow;
+            const int rstMiCol = px / 4 + rst->miCol;
+            emitKeyframeRestorationSb(rst, fc, rstMiRow, rstMiCol,
+                                       static_cast<int>(bs), static_cast<int>(bs), writer);
+        }
         entropy::writePartition(writer, fc, bs, hasRows ? 1 : 0, hasCols ? 1 : 0,
                                 pAbove[px / 4], pLeft[py / 4], part);
         if (leafHere) {

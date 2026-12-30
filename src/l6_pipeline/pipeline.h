@@ -355,7 +355,8 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::DcSignLevelCoeffNaWide* naY,
                                    entropy::DcSignLevelCoeffNaWide* naU,
                                    entropy::DcSignLevelCoeffNaWide* naV,
-                                   int monochrome = 0);
+                                   int monochrome = 0,
+                                   const KeyframeRestorationState* rst = nullptr);
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,
