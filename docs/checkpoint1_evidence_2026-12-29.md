@@ -13,7 +13,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: loop restoration is also supported for 10-bit keyframes (single-frame and all-intra multi-frame, single-tile and multi-tile, 4:2:0 and monochrome) and for 10-bit low-delay P (CDEF-4d R4b-6); the 10-bit search uses 8-bit downshifted planes and highbd restoration filtering applies the selected coefficients.
 2026-12-30 update: deblock and CDEF are also supported for monochrome keyframes (single-frame and all-intra multi-frame, single-tile and multi-tile, including the full deblock -> CDEF -> restoration chain, CDEF-4d R4b-7); low-delay P deblock/CDEF remains refused.
 2026-12-30 update: deblock and CDEF are also supported for 8-bit low-delay P (4:2:0 and monochrome, single-tile and multi-tile 64x64 grids, including the full deblock -> CDEF -> restoration chain, CDEF-4d R4b-8); 10-bit deblock/CDEF remains refused.
-2026-12-30 latest measured: full Release CTest 25/25 in 232.51 s; full Debug ASan CTest 25/25 in 864.91 s; `av1_cli_tests` 57/57 cases, 949,631 assertions.
+2026-12-30 update: deblock and CDEF are also supported for 10-bit keyframes (4:2:0 and monochrome, single-tile and multi-tile, all-intra multi-frame, including the full deblock -> CDEF -> restoration chain, CDEF-4d R4b-9); 10-bit low-delay deblock/CDEF remains refused.
+2026-12-30 latest measured: full Release CTest 25/25 in 227.90 s; full Debug ASan CTest 25/25 in 882.82 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 58/58 cases, 949,653 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -63,6 +64,7 @@ This record lists the measured state at HEAD
 - Multi-tile 10-bit keyframes (single-frame and all-intra multi-frame).
 - 10-bit lossless multi-tile keyframes.
 - 10-bit restoration on single-frame and all-intra multi-frame keyframes, single-tile and multi-tile, 4:2:0 and monochrome (CDEF-4d R4b-5, 2026-12-30).
+- 10-bit deblock, CDEF and the full deblock -> CDEF -> restoration chain on single-frame and all-intra multi-frame keyframes, single-tile and multi-tile, 4:2:0 and monochrome (CDEF-4d R4b-9, 2026-12-30).
 
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
@@ -117,6 +119,11 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/cli_after_ldp_filters.log`
 - `build/n2_ref_probe/ctest_release_ldp_filters.log`
 - `build/n2_ref_probe/ctest_asan_ldp_filters.log`
+- `build/n2_ref_probe/probe_hbd_filters.py`
+- `build/n2_ref_probe/cli_after_hbd_filters2.log`
+- `build/n2_ref_probe/ctest_release_hbd_filters2.log`
+- `build/n2_ref_probe/ctest_asan_hbd_filters.log`
+- `build/n2_ref_probe/fate_hbd_filters.log`
 - `build/n2_ref_probe/ffmpeg_acceptance_hbd_ldp_rest.log`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`

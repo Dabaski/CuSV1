@@ -152,4 +152,120 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     return true;
 }
 
+bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
+                        int height, int yStride, int cStride, int qindex,
+                        std::int32_t strengthOut[2], bool monochrome) {
+    if (y == nullptr || strengthOut == nullptr) return false;
+    if (!monochrome && (u == nullptr || v == nullptr)) return false;
+    if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
+    if (yStride < width || cStride < width / 2) return false;
+
+    l10_filters::cdef_driver::PickQpParams pq{};
+    pq.baseQIdx = qindex;
+    pq.bitDepth = 10;
+    pq.isKeyFrame = true;
+    pq.intraOnly = true;
+    pq.isScreenContent = false;
+    pq.acQuantQtx = &acQuantQtxImpl;
+    std::int32_t predY = 0;
+    std::int32_t predUv = 0;
+    l10_filters::cdef_driver::pickCdefFromQp(pq, &predY, &predUv);
+    strengthOut[0] = predY;
+    strengthOut[1] = predUv;
+
+    const int miCols = width / 4;
+    const int miRows = height / 4;
+    const int nhfb = width / 64;
+    const int nvfb = height / 64;
+    const int fbCount = nhfb * nvfb;
+    const int lumaStride = width + 16;
+    const int chromaStride = width / 2 + 16;
+    const int border = 3;
+
+    std::vector<std::uint16_t> padY(static_cast<std::size_t>(height + 2 * border) * lumaStride, 0);
+    std::vector<std::uint16_t> padU(static_cast<std::size_t>(height / 2 + 2 * border) * chromaStride, 0);
+    std::vector<std::uint16_t> padV(padU.size(), 0);
+    for (int r = 0; r < height; ++r)
+        for (int c = 0; c < width; ++c)
+            padY[static_cast<std::size_t>(r + border) * lumaStride + c] =
+                y[static_cast<std::size_t>(r) * yStride + c];
+    if (!monochrome) {
+        for (int r = 0; r < height / 2; ++r)
+            for (int c = 0; c < width / 2; ++c) {
+                padU[static_cast<std::size_t>(r + border) * chromaStride + c] =
+                    u[static_cast<std::size_t>(r) * cStride + c];
+                padV[static_cast<std::size_t>(r + border) * chromaStride + c] =
+                    v[static_cast<std::size_t>(r) * cStride + c];
+            }
+    }
+
+    std::vector<l10_filters::cdef_driver::CdefMb> miGrid(static_cast<std::size_t>(miRows) * miCols);
+    for (auto& mb : miGrid) {
+        mb.bsize = 12;
+        mb.cdefStrength = 0;
+    }
+
+    const std::size_t rowCdefBytes = static_cast<std::size_t>(std::max(64, (nhfb + 2) * 2));
+    std::vector<std::uint8_t> rowCdef(rowCdefBytes, 0);
+    std::vector<std::vector<std::uint16_t>> linebuf(3, std::vector<std::uint16_t>(3 * lumaStride, 0));
+    std::vector<std::uint16_t> colbuf0(static_cast<std::size_t>((256 + 6) * 8), 0);
+    std::vector<std::uint16_t> colbufU(static_cast<std::size_t>((128 + 6) * 8), 0);
+    std::vector<std::uint16_t> colbufV(colbufU.size(), 0);
+    std::vector<std::uint16_t> src16(l10_filters::cdef_driver::kCdefInbufSize, 0);
+    std::vector<std::uint8_t> src8(l10_filters::cdef_driver::kCdefInbufSize, 0);
+    std::vector<l10_filters::cdef_driver::CdefFbEntry> fbList(fbCount);
+    std::vector<l10_filters::cdef_driver::CdefDirData> dirData(fbCount);
+    for (auto& e : fbList) e.cdefCount = -1;
+
+    l10_filters::cdef_driver::CdefFrameCtx ctx{};
+    ctx.miGrid = miGrid.data();
+    ctx.miStride = miCols;
+    ctx.miRows = miRows;
+    ctx.miCols = miCols;
+    ctx.cdefDamping = cdefDampingForQp(qindex);
+    ctx.nbCdefStrengths = 1;
+    ctx.useReferenceCdefFs = false;
+    ctx.useQpStrength = true;
+    ctx.sbSize = 64;
+    ctx.encoderBitDepth = 10;
+    ctx.is16bit = true;
+    ctx.numPlanes = monochrome ?
+1 : 3;
+    ctx.reconBuf[0] = reinterpret_cast<std::uint8_t*>(padY.data() + border * lumaStride);
+    ctx.reconBuf[1] = reinterpret_cast<std::uint8_t*>(padU.data() + border * chromaStride);
+    ctx.reconBuf[2] = reinterpret_cast<std::uint8_t*>(padV.data() + border * chromaStride);
+    ctx.reconStride[0] = static_cast<std::uint32_t>(lumaStride);
+    ctx.reconStride[1] = ctx.reconStride[2] = static_cast<std::uint32_t>(chromaStride);
+    ctx.rowCdef = rowCdef.data();
+    ctx.linebuf[0] = linebuf[0].data();
+    ctx.linebuf[1] = linebuf[1].data();
+    ctx.linebuf[2] = linebuf[2].data();
+    ctx.colbuf[0] = colbuf0.data();
+    ctx.colbuf[1] = colbufU.data();
+    ctx.colbuf[2] = colbufV.data();
+    ctx.cdefFbList = fbList.data();
+    ctx.cdefDirData = dirData.data();
+    ctx.src16 = src16.data();
+    ctx.src8 = src8.data();
+    ctx.cdefYStrength[0] = static_cast<std::uint8_t>(predY);
+    ctx.cdefUvStrength[0] = static_cast<std::uint8_t>(predUv);
+
+    l10_filters::cdef_driver::cdefFrame(ctx);
+
+    for (int r = 0; r < height; ++r)
+        for (int c = 0; c < width; ++c)
+            y[static_cast<std::size_t>(r) * yStride + c] =
+                padY[static_cast<std::size_t>(r + border) * lumaStride + c];
+    if (!monochrome) {
+        for (int r = 0; r < height / 2; ++r)
+            for (int c = 0; c < width / 2; ++c) {
+                u[static_cast<std::size_t>(r) * cStride + c] =
+                    padU[static_cast<std::size_t>(r + border) * chromaStride + c];
+                v[static_cast<std::size_t>(r) * cStride + c] =
+                    padV[static_cast<std::size_t>(r + border) * chromaStride + c];
+            }
+    }
+    return true;
+}
+
 }  // namespace pipeline

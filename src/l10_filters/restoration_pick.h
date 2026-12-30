@@ -701,7 +701,10 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
     std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
     std::int32_t outType[3], restoration::RestorationInfo* outRsi,
-    restoration::RestorationUnitInfo* outUnitInfo, int monochrome = 0);
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome = 0,
+    const std::uint16_t* preFilteredY = nullptr,
+    const std::uint16_t* preFilteredU = nullptr,
+    const std::uint16_t* preFilteredV = nullptr);
 
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The

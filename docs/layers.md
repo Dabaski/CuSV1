@@ -7349,6 +7349,15 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   (mode, refFrame0, txDepth, skip) so P-frame deblocking uses the decided
   transform depth.
   8-bit 4:2:0 and monochrome low-delay P are supported; 10-bit remains refused.
+- 10-bit keyframe deblock/CDEF (`src/l6_pipeline/deblock_apply.cpp`,
+  `src/l6_pipeline/cdef_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `applyDeblockToRecon10` and `applyCdefToRecon10` take uint16 planes and
+  sample strides.
+  The highbd keyframe helpers wire them before restoration and
+  snapshot pre-CDEF context through `restorationDriveFrameHighbd`.
+  Both 10-bit keyframe encoders run deblock, CDEF and restoration in
+  reference order for single/multi-tile, all-intra and monochrome frames.
+  10-bit low-delay deblock/CDEF remains refused.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -164,4 +164,76 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     return true;
 }
 
+bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
+                          int height, int yStride, int cStride, int qindex,
+                          std::int32_t levelsOut[4]) {
+    if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
+    if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
+    if (yStride < width || cStride < width / 2) return false;
+
+    l10_filters::deblock::PickQParams pq{};
+    l10_filters::deblock::DlfWalls defaultWalls{};
+    defaultWalls.intraSlice = true;
+    defaultWalls.isKeyFrame = true;
+    bool doY = true;
+    bool doUv = true;
+    l10_filters::deblock::meBasedDlfSkip(defaultWalls, 0, &doY, &doUv);
+    pq.isKeyFrame = defaultWalls.isKeyFrame;
+    pq.inputResolution = defaultWalls.inputResolution;
+    pq.boosted = defaultWalls.boosted;
+    pq.doY = doY;
+    pq.doUv = doUv;
+    pq.refs = defaultWalls.refLevels;
+    pq.refCount = defaultWalls.refLevelCount;
+    pq.bitDepth = 10;
+    const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, 10);
+    l10_filters::deblock::pickFilterLevelByQ(pq, q, levelsOut);
+
+    const int miCols = width / 4;
+    const int miRows = height / 4;
+    const std::size_t cellCount = static_cast<std::size_t>(miCols) * miRows;
+    std::vector<int> bsize;
+    keyframeTreeMiBsize(width, height, bsize);
+    std::vector<l10_filters::deblock::DeblockMi> cells(cellCount);
+    for (std::size_t i = 0; i < cellCount; ++i) {
+        cells[i].bsize = bsize[i];
+        cells[i].mode = 0;
+        cells[i].refFrame0 = 0;
+        cells[i].txDepth = 0;
+        cells[i].segmentId = 0;
+        cells[i].skip = false;
+    }
+    std::vector<const l10_filters::deblock::DeblockMi*> ptrs(cellCount);
+    for (std::size_t i = 0; i < cellCount; ++i) ptrs[i] = &cells[i];
+
+    l10_filters::deblock::LfFrameParams hdr{};
+    l10_filters::deblock::LfInfoN lfi{};
+    l10_filters::deblock::loopFilterInit(hdr, lfi);
+    hdr.filterLevel[0] = levelsOut[0];
+    hdr.filterLevel[1] = levelsOut[1];
+    hdr.filterLevelU = levelsOut[2];
+    hdr.filterLevelV = levelsOut[3];
+    hdr.sharpnessLevel = 0;
+
+    l10_filters::deblock::DeblockContext ctx{};
+    ctx.hdr = hdr;
+    ctx.lfi = lfi;
+    ctx.miGrid = ptrs.data();
+    ctx.miStride = miCols;
+    ctx.currDeltaLf = nullptr;
+    ctx.sbSizePx = 64;
+    ctx.is16bit = true;
+    ctx.superresOrResize = false;
+    ctx.frameWidth = width;
+    ctx.frameHeight = height;
+    ctx.encoderBitDepth = 10;
+
+    std::uint8_t* bufs[3] = {reinterpret_cast<std::uint8_t*>(y),
+                              reinterpret_cast<std::uint8_t*>(u),
+                              reinterpret_cast<std::uint8_t*>(v)};
+    int strides[3] = {yStride, cStride, cStride};
+    l10_filters::deblock::loopFilterFrame(bufs, strides, 10, ctx, width, height, 0, 3, true);
+    return true;
+}
+
 }  // namespace pipeline

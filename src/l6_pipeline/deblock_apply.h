@@ -59,4 +59,9 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
                           const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
                           int blockRows = 0);
 
+// 10-bit keyframe deblock (uint16_t planes, strides in samples).
+bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
+                          int height, int yStride, int cStride, int qindex,
+                          std::int32_t levelsOut[4]);
+
 }  // namespace pipeline

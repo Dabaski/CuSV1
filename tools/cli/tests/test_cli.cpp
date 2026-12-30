@@ -3640,7 +3640,9 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
     {
         const std::filesystem::path in10 = dir / "cdef_10.y4m";
         writeFile(in10.string(), hbdY4m420p10(128, 128));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--cdef"}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--cdef"}), 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
         std::filesystem::remove(in10);
     }
     {
@@ -4114,6 +4116,59 @@ TEST_CASE("CDEF-4d R4b-8: CLI low-delay P deblock/CDEF changes recon") {
     std::filesystem::remove(dir / "ldp_filters.obu");
     std::filesystem::remove(dir / "ldp_filters_base.raw");
     std::filesystem::remove(dir / "ldp_filters_got.raw");
+}
+
+TEST_CASE("CDEF-4d R4b-9: CLI 10-bit keyframe deblock/CDEF and restoration") {
+    const std::filesystem::path dir = testDir();
+    const int w = 128, h = 128;
+    const std::filesystem::path in10 = dir / "hbd_filter.y4m";
+    writeFile(in10.string(), noisyHbdY4m420p10(w, h));
+    const std::filesystem::path out = dir / "hbd_filter.obu";
+    const std::filesystem::path recBase = dir / "hbd_filter_base.raw";
+    const std::filesystem::path recGot = dir / "hbd_filter_got.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", recBase.string()}),
+               0);
+    std::vector<std::uint8_t> base, got;
+    REQUIRE(readFile(recBase.string(), &base));
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                       "--deblock", "--recon", recGot.string()}),
+               0);
+    REQUIRE(readFile(recGot.string(), &got));
+    CHECK(got != base);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                       "--cdef", "--recon", recGot.string()}),
+               0);
+    REQUIRE(readFile(recGot.string(), &got));
+    CHECK(got != base);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                       "--deblock", "--cdef", "--restoration", "--recon", recGot.string()}),
+               0);
+    REQUIRE(readFile(recGot.string(), &got));
+    CHECK(got != base);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock", "--cdef", "--restoration", "--tiles", "2x1"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
+    const std::filesystem::path in10_2f = dir / "hbd_filter_2f.y4m";
+    writeFile(in10_2f.string(), noisyHbdY4m420p10(w, h, 2));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock", "--cdef", "--restoration", "--tiles", "2x1"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp", "100",
+                     "--gop", "4", "--tiles", "2x2", "--deblock"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp", "100",
+                     "--gop", "4", "--tiles", "2x2", "--cdef"}),
+             4);
+    std::filesystem::remove(in10);
+    std::filesystem::remove(in10_2f);
+    std::filesystem::remove(out);
+    std::filesystem::remove(recBase);
+    std::filesystem::remove(recGot);
 }
 
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and

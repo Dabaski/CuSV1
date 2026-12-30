@@ -2360,7 +2360,7 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
     std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
     std::int32_t outType[3], restoration::RestorationInfo* outRsi,
-    restoration::RestorationUnitInfo* outUnitInfo, int monochrome) {
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV) {
     if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
     if (reconY == nullptr || inputY == nullptr) return false;
     const std::int32_t cw = width / 2;
@@ -2511,7 +2511,38 @@ bndUBelow.data() : bndVBelow.data();
     saverFrame.cropHeight[1] = ch;
     restoration::RestorationStripeBoundaries* bnds[3] = {
         &cm.rstInfo[0].boundaries, &cm.rstInfo[1].boundaries, &cm.rstInfo[2].boundaries};
-    restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 0, bnds, nullptr);
+    if (preFilteredY != nullptr) {
+        std::vector<std::uint16_t> preY((std::size_t)strideL * (height + 2 * pad), 0);
+        std::vector<std::uint16_t> preU((std::size_t)strideC * (ch + 2 * pad), 0);
+        std::vector<std::uint16_t> preV((std::size_t)strideC * (ch + 2 * pad), 0);
+        for (std::int32_t r = 0; r < height; ++r)
+            for (std::int32_t c = 0; c < width; ++c)
+                preY[(std::size_t)(r + pad) * strideL + c + pad] =
+                    preFilteredY[(std::size_t)r * strideY + c];
+        if (!monochrome) {
+            for (std::int32_t r = 0; r < ch; ++r)
+                for (std::int32_t c = 0; c < cw; ++c) {
+                    preU[(std::size_t)(r + pad) * strideC + c + pad] =
+                        preFilteredU[(std::size_t)r * strideU + c];
+                    preV[(std::size_t)(r + pad) * strideC + c + pad] =
+                        preFilteredV[(std::size_t)r * strideV + c];
+                }
+        }
+        restoration::SaverFrame preFrame{};
+        preFrame.buf[0] = reinterpret_cast<std::uint8_t*>(preY.data() + (std::size_t)pad * strideL + pad);
+        preFrame.buf[1] = reinterpret_cast<std::uint8_t*>(preU.data() + (std::size_t)pad * strideC + pad);
+        preFrame.buf[2] = reinterpret_cast<std::uint8_t*>(preV.data() + (std::size_t)pad * strideC + pad);
+        preFrame.stride[0] = strideL;
+        preFrame.stride[1] = strideC;
+        preFrame.stride[2] = strideC;
+        preFrame.cropWidth[0] = width;
+        preFrame.cropWidth[1] = cw;
+        preFrame.cropHeight[0] = height;
+        preFrame.cropHeight[1] = ch;
+        restoration::loopRestorationSaveBoundaryLines(&preFrame, &saverCm, 0, bnds, nullptr);
+    } else {
+        restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 0, bnds, nullptr);
+    }
     restoration::loopRestorationSaveBoundaryLines(&saverFrame, &saverCm, 1, bnds, nullptr);
 
     const std::int32_t dstPad = kAomRestorationFrameBorder;

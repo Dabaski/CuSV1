@@ -36,4 +36,9 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
                        int height, int yStride, int cStride, int qindex,
                        std::int32_t strengthOut[2], bool monochrome = false);
 
+// 10-bit twin of applyCdefToRecon8 (uint16_t planes, strides in samples).
+bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
+                        int height, int yStride, int cStride, int qindex,
+                        std::int32_t strengthOut[2], bool monochrome = false);
+
 }  // namespace pipeline
