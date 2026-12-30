@@ -23,7 +23,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit 4:4:4 lossy single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:4:4 slice 5); each 64x64 chroma block is coded as four TX_32X32 DCT_DCT TUs per plane with per-TU DC prediction from the current reconstruction, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le to encoder recon. 10-bit 4:4:4 multi-tile, 4:4:4 in-loop filters/low-delay P and all 4:2:2 remain open.
 2026-12-30 update: 10-bit 4:4:4 multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported for lossless and lossy (Checkpoint 1 4:4:4 slice 6); `encodeKeyframeTilesGrid10` now copies full-size chroma tiles and passes the chroma444 flag per tile, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le to encoder recon. 4:4:4 in-loop filters/low-delay P and all 4:2:2 remain open.
 2026-12-30 update: deblocking is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame) (Checkpoint 1 4:4:4 slice 7); the deblock driver takes the chroma subsampling from `DeblockContext` and the l20 glue uses full-size chroma scratch for 4:4:4, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 CDEF/restoration, 4:4:4 low-delay P and all 4:2:2 remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 228.90 s; full Debug ASan CTest 25/25 in 875.30 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 63/63 cases, 949,874 assertions.
+2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame), including the deblock+CDEF chain (Checkpoint 1 4:4:4 slice 8); the CDEF driver takes chroma subsampling from `CdefFrameCtx`, the 8-bit filter dispatch keeps chroma strength/damping semantics for the 8x8 4:4:4 chroma blocks, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 restoration, 4:4:4 low-delay P and all 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 229.57 s; full Debug ASan CTest 25/25 in 880.92 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 63/63 cases, 949,888 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -181,6 +182,33 @@ This record lists the measured state at HEAD
   decode to encoder recon (recon_diff vs baseline: 8-bit 82 / 64 / 50 bytes;
   10-bit 453 / 4,969 / 3,669 bytes).
 
+### 4:4:4 CDEF (8-bit and 10-bit keyframes)
+
+- Lossy 8-bit and 10-bit 4:4:4 keyframes with `--cdef` and with the
+  `--deblock --cdef` chain: 64x64 1f q100, 128x128 2f 2x1 q100 and 192x128 1f
+  2x1 q100 for both bit depths, plus the chain on 128x128 2f 2x1 q100.
+- `CdefFrameCtx` gained trailing `chromaSubsamplingX/Y` (default 1/1);
+  `cdefFrame` derives xdec/ydec from the context for chroma planes. In the
+  8-bit `cdefFilterFbLbd` dispatch, xdec=ydec=0 with pli!=0 (4:4:4 chroma)
+  now calls `cdefFilterFbLbdImpl` directly with BLOCK_8X8, isLuma=0 and pli=1:
+  chroma strength/damping semantics (no luma var adjustment, damping -1) with
+  the luma-derived 8x8 direction reused, matching libaom
+  `av1_cdef_filter_fb`; the pinned SVT enc_cdef.c hardcodes 4:2:0. The 16-bit
+  `cdefFilterFb` already handled xdec=ydec=0 with pli=1.
+- `applyCdefToRecon8/10` gained a trailing `bool chroma444 = false`: cStride
+  must be at least the full chroma width, padded/scratch chroma uses the
+  full-size dims and stride, and the context subsampling becomes 0/0. The l20
+  `cdefApplyEnc` and `keyframeCdef10` glue pass the full-size chroma stride
+  and flag.
+- Create now refuses only restoration on 4:4:4 lossy frames ("4:4:4
+  restoration is not wired yet (deblock/CDEF only; lossless frames bypass the
+  flags)"); `--cdef` and `--deblock --cdef` are accepted for 8-bit and 10-bit
+  4:4:4 keyframes.
+- External probe over 8 CDEF/chain cases: all encode/decode exit 0, stream and
+  recon differ from the unfiltered baseline, and FFmpeg/libdav1d and libaom-av1
+  decode to encoder recon (recon_diff vs baseline: 8-bit 852 / 7,279 / 5,467
+  and chain 7,326 bytes; 10-bit 781 / 20,597 / 20,549 and chain 23,971 bytes).
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -189,9 +217,10 @@ This record lists the measured state at HEAD
    and low-delay P are supported (CDEF-4d R4b-3/R4b-4/R4b-5/R4b-6, 2026-12-30); lossless
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
 3. **Non-4:2:0 formats**: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
-   at 64-multiple dimensions are supported, single-tile and multi-tile, and
-   deblock is wired for lossy 4:4:4 keyframes (Checkpoint 1 4:4:4 slices 1-7,
-   2026-12-30); 4:4:4 CDEF/restoration, low-delay P and all 4:2:2 remain open.
+   at 64-multiple dimensions are supported, single-tile and multi-tile, with
+   deblock and CDEF wired for lossy 4:4:4 keyframes (Checkpoint 1 4:4:4
+   slices 1-8, 2026-12-30); 4:4:4 restoration, low-delay P and all 4:2:2
+   remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -304,3 +333,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_444_deblock.log`
 - `build/n2_ref_probe/ctest_asan_444_deblock.log`
 - `build/n2_ref_probe/fate_444_deblock.log`
+- `build/n2_ref_probe/red_444_cdef.log`
+- `build/n2_ref_probe/probe_444_cdef.py`
+- `build/n2_ref_probe/probe_444_cdef.log`
+- `build/n2_ref_probe/cli_after_444_cdef.log`
+- `build/n2_ref_probe/ctest_release_444_cdef.log`
+- `build/n2_ref_probe/ctest_asan_444_cdef.log`
+- `build/n2_ref_probe/fate_444_cdef.log`

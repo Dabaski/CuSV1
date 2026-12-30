@@ -608,9 +608,20 @@ void cdefFilterFbLbd(std::uint8_t* dst8, std::int32_t dstride, const std::uint8_
                      std::int32_t var[kCdefNblocks][kCdefNblocks], std::int32_t pli, const CdefList* dlist,
                      std::int32_t cdefCount, std::int32_t cdefStrength, std::int32_t damping,
                      std::int32_t coeffShift, std::uint8_t subsamplingFactor) {
-    if (xdec == 0 && ydec == 0) {  // luma: BLOCK_8X8
-        cdefFilterFbLbdLuma(dst8, dstride, in8, frameTop, frameLeft, frameBottom, frameRight, vsize, hsize, dir,
-                            dirinit, var, dlist, cdefCount, cdefStrength, damping, coeffShift, subsamplingFactor);
+    if (xdec == 0 && ydec == 0) {  // luma or 4:4:4 chroma: BLOCK_8X8
+        if (pli == 0) {
+            cdefFilterFbLbdLuma(dst8, dstride, in8, frameTop, frameLeft, frameBottom, frameRight, vsize, hsize, dir,
+                                dirinit, var, dlist, cdefCount, cdefStrength, damping, coeffShift,
+                                subsamplingFactor);
+        } else {
+            // 4:4:4 chroma (CuSV1 addition; the pinned SVT enc_cdef.c hardcodes
+            // 4:2:0): same 8x8 geometry and luma-derived direction as libaom
+            // av1_cdef_filter_fb, but chroma strength/damping semantics
+            // (isLuma=0, pli=1) and no direction recomputation.
+            cdefFilterFbLbdImpl(dst8, dstride, in8, frameTop, frameLeft, frameBottom, frameRight, vsize, hsize, xdec,
+                                ydec, dir, dirinit, var, pli, dlist, cdefCount, cdefStrength, damping, coeffShift,
+                                subsamplingFactor, CdefBlockSize::BLOCK_8X8, 3 - xdec, 3 - ydec, 0);
+        }
     } else if (xdec == 1 && ydec == 1) {  // chroma 4:2:0: BLOCK_4X4
         cdefFilterFbLbdChroma(dst8, dstride, in8, frameTop, frameLeft, frameBottom, frameRight, vsize, hsize, pli, dir,
                               dirinit, var, dlist, cdefCount, cdefStrength, damping, coeffShift, subsamplingFactor);

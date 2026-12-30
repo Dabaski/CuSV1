@@ -168,7 +168,7 @@ void usage() {
         "  -i FILE       input y4m (8-bit 4:2:0, mono or 4:4:4; 10-bit C420p10/Cmono10/C444p10;\n"
         "                8-bit C444 is lossless/lossy single/multi-tile keyframes at multiples of 64;\n"
         "                10-bit C444p10 is lossless/lossy single/multi-tile keyframes at multiples of 64; 64x64\n"
-        "                (C444/C444p10: --deblock is wired for lossy frames; --cdef/--restoration are refused)\n"
+        "                (C444/C444p10: --deblock/--cdef are wired for lossy frames; --restoration is refused)\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
         "                10-bit: 128x128 or other multiple-of-64 4:2:0 keyframe, qp\n"

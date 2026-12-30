@@ -344,6 +344,10 @@ struct CdefFrameCtx {
     // non-native path, the 8-bit mirror only on the native path)
     std::uint16_t* src16;
     std::uint8_t* src8;
+    // Chroma plane subsampling (the reference reads xd->plane[].subsampling_x/y;
+    // the pinned SVT enc_cdef.c hardcodes 4:2:0). 0/0 for 4:4:4, 1/1 default.
+    int chromaSubsamplingX = 1;
+    int chromaSubsamplingY = 1;
 };
 
 // svt_av1_cdef_frame (enc_cdef.c:300-:697): the frame apply driver -

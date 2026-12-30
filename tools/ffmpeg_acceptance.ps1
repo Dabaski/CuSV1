@@ -370,6 +370,16 @@ $y444DbOut = & $CliPath -i $y444Y4m -o $y444DbObu --qp 100 --deblock 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("8-bit 4:4:4 deblock encode exit " + $LASTEXITCODE + ": " + ($y444DbOut -join " "))
 }
+$y444CdefObu = Join-Path $scratch 'y444_cdef_128_2f.obu'
+$y444CdefOut = & $CliPath -i $y444Y4m -o $y444CdefObu --qp 100 --cdef 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 CDEF encode exit " + $LASTEXITCODE + ": " + ($y444CdefOut -join " "))
+}
+$y444FullObu = Join-Path $scratch 'y444_full_128_2f.obu'
+$y444FullOut = & $CliPath -i $y444Y4m -o $y444FullObu --qp 100 --deblock --cdef 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y444FullOut -join " "))
+}
 $y444p10Y4m = Join-Path $scratch 'y444p10_64_2f.y4m'
 $y444p10Bytes = New-Object System.Collections.Generic.List[byte]
 $y444p10Bytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C444p10`n"))
@@ -450,6 +460,16 @@ $y444p10DbObu = Join-Path $scratch 'y444p10_deblock_128_2f.obu'
 $y444p10DbOut = & $CliPath -i $y444p10MtY4m -o $y444p10DbObu --qp 100 --deblock 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit 4:4:4 deblock encode exit " + $LASTEXITCODE + ": " + ($y444p10DbOut -join " "))
+}
+$y444p10CdefObu = Join-Path $scratch 'y444p10_cdef_128_2f.obu'
+$y444p10CdefOut = & $CliPath -i $y444p10MtY4m -o $y444p10CdefObu --qp 100 --cdef 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 CDEF encode exit " + $LASTEXITCODE + ": " + ($y444p10CdefOut -join " "))
+}
+$y444p10FullObu = Join-Path $scratch 'y444p10_full_128_2f.obu'
+$y444p10FullOut = & $CliPath -i $y444p10MtY4m -o $y444p10FullObu --qp 100 --deblock --cdef 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y444p10FullOut -join " "))
 }
 $tenLdp128FullObu = Join-Path $scratch 'ten10_ldp128_2f_full.obu'
 $tenLdp128FullOut = & $CliPath -i $tenY4m -o $tenLdp128FullObu --gop 4 --tiles 2x2 --qp 100 --deblock --cdef --restoration 2>&1
@@ -681,7 +701,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444CdefObu, $y444FullObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $y444p10CdefObu, $y444p10FullObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

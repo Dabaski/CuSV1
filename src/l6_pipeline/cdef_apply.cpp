@@ -30,11 +30,13 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
                        int yStride, int cStride, int qindex, std::int32_t strengthOut[2],
-                       bool monochrome) {
+                       bool monochrome, bool chroma444) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
-    if (yStride < width || cStride < width / 2) return false;
+    const int cw = chroma444 ? width : width / 2;
+    const int chh = chroma444 ? height : height / 2;
+    if (yStride < width || cStride < cw) return false;
 
     // The reference strength pick: the use_qp_strength path (enc_mode_config.c
     // case 10). q = acQuantQtx(qindex, 0, 8); the key/intra branch.
@@ -57,23 +59,23 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     const int nvfb = height / 64;
     const int fbCount = nhfb * nvfb;
     const int lumaStride = width + 16;      // the fixture's stride padding
-    const int chromaStride = width / 2 + 16;
+    const int chromaStride = cw + 16;
     const int border = 3;                   // kBorder (CDEF_VBORDER top/bottom)
 
     // Padded recon: the CDEF top halo reads rows -1..-3 above the content
     // origin (enc_cdef.c:226-232); content sits at +border*stride.
     std::vector<std::uint8_t> padY(static_cast<std::size_t>(height + 2 * border) * lumaStride, 0);
-    std::vector<std::uint8_t> padU(static_cast<std::size_t>(height / 2 + 2 * border) * chromaStride, 0);
+    std::vector<std::uint8_t> padU(static_cast<std::size_t>(chh + 2 * border) * chromaStride, 0);
     std::vector<std::uint8_t> padV(padU.size(), 0);
     for (int r = 0; r < height; ++r)
         std::memcpy(&padY[static_cast<std::size_t>(r + border) * lumaStride], &y[static_cast<std::size_t>(r) * yStride],
                     static_cast<std::size_t>(width));
     if (!monochrome) {
-        for (int r = 0; r < height / 2; ++r) {
+        for (int r = 0; r < chh; ++r) {
             std::memcpy(&padU[static_cast<std::size_t>(r + border) * chromaStride],
-                        &u[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+                        &u[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(cw));
             std::memcpy(&padV[static_cast<std::size_t>(r + border) * chromaStride],
-                        &v[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+                        &v[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(cw));
         }
     }
 
@@ -116,6 +118,8 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     ctx.is16bit = false;
     ctx.numPlanes = 3;
     if (monochrome) ctx.numPlanes = 1;
+    ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
     ctx.reconBuf[0] = padY.data() + border * lumaStride;
     ctx.reconBuf[1] = padU.data() + border * chromaStride;
     ctx.reconBuf[2] = padV.data() + border * chromaStride;
@@ -142,11 +146,11 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
         std::memcpy(&y[static_cast<std::size_t>(r) * yStride],
                     &padY[static_cast<std::size_t>(r + border) * lumaStride], static_cast<std::size_t>(width));
     if (!monochrome) {
-        for (int r = 0; r < height / 2; ++r) {
+        for (int r = 0; r < chh; ++r) {
             std::memcpy(&u[static_cast<std::size_t>(r) * cStride],
-                        &padU[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+                        &padU[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(cw));
             std::memcpy(&v[static_cast<std::size_t>(r) * cStride],
-                        &padV[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+                        &padV[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(cw));
         }
     }
     return true;
@@ -154,11 +158,13 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
-                        std::int32_t strengthOut[2], bool monochrome) {
+                        std::int32_t strengthOut[2], bool monochrome, bool chroma444) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
-    if (yStride < width || cStride < width / 2) return false;
+    const int cw = chroma444 ? width : width / 2;
+    const int chh = chroma444 ? height : height / 2;
+    if (yStride < width || cStride < cw) return false;
 
     l10_filters::cdef_driver::PickQpParams pq{};
     pq.baseQIdx = qindex;
@@ -179,19 +185,19 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
     const int nvfb = height / 64;
     const int fbCount = nhfb * nvfb;
     const int lumaStride = width + 16;
-    const int chromaStride = width / 2 + 16;
+    const int chromaStride = cw + 16;
     const int border = 3;
 
     std::vector<std::uint16_t> padY(static_cast<std::size_t>(height + 2 * border) * lumaStride, 0);
-    std::vector<std::uint16_t> padU(static_cast<std::size_t>(height / 2 + 2 * border) * chromaStride, 0);
+    std::vector<std::uint16_t> padU(static_cast<std::size_t>(chh + 2 * border) * chromaStride, 0);
     std::vector<std::uint16_t> padV(padU.size(), 0);
     for (int r = 0; r < height; ++r)
         for (int c = 0; c < width; ++c)
             padY[static_cast<std::size_t>(r + border) * lumaStride + c] =
                 y[static_cast<std::size_t>(r) * yStride + c];
     if (!monochrome) {
-        for (int r = 0; r < height / 2; ++r)
-            for (int c = 0; c < width / 2; ++c) {
+        for (int r = 0; r < chh; ++r)
+            for (int c = 0; c < cw; ++c) {
                 padU[static_cast<std::size_t>(r + border) * chromaStride + c] =
                     u[static_cast<std::size_t>(r) * cStride + c];
                 padV[static_cast<std::size_t>(r + border) * chromaStride + c] =
@@ -231,6 +237,8 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
     ctx.is16bit = true;
     ctx.numPlanes = monochrome ?
 1 : 3;
+    ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
     ctx.reconBuf[0] = reinterpret_cast<std::uint8_t*>(padY.data() + border * lumaStride);
     ctx.reconBuf[1] = reinterpret_cast<std::uint8_t*>(padU.data() + border * chromaStride);
     ctx.reconBuf[2] = reinterpret_cast<std::uint8_t*>(padV.data() + border * chromaStride);
@@ -257,8 +265,8 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
             y[static_cast<std::size_t>(r) * yStride + c] =
                 padY[static_cast<std::size_t>(r + border) * lumaStride + c];
     if (!monochrome) {
-        for (int r = 0; r < height / 2; ++r)
-            for (int c = 0; c < width / 2; ++c) {
+        for (int r = 0; r < chh; ++r)
+            for (int c = 0; c < cw; ++c) {
                 u[static_cast<std::size_t>(r) * cStride + c] =
                     padU[static_cast<std::size_t>(r + border) * chromaStride + c];
                 v[static_cast<std::size_t>(r) * cStride + c] =

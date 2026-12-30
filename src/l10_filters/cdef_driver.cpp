@@ -506,8 +506,8 @@ void cdefFrame(CdefFrameCtx& ctx) {
     std::int32_t miWideL2[3];
     std::int32_t miHighL2[3];
     for (std::int32_t pli = 0; pli < numPlanes; pli++) {
-        xdec[pli] = pli == 0 ? 0 : 1;
-        ydec[pli] = pli == 0 ? 0 : 1;
+        xdec[pli] = pli == 0 ? 0 : ctx.chromaSubsamplingX;
+        ydec[pli] = pli == 0 ? 0 : ctx.chromaSubsamplingY;
         miWideL2[pli] = kMiSizeLog2 - xdec[pli];
         miHighL2[pli] = kMiSizeLog2 - ydec[pli];
     }

@@ -7496,6 +7496,29 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   recon differ from the unfiltered baseline and FFmpeg/libdav1d and libaom-av1
   decode to encoder recon. FFmpeg acceptance includes
   `y444_deblock_128_2f.obu` and `y444p10_deblock_128_2f.obu`.
+- 4:4:4 CDEF (4:4:4 slice 8, 2026-12-30)
+  (`src/l10_filters/cdef_driver.h`, `src/l10_filters/cdef_driver.cpp`,
+  `src/l10_filters/cdef.cpp`, `src/l6_pipeline/cdef_apply.h`,
+  `src/l6_pipeline/cdef_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `CdefFrameCtx` gained trailing `chromaSubsamplingX/Y` (default 1/1) and
+  `cdefFrame` derives xdec/ydec from it. The 8-bit `cdefFilterFbLbd`
+  dispatch sends 4:4:4 chroma (xdec=ydec=0, pli!=0) to
+  `cdefFilterFbLbdImpl` with BLOCK_8X8, bsizex=bsizey=3, pli=1 and
+  isLuma=0: chroma strength/damping semantics while reusing the luma-derived
+  8x8 direction, matching libaom `av1_cdef_filter_fb` (the pinned SVT
+  enc_cdef.c hardcodes 4:2:0); the 16-bit `cdefFilterFb` already handled
+  xdec=ydec=0 with pli=1. `applyCdefToRecon8/10` gained a trailing
+  `bool chroma444 = false` (cStride >= full chroma width, full-size padded
+  chroma and stride, ctx subsampling 0/0), and `cdefApplyEnc`/
+  `keyframeCdef10` pass the full-size chroma stride and flag. Lossy 8-bit
+  and 10-bit 4:4:4 keyframes accept `--cdef` and `--deblock --cdef`; create
+  refuses only restoration on lossy 4:4:4. External probe over 8 CDEF/chain
+  cases (64x64 1f q100, 128x128 2f 2x1 q100, 192x128 1f 2x1 q100 with
+  --cdef plus 128x128 2f 2x1 q100 with --deblock --cdef, both bit depths):
+  stream and recon differ from the unfiltered baseline and FFmpeg/libdav1d
+  and libaom-av1 decode to encoder recon. FFmpeg acceptance includes
+  `y444_cdef_128_2f.obu`, `y444_full_128_2f.obu`, `y444p10_cdef_128_2f.obu`
+  and `y444p10_full_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
