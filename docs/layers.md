@@ -7576,6 +7576,20 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   FFmpeg/libdav1d and libaom-av1 decode to encoder recon. FFmpeg acceptance
   includes `y444p10_pe_lossless_176x144.obu` and
   `y444p10_pe_lossy_176x144.obu`.
+- 4:4:4 deblock on partial-edge keyframes (4:4:4 slice 12, 2026-12-30)
+  (`src/l20_api/av1_gpu_enc.cpp`): removed the explicit partial-edge 4:4:4
+  deblock create refusal. The deblock driver already models generic mi grids
+  (`keyframeTreeMiBsize`) and per-plane chroma subsampling
+  (`chromaSubsamplingX/Y` 0/0 for 4:4:4), and the l20 glue uses full-size
+  chroma scratch, so 8-bit and 10-bit 4:4:4 keyframes on the generic
+  keyframe grid now accept `--deblock`. CDEF and restoration remain
+  restricted to 64-multiple dimensions (general partial-edge follow-up).
+  External probe over 6 deblock cases (8-bit 176x144 q100, 40x48 q200, 16x16
+  q100; 10-bit same at q100): recon differs from the unfiltered baseline
+  where edges exist (137/181 and 5,431/312 bytes; 0 for the 16x16 leaf) and
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv444p/yuv444p10le to encoder
+  recon. FFmpeg acceptance includes `y444_pe_deblock_176x144.obu` and
+  `y444p10_pe_deblock_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

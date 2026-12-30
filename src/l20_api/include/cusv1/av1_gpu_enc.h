@@ -21,12 +21,12 @@
  *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
  *     generic keyframe grid geometry including partial-edge 16x16 leaves and
  *     multi-tile keyframes);
- *   - Checkpoint 1 4:4:4 slices 1-11: chroma AV1_GPU_CHROMA_444, 8-bit and
+ *   - Checkpoint 1 4:4:4 slices 1-12: chroma AV1_GPU_CHROMA_444, 8-bit and
  *     10-bit keyframes (lossless and lossy) on the generic keyframe grid for
  *     single-tile and at width/height multiples of 64 for multi-tile
  *     (single-frame and all-intra multi-frame); HIGH profile, subsampling 0/0,
- *     C444/C444p10 y4m input; deblock, CDEF and restoration are wired for lossy
- *     4:4:4 keyframes on 64-multiple dimensions.
+ *     C444/C444p10 y4m input; deblock is wired for lossy 4:4:4 keyframes on the
+ *     generic grid and CDEF/restoration on 64-multiple dimensions.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a

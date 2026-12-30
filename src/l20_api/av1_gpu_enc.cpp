@@ -1621,17 +1621,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (chroma444) {
         // Checkpoint 1: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
         // (generic keyframe-grid geometry, single-tile; 64-multiple dims for
-        // multi-tile and in-loop filters). Deblock, CDEF and restoration are
-        // wired for lossy 4:4:4 keyframes on the 64-multiple grid; 4:4:4
-        // low-delay P is a later slice.
+        // multi-tile and CDEF/restoration). Deblock is wired for lossy 4:4:4
+        // keyframes on the generic grid; CDEF and restoration remain on the
+        // 64-multiple grid; 4:4:4 low-delay P is a later slice.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
-            return nullptr;
-        }
-        if (cfg->qp != 0 && cfg->deblock != 0 &&
-            ((cfg->width % 64) != 0 || (cfg->height % 64) != 0)) {
-            createError() =
-                "4:4:4 deblock requires width/height multiples of 64 (partial-edge 4:4:4 is unfiltered for now)";
             return nullptr;
         }
     }

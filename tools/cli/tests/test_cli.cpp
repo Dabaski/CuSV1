@@ -4576,17 +4576,36 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-    // In-loop filters still require 64-multiple dimensions for 4:4:4.
+    // 4:4:4 deblock is wired on the generic keyframe-grid geometry; CDEF and
+    // restoration still require 64-multiple dimensions.
     {
         const std::filesystem::path in = dir / "y444_pe_filter.y4m";
         const std::filesystem::path out = dir / "y444_pe_filter.obu";
+        const std::filesystem::path rec = dir / "y444_pe_filter.raw";
         std::vector<std::uint8_t> raw;
         writeFile(in.string(), makeY4m(176, 144, &raw));
+        std::vector<std::uint8_t> plain, gotD;
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--deblock", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &gotD));
+        REQUIRE(gotD.size() == raw.size());
+        CHECK(gotD != raw);
+        CHECK(gotD != plain);
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--deblock"}),
+                         "--cdef"}),
+                 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--restoration"}),
                  4);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
+        std::filesystem::remove(rec);
     }
 }
 
@@ -4796,14 +4815,27 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-    // Partial-edge 4:4:4 in-loop filters remain refused (deblock explicitly).
+    // 4:4:4 deblock is wired on the generic keyframe-grid geometry; CDEF and
+    // restoration still require 64-multiple dimensions.
     {
         const std::filesystem::path in = dir / "y444p10_pe_filter.y4m";
         const std::filesystem::path out = dir / "y444p10_pe_filter.obu";
+        const std::filesystem::path rec = dir / "y444p10_pe_filter.raw";
         writeFile(in.string(), hbdY4m444p10(176, 144, 1));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--deblock"}),
-                 4);
+        const std::vector<std::uint8_t> raw = hbdRaw444p10(176, 144);
+        std::vector<std::uint8_t> plain, gotD;
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--deblock", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &gotD));
+        REQUIRE(gotD.size() == raw.size());
+        CHECK(gotD != raw);
+        CHECK(gotD != plain);
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                          "--cdef"}),
                  4);
@@ -4812,6 +4844,7 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
                  4);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
+        std::filesystem::remove(rec);
     }
 }
 
