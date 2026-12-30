@@ -56,13 +56,10 @@ This record lists the measured state at HEAD
 
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
-1. **10-bit low-delay P**: still refused.
-The low-delay inter-decision and inter-emission carriers are 8-bit;
-HBD inter prediction primitives exist, but the full HBD decision/emission path is
-not wired.
-2. **Restoration on multi-tile low-delay P**: restoration remains 64x64-only;
-a direct per-tile reconstruction does not match the full-frame restoration
-context at tile boundaries.
+1. **10-bit low-delay P**: still refused; HBD inter decision and emission are not wired.
+2. **Restoration coverage**: multi-tile low-delay P and all-intra multi-frame restoration are wired;
+   restoration remains 8-bit 4:2:0 only, and mono/lossless/10-bit or explicit multi-tile keyframes
+   with restoration are refused.
 3. **Non-4:2:0 / 4:4:4 / 4:2:2 encoding**: not supported by the current 4:2:0/mono
 stream surface.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but

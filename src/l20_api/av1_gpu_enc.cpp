@@ -236,6 +236,12 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
     frame.frameType = 0;  // KEY_FRAME
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
     frame.refreshFrameMask = hs.refresh_frame_mask;
+    if (enc->restorationApplied) {
+        for (int p = 0; p < 3; ++p) {
+            frame.restorationType[p] = enc->restorationType[p];
+            frame.restorationUnitSize[p] = enc->restorationUnitSize[p];
+        }
+    }
     const int tileCount = static_cast<int>(tiles.size());
     std::vector<const std::uint8_t*> tilePtrs((std::size_t)tileCount);
     std::vector<std::uint32_t> tileSizes((std::size_t)tileCount);
@@ -586,10 +592,12 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         l10_filters::restoration_pick::RestSegPcs pcs{};
         std::int32_t restype[3] = {0, 0, 0};
         l10_filters::restoration::RestorationInfo rsi[3]{};
-        l10_filters::restoration::RestorationUnitInfo srcUnitInfo[3]{};
+        const int restUnits = (W / 64) * (H / 64);
+        std::vector<l10_filters::restoration::RestorationUnitInfo> srcUnitInfo(
+            (std::size_t)3 * restUnits);
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
-                srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo,
+                srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo.data(),
                 enc->cfg.cdef ? preFilteredY.data() : nullptr,
                 enc->cfg.cdef ? preFilteredU.data() : nullptr,
                 enc->cfg.cdef ? preFilteredV.data() : nullptr))
@@ -606,8 +614,18 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         cm.subsamplingY = 1;
         cm.bitDepth = 8;
         cm.useHighbd = 0;
-        entropy::RestorationUnitInfo dstUnitInfo[3]{};
+        std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
         const entropy::RestorationUnitInfo* unitInfoPtrs[3] = {nullptr, nullptr, nullptr};
+        for (int p = 0; p < 3; ++p) {
+            dstUnitInfo[p].resize((std::size_t)restUnits);
+            for (int ui = 0; ui < restUnits; ++ui)
+                dstUnitInfo[p][(std::size_t)ui] = pipeline::convertRestorationUnitInfo(
+                    srcUnitInfo[(std::size_t)p * restUnits + ui]);
+            if (rsi[p].frameRestorationType != l10_filters::restoration::RESTORE_NONE)
+                unitInfoPtrs[p] = dstUnitInfo[p].data();
+            else
+                unitInfoPtrs[p] = nullptr;
+        }
         entropy::RestorationRunningRefs refs{};
         // CDEF-4d R6: reset the running refs to the default filter (the
         // reference's svt_av1_reset_loop_restoration, entropy_coding.c:4014,
@@ -615,8 +633,11 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         // re-centers against zero and the decoder reconstructs offset taps.
         entropy::resetLoopRestoration(&refs);
         pipeline::KeyframeRestorationState rst{};
-        pipeline::buildKeyframeRestorationState(rsi, srcUnitInfo, dstUnitInfo, unitInfoPtrs, &cm,
-                                                &refs, &miSizeKeyframeGrid, &rst);
+        rst.cm = &cm;
+        rst.rsi = rsi;
+        rst.unit_info = unitInfoPtrs;
+        rst.refs = &refs;
+        rst.mi_size = &miSizeKeyframeGrid;
         // Record the per-plane type + unit size for the frame header.
         for (int p = 0; p < 3; ++p) {
             enc->restorationType[p] = restype[p];
@@ -1214,10 +1235,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (cfg->chroma != AV1_GPU_CHROMA_420) {
             createError() = "restoration requires 4:2:0 chroma (CDEF-4d R4b-2 mono not wired)";
-            return nullptr;
-        }
-        if (cfg->gop_size == 0) {
-            createError() = "restoration multi-frame all-intra (gop_size == 0) is not wired (CDEF-4d R4b-2 / R10 single keyframe + low-delay P)";
             return nullptr;
         }
         if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {

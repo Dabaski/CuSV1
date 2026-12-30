@@ -78,6 +78,9 @@ New test `CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane`
 This foundation is consumed by the multi-tile low-delay restoration wiring below.
 - Checkpoint 1 multi-tile low-delay P restoration (2026-12-29): after the multi-unit `restorationDriveFrame` foundation, `lowDelayPEncodeMultiTile` now runs a full-frame restoration drive after pass 1, copies the filtered recon, sets frame restoration type/unit size, and re-encodes each tile with absolute `miRow`/`miCol` and full-frame `SaverCm`/rsi/unit info through `KeyframeRestorationState`.
 The multi-tile test includes a 128x128 restoration cell; CLI 128x128 4-frame `--gop 4 --restoration` decoded raw equals encoder recon (98,304 bytes); full av1_cli_tests 53/53 cases, 949,188 assertions; full Release CTest 25/25 in 211.16 s; full Debug ASan CTest 25/25 in 805.10 s.
+- Checkpoint 1 all-intra multi-frame restoration (2026-12-29): `emitAllIntraFrame` now copies the restoration type/unit-size header fields, the generic keyframe restoration path converts all `3*units` unit infos from the multi-unit `restorationDriveFrame` and constructs `KeyframeRestorationState` directly, and the gop_size==0 restoration create refusal was removed.
+This also fixes single-frame restoration frames larger than 64x64.
+New test `P4-6 F0: all-intra multi-frame restoration encodes` passes 1 case / 9 assertions; CLI 128x128 single-frame restoration decoded raw equals recon (24,576 bytes) and 4-frame all-intra restoration decoded raw equals recon (98,304 bytes); full av1_cli_tests 54/54 cases, 949,198 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,880 assertions; full av1_l10_filters_tests 533/533 cases, 144,604 assertions; full Release CTest 25/25 in 208.61 s; full Debug ASan CTest 25/25 in 811.20 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-4:2:0 low-delay P formats remain unsupported; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

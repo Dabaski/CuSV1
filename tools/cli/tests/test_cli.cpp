@@ -2602,6 +2602,45 @@ TEST_CASE("P4-4: CLI/C ABI --tiles 2x1 (128x128) and 2x2 (256x128) == committed 
 }
 
 // P4-4: --tiles usage errors (exit 2) + multi-tile session create refusals.
+TEST_CASE("P4-6 F0: all-intra multi-frame restoration encodes") {
+    Av1GpuCfg cfg{};
+    cfg.width = 128;
+    cfg.height = 128;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 0;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.restoration = 1;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> y(128 * 128), u(64 * 64), v(64 * 64);
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 0; r < 128; ++r)
+            for (int c = 0; c < 128; ++c)
+                y[(std::size_t)r * 128 + c] =
+                    static_cast<std::uint8_t>((c * 3 + r * 5 + f * 7 + 11) & 255);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                u[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>((c * 7 + r * 3 + f * 5 + 29) & 255);
+                v[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>(255 - u[(std::size_t)r * 64 + c]);
+            }
+        const int strides[3] = {128, 64, 64};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("P4-9: lossless multi-tile all-intra multi-frame reconstructs exactly") {
     Av1GpuCfg cfg{};
     cfg.width = 128;
@@ -3433,7 +3472,9 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
         const std::filesystem::path in2 = dir / "rest_2f.y4m";
         writeFile(in2.string(),
                   makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {y, y}, {u, u}, {v, v}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--restoration"}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--restoration"}), 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
         std::filesystem::remove(in2);
     }
     {

@@ -145,8 +145,10 @@ typedef struct Av1GpuCfg {
      * and declare the per-plane restoration type/unit size in the frame header
      * (SPS enable_restoration = 1).
 Supported for 8-bit 4:2:0 single-frame
-     * keyframes and low-delay P (including multi-tile low-delay P grids) with
-     * width/height multiples of 64; mono / lossless / all-intra multi-frame /
+     * keyframes, all-intra multi-frame and low-delay P (including multi-tile
+     * low-delay P grids) with width/height multiples of 64; mono / lossless /
+     * 10-bit and explicit multi-tile keyframes with restoration are refused.
+*/
      * 10-bit and explicit multi-tile keyframes with restoration are refused. */
     int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's

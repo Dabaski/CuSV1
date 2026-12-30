@@ -2257,7 +2257,7 @@ TEST_CASE("CDEF-4b restorationDriveFrame runs the search over a recon frame") {
 
 TEST_CASE("CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane") {
     namespace P = l10_filters::restoration_pick;
-    const int w = 128, h = 64, cw = 64, ch = 32;
+    const int w = 128, h = 128, cw = 64, ch = 64;
     std::vector<std::uint8_t> y((std::size_t)w * h);
     std::vector<std::uint8_t> u((std::size_t)cw * ch);
     std::vector<std::uint8_t> v((std::size_t)cw * ch);
@@ -2272,16 +2272,16 @@ TEST_CASE("CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane
     P::RestSegPcs pcs{};
     std::int32_t type[3] = {-1, -1, -1};
     l10_filters::restoration::RestorationInfo rsi[3]{};
-    l10_filters::restoration::RestorationUnitInfo unitInfo[3 * 2]{};
+    l10_filters::restoration::RestorationUnitInfo unitInfo[3 * 4]{};
     const bool ok = P::restorationDriveFrame(
         y.data(), u.data(), v.data(), y.data(), u.data(), v.data(), w, cw, cw, w, h, &pcs,
         type, rsi, unitInfo);
     REQUIRE(ok);
     for (int p = 0; p < 3; ++p) {
-        CHECK(rsi[p].unitsPerTile == 2);
+        CHECK(rsi[p].unitsPerTile == 4);
         CHECK(rsi[p].horzUnitsPerTile == 2);
-        CHECK(rsi[p].vertUnitsPerTile == 1);
-        CHECK(rsi[p].unitInfo == &unitInfo[p * 2]);
+        CHECK(rsi[p].vertUnitsPerTile == 2);
+        CHECK(rsi[p].unitInfo == &unitInfo[p * 4]);
     }
 }
 
