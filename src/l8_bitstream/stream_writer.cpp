@@ -70,12 +70,11 @@ std::uint8_t tileSizeBytesMinus1(const std::uint32_t* tileSizes, int tileCount) 
 }
 
 bool validateStream(const StreamConfig& cfg) {
-    // P4-10: MAIN profile 8-bit or 10-bit 4:2:0 (12-bit and the HIGH /
-    // PROFESSIONAL profile cells are refused; 10-bit mono is not in the
-    // P4-10a 4:2:0 cell).
+    // P4-10: MAIN profile 8-bit or 10-bit 4:2:0/monochrome (12-bit and the
+    // HIGH / PROFESSIONAL profile cells are refused).
     if (cfg.profile != 0) return false;
     if (cfg.encoderBitDepth != 8 && cfg.encoderBitDepth != 10) return false;
-    if (cfg.encoderBitDepth == 10 && (cfg.monochrome || cfg.enableSuperres)) return false;
+    if (cfg.encoderBitDepth == 10 && cfg.enableSuperres) return false;
     if (!isFlag(cfg.monochrome) || !isFlag(cfg.stillPicture)) return false;
     if (!isFlag(cfg.enableMaskedCompound) || !isFlag(cfg.enableWarpedMotion) ||
         !isFlag(cfg.enableInterintraCompound) || !isFlag(cfg.enableDualFilter))

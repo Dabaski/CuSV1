@@ -107,7 +107,7 @@ TEST_CASE("P4-10: 10-bit 4:2:0 keyframe headers replay expected_p4hbd.txt") {
     CHECK(rows == 2);
 }
 
-TEST_CASE("P4-10: non-MAIN / 12-bit / mono 10-bit configs are refused by the stream validator") {
+TEST_CASE("P4-10: non-MAIN / 12-bit configs are refused; 10-bit mono is accepted by the stream validator") {
     bitstream::StreamConfig base{};
     base.width = 128;
     base.height = 128;
@@ -138,7 +138,7 @@ TEST_CASE("P4-10: non-MAIN / 12-bit / mono 10-bit configs are refused by the str
     }
     {
         bitstream::StreamConfig sc = base;
-        sc.monochrome = 1;  // 10-bit mono is not in the P4-10a 4:2:0 cell
-        CHECK_EQ(bitstream::assembleStream(out.data(), sc, &frame, ptrs, sizes, 1), 0u);
+        sc.monochrome = 1;
+        CHECK(bitstream::assembleStream(out.data(), sc, &frame, ptrs, sizes, 1) > 0);
     }
 }

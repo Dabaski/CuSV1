@@ -702,10 +702,13 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
             }
         }
     };
+    const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     std::vector<std::uint16_t> srcY, srcU, srcV, recY, recU, recV;
     load10(y, ysB, W, H, &srcY);
-    load10(u, usB, cw, ch, &srcU);
-    load10(v, vsB, cw, ch, &srcV);
+    if (!monochrome) {
+        load10(u, usB, cw, ch, &srcU);
+        load10(v, vsB, cw, ch, &srcV);
+    }
     recY.assign((std::size_t)W * H, 0);
     recU.assign((std::size_t)cw * ch, 0);
     recV.assign((std::size_t)cw * ch, 0);
@@ -717,9 +720,11 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
     std::memset(&naU, 0xFF, sizeof(naU));
     std::memset(&naV, 0xFF, sizeof(naV));
     w.ec.buf = tile.data();
-    pipeline::encodeFrameKeyframeGridHbd10Q(srcY.data(), recY.data(), srcU.data(), srcV.data(),
-                                            recU.data(), recV.data(), W, H, enc->effQ, &w,
-                                            &fc, &naY, &naU, &naV);
+    pipeline::encodeFrameKeyframeGridHbd10Q(
+        srcY.data(), recY.data(), monochrome ? nullptr : srcU.data(),
+        monochrome ? nullptr : srcV.data(), monochrome ? nullptr : recU.data(),
+        monochrome ? nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
+        monochrome ? 1 : 0);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -747,10 +752,13 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
             }
         }
     };
+    const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     std::vector<std::uint16_t> srcY, srcU, srcV;
     load10(y, ysB, W, H, &srcY);
-    load10(u, usB, cw, ch, &srcU);
-    load10(v, vsB, cw, ch, &srcV);
+    if (!monochrome) {
+        load10(u, usB, cw, ch, &srcU);
+        load10(v, vsB, cw, ch, &srcV);
+    }
     std::vector<std::uint16_t> recY((std::size_t)W * H, 0);
     std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
     std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
@@ -775,13 +783,15 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
             for (int r = 0; r < th; ++r)
                 for (int c = 0; c < tw; ++c)
                     ty[(std::size_t)r * tw + c] = srcY[(std::size_t)(y0 + r) * W + x0 + c];
-            for (int r = 0; r < tch; ++r)
-                for (int c = 0; c < tcw; ++c) {
-                    tu[(std::size_t)r * tcw + c] =
-                        srcU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
-                    tv[(std::size_t)r * tcw + c] =
-                        srcV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
-                }
+            if (!monochrome) {
+                for (int r = 0; r < tch; ++r)
+                    for (int c = 0; c < tcw; ++c) {
+                        tu[(std::size_t)r * tcw + c] =
+                            srcU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                        tv[(std::size_t)r * tcw + c] =
+                            srcV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                    }
+            }
             std::vector<std::uint16_t> tryY((std::size_t)tw * th, 0);
             std::vector<std::uint16_t> tryU((std::size_t)tcw * tch, 0);
             std::vector<std::uint16_t> tryV((std::size_t)tcw * tch, 0);
@@ -794,19 +804,23 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
             std::memset(&naU, 0xFF, sizeof(naU));
             std::memset(&naV, 0xFF, sizeof(naV));
             pipeline::encodeFrameKeyframeGridHbd10Q(
-                ty.data(), tryY.data(), tu.data(), tv.data(), tryU.data(), tryV.data(), tw, th,
-                enc->effQ, &tileWriter, &tileFc, &naY, &naU, &naV);
+                ty.data(), tryY.data(), monochrome ? nullptr : tu.data(),
+                monochrome ? nullptr : tv.data(), monochrome ? nullptr : tryU.data(),
+                monochrome ? nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
+                &naY, &naU, &naV, monochrome ? 1 : 0);
             if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
             for (int r = 0; r < th; ++r)
                 for (int c = 0; c < tw; ++c)
                     recY[(std::size_t)(y0 + r) * W + x0 + c] = tryY[(std::size_t)r * tw + c];
-            for (int r = 0; r < tch; ++r)
-                for (int c = 0; c < tcw; ++c) {
-                    recU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
-                        tryU[(std::size_t)r * tcw + c];
-                    recV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
-                        tryV[(std::size_t)r * tcw + c];
-                }
+            if (!monochrome) {
+                for (int r = 0; r < tch; ++r)
+                    for (int c = 0; c < tcw; ++c) {
+                        recU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                            tryU[(std::size_t)r * tcw + c];
+                        recV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                            tryV[(std::size_t)r * tcw + c];
+                    }
+            }
             (*tileOut)[t].assign(buf.begin(), buf.begin() + tileWriter.pos);
         }
     }
@@ -1009,15 +1023,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (hbd10) {
-        // P4-10a: 10-bit MAIN 4:2:0 keyframe walk (HBD
-        // prediction/transform/quant/emission/recon) on generic grid
-        // (64x64 and 16x16 leaves); 10-bit mono, multi-tile and low-delay P
-        // are not wired; all-intra multi-frame (gop_size == 0)
+        // P4-10a: 10-bit MAIN 4:2:0 or monochrome keyframe walk (HBD
+        // prediction/transform/quant/emission/recon) on the generic grid
+        // (64x64 and 16x16 leaves); low-delay P is not wired; all-intra
+        // multi-frame (gop_size == 0)
         // reuses the generic multi-frame TU assembly.
-        if (cfg->chroma != AV1_GPU_CHROMA_420) {
-            createError() = "10-bit keyframes support 4:2:0 only (P4-10a)";
-            return nullptr;
-        }
         if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
             createError() =
                 "10-bit keyframe walk requires a valid generic keyframe grid geometry";
@@ -1597,8 +1607,13 @@ int av1_gpu_enc_recon(Av1GpuEnc* enc, const uint8_t** y, const uint8_t** u, cons
         // P4-10a: 16-bit samples exposed as yuv420p10le bytes (2 bytes/sample
         // little-endian; host byte order is LE on the supported targets).
         *y = reinterpret_cast<const std::uint8_t*>(enc->reconY16.data());
-        if (u != nullptr) *u = reinterpret_cast<const std::uint8_t*>(enc->reconU16.data());
-        if (v != nullptr) *v = reinterpret_cast<const std::uint8_t*>(enc->reconV16.data());
+        if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
+            if (u != nullptr) *u = nullptr;
+            if (v != nullptr) *v = nullptr;
+        } else {
+            if (u != nullptr) *u = reinterpret_cast<const std::uint8_t*>(enc->reconU16.data());
+            if (v != nullptr) *v = reinterpret_cast<const std::uint8_t*>(enc->reconV16.data());
+        }
     } else {
         *y = enc->reconY.data();
         if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {

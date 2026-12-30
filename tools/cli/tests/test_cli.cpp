@@ -256,6 +256,7 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 A1:1 Cmono W176 H144 F25:1", 176, 144, 25, 1, 1, 8},
         {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1, 8},  // mono odd dims legal
         {"YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p10", 128, 128, 30, 1, 0, 10},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono10", 64, 64, 30, 1, 1, 10},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -294,7 +295,6 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 C422", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C444", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
-        {"YUV4MPEG2 W64 H64 F30:1 Cmono10", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p9", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p12", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p16", cli::Y4mError::UnsupportedBitDepth},
@@ -372,14 +372,15 @@ TEST_CASE("P4-8: y4m frame reader: frames, mono, truncation, garbage") {
         CHECK_FALSE(cli::parseY4mBytes(bytes, &f, &err));
         CHECK(err.find("truncated") != std::string::npos);
     }
-    // P4-10a 10-bit mono / 9-bit are refused loudly at header parse
+    // P4-10a 10-bit mono is accepted; 9-bit is refused loudly at header parse
     {
-        const std::string mono = "YUV4MPEG2 W64 H64 F30:1 Cmono10\n";
+        const cli::Y4mParseResult mono = cli::parseY4mHeader("YUV4MPEG2 W64 H64 F30:1 Cmono10");
+        REQUIRE(mono.ok());
+        CHECK(mono.info.chroma == 1);
+        CHECK(mono.info.bitDepth == 10);
+        const std::string p9 = "YUV4MPEG2 W64 H64 F30:1 C420p9\n";
         cli::Y4mFile f;
         std::string err;
-        CHECK_FALSE(cli::parseY4mBytes(std::vector<std::uint8_t>(mono.begin(), mono.end()), &f, &err));
-        CHECK(err.find("10-bit monochrome") != std::string::npos);
-        const std::string p9 = "YUV4MPEG2 W64 H64 F30:1 C420p9\n";
         CHECK_FALSE(cli::parseY4mBytes(std::vector<std::uint8_t>(p9.begin(), p9.end()), &f, &err));
         CHECK(err.find("bit depth") != std::string::npos);
     }
@@ -744,7 +745,6 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         };
         static const Bad10 bad10[] = {
             {"10-bit chroma 2 (4:2:2)", [](Av1GpuCfg* c) { c->chroma = 2; }},
-            {"10-bit mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
             {"10-bit gop 2 (low-delay P)", [](Av1GpuCfg* c) { c->gop_size = 2; }},
             {"10-bit 72x128 (invalid grid residue)",
              [](Av1GpuCfg* c) { c->width = 72; }},
@@ -1282,9 +1282,9 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(bad);
     }
     {
-        // 10-bit monochrome -> input parse error (Cmono10 refused).
-        const std::string h = "YUV4MPEG2 W64 H64 F30:1 Cmono10\nFRAME\n";
-        const std::filesystem::path bad = dir / "tenbit_mono.y4m";
+        // Unsupported bit depth -> input parse error (12-bit mono).
+        const std::string h = "YUV4MPEG2 W64 H64 F30:1 Cmono12\nFRAME\n";
+        const std::filesystem::path bad = dir / "twelvebit_mono.y4m";
         writeFile(bad.string(), std::vector<std::uint8_t>(h.begin(), h.end()));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
         std::filesystem::remove(bad);
@@ -1744,6 +1744,51 @@ TEST_CASE("P4-10: C ABI lossless 10-bit keyframes reconstruct exactly") {
         CHECK(std::memcmp(ry, raw.data(), (std::size_t)yBytes) == 0);
         CHECK(std::memcmp(ru, raw.data() + yBytes, (std::size_t)cBytes) == 0);
         CHECK(std::memcmp(rv, raw.data() + yBytes + cBytes, (std::size_t)cBytes) == 0);
+        av1_gpu_enc_destroy(enc);
+    }
+}
+
+TEST_CASE("P4-10: C ABI 10-bit mono keyframes encode and lossless reconstructs") {
+    std::vector<std::uint8_t> y(64 * 64 * 2);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) {
+            const unsigned val = (unsigned)((c * 7 + r * 11 + 64) & 1023);
+            y[(std::size_t)(r * 64 + c) * 2] = (std::uint8_t)(val & 255);
+            y[(std::size_t)(r * 64 + c) * 2 + 1] = (std::uint8_t)(val >> 8);
+        }
+    for (int qp : {0, 100}) {
+        CAPTURE(qp);
+        Av1GpuCfg cfg{};
+        cfg.width = 64;
+        cfg.height = 64;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = qp;
+        cfg.gop_size = 1;
+        cfg.chroma = AV1_GPU_CHROMA_MONO;
+        cfg.bit_depth = 10;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const int strides[3] = {128, 0, 0};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), nullptr, nullptr, strides, 0),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, 0);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 64);
+        CHECK_EQ(rh, 64);
+        REQUIRE(ry != nullptr);
+        CHECK(ru == nullptr);
+        CHECK(rv == nullptr);
+        if (qp == 0) CHECK(std::memcmp(ry, y.data(), y.size()) == 0);
         av1_gpu_enc_destroy(enc);
     }
 }

@@ -3347,10 +3347,12 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::EcFrameContext* fc,
                                    entropy::DcSignLevelCoeffNaWide* naY,
                                    entropy::DcSignLevelCoeffNaWide* naU,
-                                   entropy::DcSignLevelCoeffNaWide* naV) {
+                                   entropy::DcSignLevelCoeffNaWide* naV, int monochrome) {
     if (writer == nullptr || fc == nullptr || naY == nullptr || naU == nullptr ||
-        naV == nullptr || srcY == nullptr || reconY == nullptr || srcU == nullptr ||
-        srcV == nullptr || reconU == nullptr || reconV == nullptr)
+        naV == nullptr || srcY == nullptr || reconY == nullptr)
+        return;
+    if (!monochrome && (srcU == nullptr || srcV == nullptr || reconU == nullptr ||
+                         reconV == nullptr))
         return;
     if (!keyframeHbdGeometryValid(width, height) || qindex < 0 || qindex > 255) return;
     const bool lossless = (qindex == 0);
@@ -3389,7 +3391,8 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                &leftCtx);
         entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_64X64, entropy::DC_PRED, topCtx,
                                 leftCtx, 0);
-        entropy::writeUvMode(writer, fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
+        if (!monochrome)
+            entropy::writeUvMode(writer, fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
 
         if (lossless) {
             for (int ty = 0; ty < vh; ty += 4)
@@ -3398,6 +3401,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                           miRow + ty / 4, miCol + tx / 4,
                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
                                           lumaMiCols, lumaMiRows, writer, fc, scan4);
+            if (!monochrome) {
             const int uvX = px / 2, uvY = py / 2;
             const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
             const int uvw = ((cw - uvX) < 32) ? (cw - uvX) : 32;
@@ -3421,6 +3425,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                               entropy::BLOCK_32X32, entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
                                               scan4);
+            }
             }
             return;
         }
@@ -3469,6 +3474,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
             for (int x = 0; x < vw; ++x)
                 reconY[(py + y) * width + px + x] = blk[y * 64 + x];
 
+        if (!monochrome) {
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
         const int uvw = ((cw - uvX) < 32) ? (cw - uvX) : 32;
@@ -3520,6 +3526,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                 for (int x = 0; x < uvw; ++x)
                     crecon[(uvY + y) * cw + uvX + x] = cblk[y * 32 + x];
         }
+        }
     };
 
     auto leaf16 = [&](int px, int py) {
@@ -3532,8 +3539,9 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                &leftCtx);
         entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_16X16, entropy::DC_PRED, topCtx,
                                 leftCtx, 0);
-        entropy::writeUvMode(writer, fc, lossless ? 0 : 1, entropy::DC_PRED,
-                            entropy::UV_DC_PRED);
+        if (!monochrome)
+            entropy::writeUvMode(writer, fc, lossless ? 0 : 1, entropy::DC_PRED,
+                                entropy::UV_DC_PRED);
         if (entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
                                         static_cast<std::uint32_t>(entropy::DC_PRED))) {
             entropy::odEcWriteSymbol(writer, 0, fc->filter_intra_cdfs[entropy::BLOCK_16X16], 2);
@@ -3545,6 +3553,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                           miRow + ty / 4, miCol + tx / 4,
                                           entropy::BLOCK_16X16, entropy::COMPONENT_LUMA, naY,
                                           lumaMiCols, lumaMiRows, writer, fc, scan4);
+            if (!monochrome) {
             const int uvX = px / 2, uvY = py / 2;
             const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
             for (int comp = 0; comp < 2; ++comp) {
@@ -3564,6 +3573,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                               entropy::BLOCK_8X8, entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
                                               scan4);
+            }
             }
             return;
         }
@@ -3605,6 +3615,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
             for (int x = 0; x < 16; ++x)
                 reconY[(py + y) * width + px + x] = blk[y * 16 + x];
 
+        if (!monochrome) {
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
         const bool cHasTop = uvY > 0;
@@ -3651,6 +3662,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
             for (int y = 0; y < 8; ++y)
                 for (int x = 0; x < 8; ++x)
                     crecon[(uvY + y) * cw + uvX + x] = cblk[y * 8 + x];
+        }
         }
     };
 

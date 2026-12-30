@@ -268,6 +268,22 @@ $tenLlOut = & $CliPath -i $tenLlY4m -o $tenLlObu --lossless 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit lossless encode exit " + $LASTEXITCODE + ": " + ($tenLlOut -join " "))
 }
+$tenMonoLlY4m = Join-Path $scratch 'ten10_mono_lossless64.y4m'
+$tenMonoLl = New-Object System.Collections.Generic.List[byte]
+$tenMonoLl.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono10`nFRAME`n"))
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        $v = ($c * 7 + $r * 11 + 64) -band 1023
+        $tenMonoLl.Add([byte]($v -band 255))
+        $tenMonoLl.Add([byte](($v -shr 8) -band 3))
+    }
+}
+[IO.File]::WriteAllBytes($tenMonoLlY4m, $tenMonoLl.ToArray())
+$tenMonoLlObu = Join-Path $scratch 'ten10_mono_lossless64.obu'
+$tenMonoLlOut = & $CliPath -i $tenMonoLlY4m -o $tenMonoLlObu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit mono lossless encode exit " + $LASTEXITCODE + ": " + ($tenMonoLlOut -join " "))
+}
 Write-Output ("enc extras: low-delay-P " + (Get-Item $ldpObu).Length + " bytes, 10-bit 2-frame " + (Get-Item $tenObu).Length + " bytes, 10-bit size/multi extras " + $tenExtraObus.Count + " files, 10-bit lossless " + (Get-Item $tenLlObu).Length + " bytes")
 
 # Every accepted 8-bit keyframe residue class (minimum geometry per class):
@@ -417,7 +433,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

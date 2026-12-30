@@ -110,8 +110,9 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                     info.bitDepth = 10;
                     info.chromaTag = "420p10";
                 } else if (value == "mono10") {
-                    return headFail(Y4mError::UnsupportedBitDepth,
-                                    "10-bit monochrome y4m is not wired (P4-10a 4:2:0 only)");
+                    info.chroma = 1;
+                    info.bitDepth = 10;
+                    info.chromaTag = "mono10";
                 } else if (value == "420p9" || value == "420p12" || value == "420p14" ||
                            value == "420p16" || value == "mono9" || value == "mono12" ||
                            value == "mono16") {
