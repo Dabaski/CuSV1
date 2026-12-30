@@ -7559,6 +7559,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   source, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. FFmpeg
   acceptance includes `y444_pe_lossless_176x144.obu` and
   `y444_pe_lossy_176x144.obu`.
+- 10-bit 4:4:4 partial-edge keyframes (4:4:4 slice 11, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`): the HBD
+  leaf16 gained 4:4:4 branches. Lossless: full-size 4x4 WHT chroma TUs over
+  16x16 with BLOCK_16X16 chroma blocks. Lossy: a 16x16 DC_PRED chroma block
+  at luma coordinates coded as one TX_16X16 HBD DCT_DCT TU per plane with
+  `highbdFwdTxfmHb`, `quantizeFpHb` logScale 0, `writeBlockCoeffs`
+  TX_16X16/BLOCK_16X16 and `invTxfm2dAddHb` TX_16X16.
+  `encodeFrameKeyframeGridHbd10Q` restricts chroma444 only against monochrome,
+  so 10-bit 4:4:4 runs the generic keyframe-grid geometry; create accepts it
+  for single-tile keyframes. Multi-tile still requires 64-multiple dims and
+  partial-edge 4:4:4 is unfiltered (deblock refused explicitly, CDEF/
+  restoration keep their 64-multiple refusals). External probe over 6 cases
+  (176x144, 40x48, 16x16; lossless and qp100, decoded as yuv444p10le):
+  lossless recon == source, lossy recon differs from source, and
+  FFmpeg/libdav1d and libaom-av1 decode to encoder recon. FFmpeg acceptance
+  includes `y444p10_pe_lossless_176x144.obu` and
+  `y444p10_pe_lossy_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

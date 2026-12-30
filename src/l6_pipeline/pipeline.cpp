@@ -3503,7 +3503,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     // Checkpoint 1: 10-bit 4:4:4 keyframes use full-size chroma planes at
     // 64-multiple dimensions (lossless leaf64 x4 WHT on the chroma planes;
     // lossy four TX_32X32 DCT_DCT TUs per plane).
-    if (chroma444 && (monochrome || (width % 64) != 0 || (height % 64) != 0))
+    if (chroma444 && monochrome)
         return;
     constexpr int bd = 10;
     const int cw = chroma444 ? width : width / 2;
@@ -3774,8 +3774,13 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                           entropy::BLOCK_16X16, entropy::COMPONENT_LUMA, naY,
                                           lumaMiCols, lumaMiRows, writer, fc, scan4);
             if (!monochrome) {
-            const int uvX = px / 2, uvY = py / 2;
+            const int uvX = chroma444 ? px : px / 2;
+            const int uvY = chroma444 ? py : py / 2;
             const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const int uvW = chroma444 ? 16 : 8;
+            const int uvH = chroma444 ? 16 : 8;
+            const entropy::BlockSize cbs =
+                chroma444 ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
             for (int comp = 0; comp < 2; ++comp) {
                 const std::uint16_t* csrc = comp ?
                     srcV
@@ -3786,11 +3791,11 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                 entropy::DcSignLevelCoeffNaWide* cna = comp ?
                     naV
                     : naU;
-                for (int ty = 0; ty < 8; ty += 4)
-                    for (int tx = 0; tx < 8; tx += 4)
+                for (int ty = 0; ty < uvH; ty += 4)
+                    for (int tx = 0; tx < uvW; tx += 4)
                         emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
                                               uvmiRow + ty / 4, uvmiCol + tx / 4,
-                                              entropy::BLOCK_8X8, entropy::COMPONENT_CHROMA,
+                                              cbs, entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
                                               scan4);
             }
@@ -3836,6 +3841,61 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                 reconY[(py + y) * width + px + x] = blk[y * 16 + x];
 
         if (!monochrome) {
+        if (chroma444) {
+            // 10-bit 4:4:4 lossy chroma at a 16x16 leaf: one TX_16X16 DCT_DCT
+            // TU per plane at luma coordinates (AV1 chroma max tx for a 16x16
+            // 4:4:4 block is TX_16X16).
+            const int uvX = px, uvY = py;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const bool cHasTop = uvY > 0;
+            const bool cHasLeft = uvX > 0;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                std::uint16_t cabove[16] = {0}, cleft[16] = {0}, cpred[256] = {0};
+                if (cHasTop)
+                    for (int i = 0; i < 16; ++i)
+                        cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+                if (cHasLeft)
+                    for (int i = 0; i < 16; ++i)
+                        cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+                const std::uint16_t cAl =
+                    (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+                intra::buildIntraPredictorsHigh(cpred, 16, intra::DC_PRED, 0, 16, 16, cAl,
+                                                cabove, cHasTop ? 16 : 0, 0, cleft,
+                                                cHasLeft ? 16 : 0, 0, nctx, -1, false, bd);
+                std::int16_t cres[256] = {0};
+                for (int y = 0; y < 16; ++y)
+                    for (int x = 0; x < 16; ++x)
+                        cres[y * 16 + x] = static_cast<std::int16_t>(
+                            csrc[(uvY + y) * cw + uvX + x] - cpred[y * 16 + x]);
+                transforms::TxfmParamHb ctp{};
+                ctp.txType = transforms::TxType::DCT_DCT;
+                ctp.txSize = transforms::TxSize::TX_16X16;
+                ctp.lossless = 0;
+                ctp.bd = bd;
+                ctp.isHbd = 1;
+                ctp.eob = 0;
+                std::int32_t ccoeff[256] = {0}, cqc[256] = {0}, cdq[256] = {0};
+                transforms::highbdFwdTxfmHb(cres, ccoeff, 16, ctp);
+                std::uint16_t ceob = 0;
+                transforms::quantizeFpHb(ccoeff, qt, scan16, 256, 0, cqc, cdq, &ceob);
+                entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan16, entropy::TX_16X16,
+                                          entropy::BLOCK_16X16, ceob, uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex, 0, chromaMiCols,
+                                          chromaMiRows);
+                std::uint16_t cblk[256];
+                std::memcpy(cblk, cpred, sizeof(cpred));
+                transforms::invTxfm2dAddHb(cdq, cblk, 16, transforms::TxSize::TX_16X16,
+                                            transforms::TxType::DCT_DCT, bd);
+                for (int y = 0; y < 16; ++y)
+                    for (int x = 0; x < 16; ++x)
+                        crecon[(uvY + y) * cw + uvX + x] = cblk[y * 16 + x];
+            }
+            return;
+        }
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
         const bool cHasTop = uvY > 0;

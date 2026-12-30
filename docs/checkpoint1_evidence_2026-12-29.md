@@ -26,7 +26,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame), including the deblock+CDEF chain (Checkpoint 1 4:4:4 slice 8); the CDEF driver takes chroma subsampling from `CdefFrameCtx`, the 8-bit filter dispatch keeps chroma strength/damping semantics for the 8x8 4:4:4 chroma blocks, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 restoration, 4:4:4 low-delay P and all 4:2:2 remain open.
 2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame), alone and in the full deblock -> CDEF -> restoration chain (Checkpoint 1 4:4:4 slice 9); the restoration drive uses full-size chroma planes with cm subsampling 0/0 and the frame-header restoration mode writes the chroma unit-size bit only when min(subsampling_x, subsampling_y) != 0 (AV1 spec 5.9.20 / libaom read_restoration_mode); FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 low-delay P and all 4:2:2 remain open.
 2026-12-30 update: 8-bit 4:4:4 lossless and lossy single-tile keyframes are supported on the generic keyframe-grid geometry (partial-edge 16x16 leaves and clipped 64x64 leaves; e.g. 176x144, 40x48 and 16x16) (Checkpoint 1 4:4:4 slice 10); the 8-bit leaf16 gained 4:4:4 lossless 4x4 WHT chroma TUs and a 16x16 lossy chroma block coded as one TX_16X16 DCT_DCT TU per plane, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 10-bit 4:4:4 partial-edge still requires 64-multiple dims; 4:4:4 low-delay P and all 4:2:2 remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 231.95 s; full Debug ASan CTest 25/25 in 887.78 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 64/64 cases, 949,935 assertions.
+2026-12-30 update: 10-bit 4:4:4 lossless and lossy single-tile keyframes are supported on the generic keyframe-grid geometry (partial-edge 16x16 leaves and clipped 64x64 leaves; e.g. 176x144, 40x48 and 16x16) (Checkpoint 1 4:4:4 slice 11); the HBD leaf16 gained 4:4:4 lossless 4x4 WHT chroma TUs and a 16x16 lossy chroma block coded as one TX_16X16 HBD DCT_DCT TU per plane, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le to encoder recon. 4:4:4 low-delay P and all 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 232.45 s; full Debug ASan CTest 25/25 in 889.88 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 65/65 cases, 949,976 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -267,6 +268,26 @@ This record lists the measured state at HEAD
   from source (68,579 / 5,168 / 656 bytes) and FFmpeg/libdav1d and libaom-av1
   decode to encoder recon.
 
+### 10-bit 4:4:4 partial-edge keyframes (single-tile)
+
+- Generic keyframe-grid geometries: 176x144 (partial-edge 16x16 leaves),
+  40x48 (clipped 64x64 leaf) and 16x16 (single 16x16 leaf), lossless and
+  qp100 lossy; single-tile.
+- The HBD leaf16 gained 4:4:4 branches: lossless full-size 4x4 WHT chroma TUs
+  over 16x16 with BLOCK_16X16 chroma blocks; lossy a 16x16 DC_PRED chroma block
+  at luma coordinates coded as one TX_16X16 HBD DCT_DCT TU per plane
+  (highbdFwdTxfmHb, quantizeFpHb logScale 0, writeBlockCoeffs TX_16X16 /
+  BLOCK_16X16, invTxfm2dAddHb TX_16X16).
+- `encodeFrameKeyframeGridHbd10Q` now restricts chroma444 only against
+  monochrome, allowing the generic keyframe-grid geometry; create accepts
+  10-bit 4:4:4 single-tile keyframes on that grid. Multi-tile still requires
+  64-multiple dims and partial-edge 4:4:4 remains unfiltered: deblock is
+  refused explicitly, CDEF/restoration keep their 64-multiple refusals.
+- External probe over 6 partial-edge cases (176x144, 40x48, 16x16; lossless and
+  qp100, decoded as yuv444p10le by FFmpeg/libdav1d and libaom-av1): lossless
+  recon == source and both decoders match; lossy recon differs from source
+  (69,671 / 5,368 / 698 bytes) and both decoders match encoder recon.
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -276,10 +297,10 @@ This record lists the measured state at HEAD
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
 3. **Non-4:2:0 formats**: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
    at 64-multiple dimensions are supported, single-tile and multi-tile, with
-   deblock, CDEF and restoration wired for lossy 4:4:4 keyframes; 8-bit 4:4:4
-   additionally covers the generic partial-edge keyframe grid unfiltered
-   (Checkpoint 1 4:4:4 slices 1-10, 2026-12-30); 10-bit 4:4:4 partial-edge,
-   4:4:4 low-delay P and all 4:2:2 remain open.
+   deblock, CDEF and restoration wired for lossy 4:4:4 keyframes; both bit
+   depths additionally cover the generic partial-edge keyframe grid unfiltered
+   (Checkpoint 1 4:4:4 slices 1-11, 2026-12-30); 4:4:4 low-delay P and all 4:2:2
+   remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -413,3 +434,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_444_pe.log`
 - `build/n2_ref_probe/ctest_asan_444_pe.log`
 - `build/n2_ref_probe/fate_444_pe.log`
+- `build/n2_ref_probe/red_444p10_pe.log`
+- `build/n2_ref_probe/probe_444p10_pe.py`
+- `build/n2_ref_probe/probe_444p10_pe.log`
+- `build/n2_ref_probe/cli_after_444p10_pe.log`
+- `build/n2_ref_probe/ctest_release_444p10_pe.log`
+- `build/n2_ref_probe/ctest_asan_444p10_pe.log`
+- `build/n2_ref_probe/fate_444p10_pe.log`

@@ -4758,6 +4758,63 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossy keyframes") {
     std::filesystem::remove(rec);
 }
 
+// Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes (non-64-multiple dims):
+// 176x144 exercises partial-edge 16x16 leaves, 40x48 a clipped 64x64 leaf and
+// 16x16 a single 16x16 leaf. Lossless recon equals the source; lossy recon
+// differs. Partial-edge 4:4:4 remains unfiltered.
+TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
+    const std::filesystem::path dir = testDir();
+    const int dims[3][2] = {{176, 144}, {40, 48}, {16, 16}};
+    for (int d = 0; d < 3; ++d) {
+        const int w = dims[d][0], h = dims[d][1];
+        CAPTURE(w);
+        CAPTURE(h);
+        const std::string base =
+            "y444p10_pe_" + std::to_string(w) + "x" + std::to_string(h);
+        const std::filesystem::path in = dir / (base + ".y4m");
+        const std::filesystem::path out = dir / (base + ".obu");
+        const std::filesystem::path rec = dir / (base + ".raw");
+        writeFile(in.string(), hbdY4m444p10(w, h, 1));
+        const std::vector<std::uint8_t> raw = hbdRaw444p10(w, h);
+        std::vector<std::uint8_t> got;
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw);
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        CHECK(got != raw);
+        std::filesystem::remove(in);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+    }
+    // Partial-edge 4:4:4 in-loop filters remain refused (deblock explicitly).
+    {
+        const std::filesystem::path in = dir / "y444p10_pe_filter.y4m";
+        const std::filesystem::path out = dir / "y444p10_pe_filter.obu";
+        writeFile(in.string(), hbdY4m444p10(176, 144, 1));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--deblock"}),
+                 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--cdef"}),
+                 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--restoration"}),
+                 4);
+        std::filesystem::remove(in);
+        std::filesystem::remove(out);
+    }
+}
+
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and
 // produces a decodable keyframe + P stream. Restoration is now emitted on
 // both the keyframe and the P frame, and the P frame carries CDF state from
