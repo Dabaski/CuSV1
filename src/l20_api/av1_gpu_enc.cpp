@@ -587,7 +587,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     }
     std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
     const std::size_t chromaCoeffs =
-        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : 1u);
+        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : (chroma422 ? 2u : 1u));
     std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
     std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
@@ -1271,7 +1271,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
     }
     std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
     const std::size_t chromaCoeffs =
-        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : 1u);
+        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : (chroma422 ? 2u : 1u));
     std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
     std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
@@ -1641,10 +1641,22 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
         // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile and
         // multi-tile keyframes at width/height multiples of 64 (PROFESSIONAL
-        // profile, subsampling 1/0). Lossy and low-delay P are later slices.
+        // profile, subsampling 1/0), plus 8-bit lossy keyframes at 64-multiple
+        // dimensions (32x64 chroma block coded as two TX_32X32 TUs). Low-delay
+        // P and in-loop filters are later slices.
         if (cfg->qp != 0) {
-            createError() = "4:2:2 lossy keyframes are not wired yet (lossless only)";
-            return nullptr;
+            if (cfg->bit_depth != 8) {
+                createError() = "10-bit 4:2:2 lossy keyframes are not wired yet (8-bit only)";
+                return nullptr;
+            }
+            if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
+                createError() = "8-bit 4:2:2 lossy keyframes require width/height multiples of 64 (lossless covers the partial-edge grid)";
+                return nullptr;
+            }
+            if (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0) {
+                createError() = "4:2:2 in-loop filters are not wired yet (lossy 4:2:2 keyframes only)";
+                return nullptr;
+            }
         }
         if (cfg->gop_size > 1) {
             createError() = "4:2:2 low-delay P is not wired (keyframes only)";

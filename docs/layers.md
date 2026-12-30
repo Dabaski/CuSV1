@@ -7657,6 +7657,25 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   64x80 1f, 96x64 1f, 40x48 2f): FFmpeg/libdav1d and libaom-av1 decode raw
   yuv422p/yuv422p10le equal to recon/source. FFmpeg acceptance includes
   `y422_pe_lossless_176x144.obu` and `y422p10_pe_lossless_176x144.obu`.
+- 8-bit 4:2:2 lossy keyframes (4:2:2 slice 5, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`): a 64x64
+  luma leaf maps to a 32x64 chroma block at uvX=px/2, uvY=py. AV1's chroma
+  transform for a 64x64 luma block at 4:2:2 is TX_32X32 (dav1d/libaom
+  table BS_64x64 layout 422), so each plane is two TX_32X32 DCT_DCT TUs
+  stacked vertically; each TU builds its DC predictor from the current
+  chroma recon and emits with bsize BLOCK_32X64. An initial TX_32X64
+  attempt was rejected by both decoders. The chroma422 grid guards allow
+  lossy 4:2:2 at 64-multiple dims; both single/multi-tile coefficient
+  allocations reserve two 1024-coefficient chroma TUs per leaf (the
+  multi-tile allocation caused an encoder crash in the first 2x2/2x1
+  probe run and was fixed). Create accepts 8-bit 4:2:2 lossy
+  single/multi-tile keyframes at 64-multiple dims and refuses 10-bit
+  lossy, lossy partial-edge, 4:2:2 in-loop filters and low-delay P.
+  External probe over 6 lossy cases (64x64 1f q100; 128x128 1f/2f q100;
+  192x128 1f q100; 256x128 2f q100 2x2; 128x128 2f q200 2x1):
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv422p equal to encoder
+  recon. FFmpeg acceptance includes `y422_lossy_128_2f.obu` and
+  `y422_mt_lossy_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
