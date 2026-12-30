@@ -1793,6 +1793,53 @@ TEST_CASE("P4-10: C ABI 10-bit mono keyframes encode and lossless reconstructs")
     }
 }
 
+TEST_CASE("P4-10: C ABI 10-bit mono multi-tile lossless keyframes reconstruct exactly") {
+    const int W = 128, H = 128;
+    std::vector<std::uint8_t> y((std::size_t)W * H * 2);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c) {
+            const unsigned val = (unsigned)((c * 7 + r * 11 + 64) & 1023);
+            y[(std::size_t)(r * W + c) * 2] = (std::uint8_t)(val & 255);
+            y[(std::size_t)(r * W + c) * 2 + 1] = (std::uint8_t)(val >> 8);
+        }
+    Av1GpuCfg cfg{};
+    cfg.width = W;
+    cfg.height = H;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 0;
+    cfg.chroma = AV1_GPU_CHROMA_MONO;
+    cfg.bit_depth = 10;
+    cfg.tile_cols_log2 = 1;
+    cfg.tile_rows_log2 = 0;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    const int strides[3] = {W * 2, 0, 0};
+    for (int f = 0; f < 2; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), nullptr, nullptr, strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw, W);
+        REQUIRE_EQ(rh, H);
+        REQUIRE(ry != nullptr);
+        CHECK(ru == nullptr);
+        CHECK(rv == nullptr);
+        CHECK(std::memcmp(ry, y.data(), y.size()) == 0);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("P4-6 F1: C ABI low-delay P session (gop_size=4) == structural_f1_4frame.obu") {
     std::vector<std::vector<std::uint8_t>> ys, us, vs;
     f0Sources(&ys, &us, &vs);
