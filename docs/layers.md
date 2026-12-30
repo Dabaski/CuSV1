@@ -7389,6 +7389,20 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   enc/dec exit 0, recon equals source, and FFmpeg/libdav1d and libaom-av1
   decoded raw equals recon/source. FFmpeg acceptance includes
   `ldp128_lossless_filters.obu` and `ten10_ldp128_2f_lossless_filters.obu`.
+- 8-bit 4:4:4 lossless keyframes (4:4:4 slice 1, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l8_bitstream/stream_writer.cpp`,
+  `src/l20_api/av1_gpu_enc.cpp`, `tools/cli/y4m_reader.cpp`):
+  `AV1_GPU_CHROMA_444` and C444 y4m input; `StreamConfig.chroma444` selects
+  the HIGH profile (1) with subsampling 0/0; `encodeFrameKeyframeGridQ`
+  gained `chroma444`, running the lossless 4x4 WHT leaf path with full-size
+  chroma planes and luma-sized chroma blocks; recon returns full-size U/V.
+  Supported: 8-bit 4:4:4 lossless single-tile keyframes at multiples of 64,
+  single-frame and all-intra multi-frame. 4:4:4 lossy, 10-bit 4:4:4, 4:4:4
+  low-delay P/multi-tile and 4:2:2 remain open. External probe over 6 cases
+  (64x64, 128x128, 192x128, 256x128; 1 and 2 frames; one with bypassed
+  filter flags): FFmpeg/libdav1d and libaom-av1 decode to the exact 4:4:4
+  source bytes and recon equals source. FFmpeg acceptance includes
+  `y444_lossless_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

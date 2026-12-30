@@ -165,7 +165,8 @@ void usage() {
         "                   [--gop N] [--bitrate N] [--tiles CxR] [--recon out.raw]\n"
         "                   [--level N] [--sps-max WxH] [--deblock] [--cdef] [--restoration]\n"
         "                   [--bench] [--version]\n"
-        "  -i FILE       input y4m (8-bit 4:2:0 or mono; 10-bit C420p10 4:2:0; 64x64\n"
+        "  -i FILE       input y4m (8-bit 4:2:0, mono or 4:4:4; 10-bit C420p10/Cmono10;\n"
+        "                8-bit C444 is lossless single-tile keyframes at multiples of 64; 64x64\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
         "                10-bit: 128x128 or other multiple-of-64 4:2:0 keyframe, qp\n"
@@ -436,7 +437,9 @@ int cliMain(int argc, char** argv) {
     cfg.fps_den = y4m.info.fpsDen;
     cfg.qp = qp;
     cfg.gop_size = lowDelayP ? gop : (multiFrame ? 0 : 1);
-    cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO : AV1_GPU_CHROMA_420;
+    cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO
+                 : (y4m.info.chroma == 2) ? AV1_GPU_CHROMA_444
+                                          : AV1_GPU_CHROMA_420;
     cfg.bit_depth = y4m.info.bitDepth;
     cfg.level = level;
     cfg.max_width = spsMaxW;
@@ -495,8 +498,9 @@ int cliMain(int argc, char** argv) {
                 const std::size_t bps = y4m.info.bitDepth > 8 ? 2 : 1;
                 recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh * bps);
                 if (ru != nullptr && rv != nullptr) {
-                    const std::size_t cw = (std::size_t)rw / 2;
-                    const std::size_t ch = (std::size_t)rh / 2;
+                    const bool is444 = y4m.info.chroma == 2;
+                    const std::size_t cw = is444 ? (std::size_t)rw : (std::size_t)rw / 2;
+                    const std::size_t ch = is444 ? (std::size_t)rh : (std::size_t)rh / 2;
                     recon.insert(recon.end(), ru, ru + cw * ch * bps);
                     recon.insert(recon.end(), rv, rv + cw * ch * bps);
                 }

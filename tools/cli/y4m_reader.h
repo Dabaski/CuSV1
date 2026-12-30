@@ -25,7 +25,7 @@ struct Y4mInfo {
     int fpsNum = 0;
     int fpsDen = 0;
     int bitDepth = 8;
-    int chroma = 0;  // 0 = 4:2:0, 1 = monochrome
+    int chroma = 0;  // 0 = 4:2:0, 1 = monochrome, 2 = 4:4:4
     std::string chromaTag;
 };
 

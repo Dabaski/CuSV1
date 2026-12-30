@@ -93,6 +93,9 @@ struct StreamConfig {
     // the power-of-two uniform layout by validateTileConfig.
     int tileColsLog2 = 0;
     int tileRowsLog2 = 0;
+    // Checkpoint 1: 8-bit 4:4:4 lossless keyframes (HIGH profile, subsampling
+    // 0/0). 0 keeps every 4:2:0/monochrome stream byte-identical.
+    int chroma444 = 0;
 };
 
 struct FrameConfig {

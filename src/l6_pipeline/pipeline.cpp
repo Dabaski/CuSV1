@@ -2712,6 +2712,7 @@ struct KeyframeGridCtx {
     int W, H, cw, ch;
     int lumaMiCols, lumaMiRows, chromaMiCols, chromaMiRows;
     int monochrome;
+    int chroma444;  // Checkpoint 1: 8-bit 4:4:4 lossless keyframes
     bool emit;
     entropy::AomWriter* w;
     entropy::EcFrameContext* fc;
@@ -2985,9 +2986,15 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
             if (g.eobsV) g.eobsV[idx] = 0xFFFF;
             return;
         }
-        const int uvX = px / 2, uvY = py / 2;
+        const int uvX = g.chroma444 ? px : px / 2;
+        const int uvY = g.chroma444 ? py : py / 2;
         const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
-        const int uvW = vw / 2, uvH = vh / 2;
+        const int uvW = g.chroma444 ? vw : vw / 2;
+        const int uvH = g.chroma444 ? vh : vh / 2;
+        const entropy::BlockSize cbs = g.chroma444 ? entropy::BLOCK_64X64
+                                                   : entropy::BLOCK_32X32;
+        const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
+        const int tileY0c = g.chroma444 ? g.tileY0 : g.tileY0 / 2;
         // dav1d recon_b_intra: chroma pl = 0 then pl = 1 (all U 4x4 TUs in
         // raster order, then all V TUs), after the luma TUs; each chroma TU
         // is predicted from the current chroma recon with TU-relative
@@ -3000,9 +3007,9 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
                 for (int tx = 0; tx < uvW; tx += 4)
                     emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty,
                                       uvmiRow + ty / 4, uvmiCol + tx / 4,
-                                      entropy::BLOCK_32X32,
+                                      cbs,
                                       entropy::COMPONENT_CHROMA, cna, g.chromaMiCols,
-                                      g.chromaMiRows, g.tileX0 / 2, g.tileY0 / 2, true);
+                                      g.chromaMiRows, tileX0c, tileY0c, true);
         }
         if (g.eobsU) g.eobsU[idx] = 0xFFFF;
         if (g.eobsV) g.eobsV[idx] = 0xFFFF;
@@ -3785,17 +3792,19 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int lossless, const KeyframeRestorationState* rst) {
+                              int lossless, const KeyframeRestorationState* rst,
+                              int chroma444) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
-    g.cw = g.W / 2;
-    g.ch = g.H / 2;
+    g.cw = chroma444 ? g.W : g.W / 2;
+    g.ch = chroma444 ? g.H : g.H / 2;
     g.lumaMiCols = g.W / 4;
     g.lumaMiRows = g.H / 4;
     g.chromaMiCols = g.cw / 4;
     g.chromaMiRows = g.ch / 4;
     g.monochrome = monochrome;
+    g.chroma444 = chroma444 ? 1 : 0;
     g.emit = (w != nullptr && fc != nullptr);
     g.w = w;
     g.fc = fc;
@@ -3833,6 +3842,9 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan8x8(g.uscan8);
     transforms::defaultScan4x4(g.lscan4);
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
+    if (g.chroma444 &&
+        (!g.lossless || g.monochrome || (g.W % 64) != 0 || (g.H % 64) != 0))
+        return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
     const int sbCols = (g.W + 63) / 64;
@@ -3886,6 +3898,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.chromaMiCols = cw / 4;
     g.chromaMiRows = ch / 4;
     g.monochrome = monochrome;
+    g.chroma444 = 0;
     g.emit = true;
     g.w = nullptr;
     g.fc = nullptr;

@@ -361,14 +361,15 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,
                               std::int32_t* coeffsY, std::int32_t* coeffsU,
-                              std::int32_t* coeffsV, std::uint16_t* eobsY,
-                              std::uint16_t* eobsU, std::uint16_t* eobsV,
-                              std::int32_t qindex, entropy::AomWriter* w,
-                              entropy::EcFrameContext* fc,
-                              entropy::DcSignLevelCoeffNaWide* naY,
-                              entropy::DcSignLevelCoeffNaWide* naU,
-                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int lossless = 0, const KeyframeRestorationState* rst = nullptr);
+                                std::int32_t* coeffsV, std::uint16_t* eobsY,
+                                std::uint16_t* eobsU, std::uint16_t* eobsV,
+                                std::int32_t qindex, entropy::AomWriter* w,
+                                entropy::EcFrameContext* fc,
+                                entropy::DcSignLevelCoeffNaWide* naY,
+                                entropy::DcSignLevelCoeffNaWide* naU,
+                                entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                                int lossless = 0, const KeyframeRestorationState* rst = nullptr,
+                                int chroma444 = 0);
 // P4-9: trailing lossless = 1 selects the lossless 4x4 WHT leaf path
 // (qindex 0; keyframeLosslessGeometryValid geometry; per-leaf coeffs/eobs
 // are NOT populated - eobs are set to the 0xFFFF sentinel when supplied -

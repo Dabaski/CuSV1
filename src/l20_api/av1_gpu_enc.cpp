@@ -175,9 +175,12 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
     sc.level = enc->cfg.level;
     // P4-10: 10-bit keyframes ride the same generic stream writer (MAIN
-    // profile, 4:2:0 only); 8-bit stays profile 0.
+    // profile, 4:2:0 only); 8-bit stays profile 0. Checkpoint 1: 8-bit 4:4:4
+    // lossless keyframes use HIGH profile with subsampling 0/0.
     sc.encoderBitDepth = enc->cfg.bit_depth;
-    sc.profile = 0;
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    sc.chroma444 = chroma444 ? 1 : 0;
+    sc.profile = chroma444 ? 1 : 0;
     // P4-4: uniform tile config carried through StreamConfig (0/0 = single
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
@@ -558,7 +561,9 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                             const std::uint8_t* v, int ys, int us, int vs, int monochrome,
                             std::vector<std::uint8_t>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
-    const int cw = W / 2, ch = H / 2;
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = chroma444 ? H : H / 2;
     const int leafCount = pipeline::keyframeGridLeafCount(W, H);
     if (leafCount <= 0) return false;
     pixels::Plane srcY(W, H, 8), recY(W, H, 8);
@@ -754,7 +759,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
-                                       monochrome, lossless);
+                                       monochrome, lossless, nullptr,
+                                       chroma444 ? 1 : 0);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -1549,6 +1555,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     const bool hbd10 = cfg->bit_depth == 10;
+    const bool chroma444 = cfg->chroma == AV1_GPU_CHROMA_444;
     if (cfg->bit_depth != 8 && !hbd10) {
         createError() = "bit_depth must be 8 or 10 (12-bit is not wired; P4-10a)";
         return nullptr;
@@ -1579,13 +1586,40 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
-    if (cfg->chroma != AV1_GPU_CHROMA_420 && cfg->chroma != AV1_GPU_CHROMA_MONO) {
-        createError() = "chroma must be AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO";
+    if (cfg->chroma != AV1_GPU_CHROMA_420 && cfg->chroma != AV1_GPU_CHROMA_MONO &&
+        cfg->chroma != AV1_GPU_CHROMA_444) {
+        createError() =
+            "chroma must be AV1_GPU_CHROMA_420, AV1_GPU_CHROMA_MONO or AV1_GPU_CHROMA_444";
         return nullptr;
     }
     if (cfg->qp < 0 || cfg->qp > 255) {
         createError() = "qp (base_q_idx) must be 0..255 (0 = lossless)";
         return nullptr;
+    }
+    if (chroma444) {
+        // Checkpoint 1: 8-bit 4:4:4 lossless single-tile keyframes (64-multiple
+        // frames). Lossy, low-delay P, multi-tile and 10-bit 4:4:4 are later
+        // slices.
+        if (hbd10) {
+            createError() = "10-bit 4:4:4 is not wired yet (8-bit lossless only)";
+            return nullptr;
+        }
+        if (cfg->qp != 0) {
+            createError() = "4:4:4 lossy keyframes are not wired yet (lossless only)";
+            return nullptr;
+        }
+        if (cfg->gop_size > 1) {
+            createError() = "4:4:4 low-delay P is not wired (lossless keyframes only)";
+            return nullptr;
+        }
+        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
+            createError() = "4:4:4 keyframes require width/height multiples of 64";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "4:4:4 multi-tile is not wired";
+            return nullptr;
+        }
     }
     if (cfg->qp == 0) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
@@ -1937,10 +1971,11 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     }
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool hbd10 = enc->cfg.bit_depth == 10;
+    const bool is444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
     // 8-bit: strides are in bytes == samples. 10-bit: strides are in bytes
     // (2 bytes/sample yuv420p10le little-endian).
-    int ys = hbd10 ? W * 2 : W, us = hbd10 ? (W / 2) * 2 : W / 2,
-        vs = hbd10 ? (W / 2) * 2 : W / 2;
+    int ys = hbd10 ? W * 2 : W, us = hbd10 ? (W / 2) * 2 : (is444 ? W : W / 2),
+        vs = hbd10 ? (W / 2) * 2 : (is444 ? W : W / 2);
     if (strides != nullptr) {
         ys = strides[0];
         us = strides[1];
@@ -1949,8 +1984,9 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
             setError(enc, "y stride must be >= width");
             return AV1_GPU_ENC_ERR_INVALID;
         }
-        if (enc->cfg.chroma == AV1_GPU_CHROMA_420 &&
-            (us < (hbd10 ? (W / 2) * 2 : W / 2) || vs < (hbd10 ? (W / 2) * 2 : W / 2))) {
+        const int cwNeed = is444 ? W : W / 2;
+        if (enc->cfg.chroma != AV1_GPU_CHROMA_MONO &&
+            (us < (hbd10 ? cwNeed * 2 : cwNeed) || vs < (hbd10 ? cwNeed * 2 : cwNeed))) {
             setError(enc, "u/v stride must be >= width/2");
             return AV1_GPU_ENC_ERR_INVALID;
         }

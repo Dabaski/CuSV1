@@ -22,6 +22,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <cusv1/av1_gpu_enc.h>
@@ -126,6 +127,22 @@ std::vector<std::uint8_t> makeY4mMono(const std::string& header,
         const char marker[] = "FRAME\n";
         out.insert(out.end(), marker, marker + 6);
         out.insert(out.end(), y.begin(), y.end());
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> makeY4m444(const std::string& header,
+                                     const std::vector<std::vector<std::uint8_t>>& ys,
+                                     const std::vector<std::vector<std::uint8_t>>& us,
+                                     const std::vector<std::vector<std::uint8_t>>& vs) {
+    std::vector<std::uint8_t> out(header.begin(), header.end());
+    out.push_back('\n');
+    for (std::size_t i = 0; i < ys.size(); ++i) {
+        const char marker[] = "FRAME\n";
+        out.insert(out.end(), marker, marker + 6);
+        out.insert(out.end(), ys[i].begin(), ys[i].end());
+        out.insert(out.end(), us[i].begin(), us[i].end());
+        out.insert(out.end(), vs[i].begin(), vs[i].end());
     }
     return out;
 }
@@ -292,7 +309,8 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 A1:1 Cmono W176 H144 F25:1", 176, 144, 25, 1, 1, 8},
         {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1, 8},  // mono odd dims legal
         {"YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p10", 128, 128, 30, 1, 0, 10},
-        {"YUV4MPEG2 W64 H64 F30:1 Cmono10", 64, 64, 30, 1, 1, 10},
+{"YUV4MPEG2 W64 H64 F30:1 Cmono10", 64, 64, 30, 1, 1, 10},
+{"YUV4MPEG2 W64 H64 F30:1 C444", 64, 64, 30, 1, 2, 8},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -329,7 +347,6 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 Ib", cli::Y4mError::Interlaced},
         {"YUV4MPEG2 W64 H64 F30:1 I?", cli::Y4mError::Interlaced},
         {"YUV4MPEG2 W64 H64 F30:1 C422", cli::Y4mError::UnsupportedChroma},
-        {"YUV4MPEG2 W64 H64 F30:1 C444", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C420p9", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p12", cli::Y4mError::UnsupportedBitDepth},
@@ -4296,6 +4313,82 @@ TEST_CASE("CDEF-4d R4b-11: lossless bypasses deblock/CDEF/restoration flags") {
     std::filesystem::remove(outGot);
     std::filesystem::remove(recBase);
     std::filesystem::remove(recGot);
+}
+
+TEST_CASE("Checkpoint 1: 8-bit 4:4:4 lossless keyframes") {
+    const std::filesystem::path dir = testDir();
+    auto makeFrames = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h), u((std::size_t)w * h),
+                v((std::size_t)w * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c) {
+                    y[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+                    u[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>(255 - u[(std::size_t)r * w + c]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return std::make_tuple(ys, us, vs);
+    };
+    const std::filesystem::path in64 = dir / "y444_64.y4m";
+    const std::filesystem::path in128 = dir / "y444_128_2f.y4m";
+    const std::filesystem::path out = dir / "y444.obu";
+    const std::filesystem::path rec = dir / "y444.raw";
+    std::vector<std::uint8_t> raw64, raw128;
+    {
+        auto f = makeFrames(64, 64, 1, &raw64);
+        std::vector<std::uint8_t> bytes = makeY4m444(
+            "YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C444", std::get<0>(f), std::get<1>(f),
+            std::get<2>(f));
+        writeFile(in64.string(), bytes);
+    }
+    {
+        auto f = makeFrames(128, 128, 2, &raw128);
+        std::vector<std::uint8_t> bytes = makeY4m444(
+            "YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C444", std::get<0>(f), std::get<1>(f),
+            std::get<2>(f));
+        writeFile(in128.string(), bytes);
+    }
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    CHECK(std::filesystem::file_size(out) > 0);
+    std::vector<std::uint8_t> got;
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == raw64);
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    CHECK(std::filesystem::file_size(out) > 0);
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == raw128);
+    // Surface refusals: lossy, low-delay P and multi-tile 4:4:4 are not wired.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--gop", "4"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--tiles", "2x1"}),
+             4);
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
 }
 
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and

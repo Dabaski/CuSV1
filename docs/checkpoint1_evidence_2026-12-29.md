@@ -16,7 +16,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: deblock and CDEF are also supported for 10-bit keyframes (4:2:0 and monochrome, single-tile and multi-tile, all-intra multi-frame, including the full deblock -> CDEF -> restoration chain, CDEF-4d R4b-9); 10-bit low-delay deblock/CDEF remains refused.
 2026-12-30 update: deblock and CDEF are also supported for 10-bit low-delay P (4:2:0 and monochrome, single-tile 64x64 and multi-tile 64x64 grids, including the two-pass deblock -> CDEF -> restoration chain, CDEF-4d R4b-10); lossless deblock/CDEF/restoration remain refused.
 2026-12-30 update: lossless frames now accept the deblock, CDEF and restoration flags and bypass the filters, matching the reference's coded_lossless/all_lossless gates (CDEF-4d R4b-11); the emitted lossless recon equals the source and the stream decodes with FFmpeg/libdav1d and libaom-av1.
-2026-12-30 latest measured: full Release CTest 25/25 in 242.95 s; full Debug ASan CTest 25/25 in 882.35 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 60/60 cases, 949,747 assertions.
+2026-12-30 update: 8-bit 4:4:4 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:4:4 slice 1); the 4:4:4 C444 y4m stream, HIGH-profile SPS, lossless 4:4:4 chroma walk and recon return are wired, and decoders match the source. 4:4:4 lossy, 10-bit 4:4:4, 4:4:4 multi-tile/low-delay P and 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 229.57 s; full Debug ASan CTest 25/25 in 877.58 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 61/61 cases, 949,792 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -77,6 +78,16 @@ This record lists the measured state at HEAD
   Lossless frames accept these flags and bypass the filters (CDEF-4d R4b-11,
   2026-12-30).
 
+### 8-bit 4:4:4 lossless keyframes
+
+- 64x64, 128x128, 192x128 and 256x128 single-frame, and 128x128 2-frame
+  all-intra multi-frame; single-tile, width/height multiples of 64.
+- HIGH profile (profile 1), subsampling 0/0, C444 y4m input, full-size U/V
+  planes and recon output; lossless 4x4 WHT TUs with chroma block size equal
+  to luma (Checkpoint 1 4:4:4 slice 1, 2026-12-30).
+- FFmpeg/libdav1d and libaom-av1 decode the emitted streams to the exact 4:4:4
+  source bytes, including a lossless run with the (bypassed) filter flags.
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -84,8 +95,10 @@ This record lists the measured state at HEAD
    multi-frame, low-delay P and monochrome restoration are wired; 8-bit and 10-bit keyframes
    and low-delay P are supported (CDEF-4d R4b-3/R4b-4/R4b-5/R4b-6, 2026-12-30); lossless
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
-3. **Non-4:2:0 / 4:4:4 / 4:2:2 encoding**: not supported by the current 4:2:0/mono
-stream surface.
+3. **Non-4:2:0 formats**: 8-bit 4:4:4 lossless single-tile keyframes at
+   64-multiple dimensions are supported (Checkpoint 1 4:4:4 slice 1, 2026-12-30);
+   4:4:4 lossy, 10-bit 4:4:4, 4:4:4 multi-tile/low-delay P and all 4:2:2 remain
+   open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -152,3 +165,9 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_lossless_filters.log`
 - `build/n2_ref_probe/ctest_asan_lossless_filters.log`
 - `build/n2_ref_probe/fate_lossless_filters.log`
+- `build/n2_ref_probe/probe_444_lossless.py`
+- `build/n2_ref_probe/probe_444_lossless.log`
+- `build/n2_ref_probe/cli_after_444_lossless.log`
+- `build/n2_ref_probe/ctest_release_444_lossless.log`
+- `build/n2_ref_probe/ctest_asan_444_lossless.log`
+- `build/n2_ref_probe/fate_444_lossless.log`

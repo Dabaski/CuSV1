@@ -17,10 +17,13 @@
  *     right/bottom SBs). A partial edge with < 32 px remaining (176x144,
  *     1280x720) forces a partition split and is refused until the recursive
  *     partition tree / 16x16 leaves land;
-*   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
-*     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
-*     generic keyframe grid geometry including partial-edge 16x16 leaves and
-*     multi-tile keyframes);
+ *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
+ *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
+ *     generic keyframe grid geometry including partial-edge 16x16 leaves and
+ *     multi-tile keyframes);
+ *   - Checkpoint 1 4:4:4 slice 1: chroma AV1_GPU_CHROMA_444, 8-bit lossless
+ *     single-tile keyframes at width/height multiples of 64 (single-frame and
+ *     all-intra multi-frame); HIGH profile, subsampling 0/0, C444 y4m input.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a
@@ -97,6 +100,7 @@ extern "C" {
 /* cfg.chroma values. */
 #define AV1_GPU_CHROMA_420 0
 #define AV1_GPU_CHROMA_MONO 1
+#define AV1_GPU_CHROMA_444 2
 
 typedef struct Av1GpuCfg {
     int width, height; /* coded dimensions; P4-8 keyframe walk: 64x64 only */
@@ -106,7 +110,8 @@ typedef struct Av1GpuCfg {
     int qp; /* base_q_idx (qindex) 0..255; 0 = lossless keyframes (P4-9) */
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
-    int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */
+    int chroma; /* AV1_GPU_CHROMA_420, _MONO or _444 (8-bit 4:4:4 lossless
+                 * single-tile keyframes only; HIGH profile) */
     int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1, all-intra multi-frame gop_size==0, or low-delay P on 64x64 tile grids up to 128 tiles; P decision uses 8-bit downshifted planes) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
@@ -227,6 +232,8 @@ int av1_gpu_enc_receive_packet(Av1GpuEnc* enc, uint8_t** buf, size_t* size, int6
  * send_frame, the session's reconstructed frame is readable for the
  * content-1:1 / --recon check (multi-frame: the most recently sent frame;
  * the CLI reads it per frame right after each send). *u/*v are NULL for mono.
+ * For 4:4:4 the U/V planes are full width*height samples (and the CLI writes
+ * them full-size after each Y plane).
  * The plane buffers are owned by the encoder and valid until destroy.
  * Returns AV1_GPU_ENC_OK or AV1_GPU_ENC_ERR_STATE when no frame has been
  * encoded yet. */

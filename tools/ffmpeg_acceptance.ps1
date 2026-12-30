@@ -322,6 +322,34 @@ $tenLdp128LlFullOut = & $CliPath -i $tenY4m -o $tenLdp128LlFullObu --gop 4 --til
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit lossless multi-tile low-delay P filter-flag encode exit " + $LASTEXITCODE + ": " + ($tenLdp128LlFullOut -join " "))
 }
+$y444Y4m = Join-Path $scratch 'y444_128_2f.y4m'
+$y444Bytes = New-Object System.Collections.Generic.List[byte]
+$y444Bytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C444`n"))
+for ($f = 0; $f -lt 2; $f++) {
+    $y444Bytes.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $y444Bytes.Add([byte](($c * 5 + $r * 3 + $f * 11 + 7) -band 255))
+        }
+    }
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $y444Bytes.Add([byte](($c * 3 + $r * 7 + $f * 13 + 29) -band 255))
+        }
+    }
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $uv = ($c * 3 + $r * 7 + $f * 13 + 29) -band 255
+            $y444Bytes.Add([byte](255 - $uv))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($y444Y4m, $y444Bytes.ToArray())
+$y444Obu = Join-Path $scratch 'y444_lossless_128_2f.obu'
+$y444Out = & $CliPath -i $y444Y4m -o $y444Obu --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 lossless keyframe encode exit " + $LASTEXITCODE + ": " + ($y444Out -join " "))
+}
 $tenLdp128FullObu = Join-Path $scratch 'ten10_ldp128_2f_full.obu'
 $tenLdp128FullOut = & $CliPath -i $tenY4m -o $tenLdp128FullObu --gop 4 --tiles 2x2 --qp 100 --deblock --cdef --restoration 2>&1
 if ($LASTEXITCODE -ne 0) {
@@ -552,7 +580,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
