@@ -236,6 +236,19 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
     frame.frameType = 0;  // KEY_FRAME
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
     frame.refreshFrameMask = hs.refresh_frame_mask;
+    if (enc->deblocked) {
+        frame.loopFilterLevel[0] = enc->deblockLevels[0];
+        frame.loopFilterLevel[1] = enc->deblockLevels[1];
+        frame.loopFilterLevelU = enc->deblockLevels[2];
+        frame.loopFilterLevelV = enc->deblockLevels[3];
+    }
+    if (enc->cdefApplied) {
+        frame.cdefDamping = enc->cdefDamping;
+        frame.cdefBits = 0;
+        frame.nbCdefStrengths = 1;
+        frame.cdefYStrength[0] = enc->cdefStrength[0];
+        frame.cdefUVStrength[0] = enc->cdefStrength[1];
+    }
     if (enc->restorationApplied) {
         for (int p = 0; p < 3; ++p) {
             frame.restorationType[p] = enc->restorationType[p];
@@ -958,6 +971,28 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
         losslessFlag);
     if (leaves != leafCount) return false;
+    const bool preRestorationFilters = enc->cfg.deblock != 0 || enc->cfg.cdef != 0;
+    std::vector<std::uint8_t> preFilteredY, preFilteredU, preFilteredV;
+    if (preRestorationFilters) {
+        enc->reconY.resize((std::size_t)W * H);
+        enc->reconU.resize((std::size_t)cw * ch);
+        enc->reconV.resize((std::size_t)cw * ch);
+        for (int row = 0; row < H; ++row)
+            for (int col = 0; col < W; ++col)
+                enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
+                enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
+            }
+        if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+        if (enc->cfg.cdef) {
+            preFilteredY = enc->reconY;
+            preFilteredU = enc->reconU;
+            preFilteredV = enc->reconV;
+            if (!cdefApplyEnc(enc)) return false;
+        }
+    }
     if (enc->cfg.restoration) {
         const int restUnits = (W / 64) * (H / 64);
         std::vector<std::uint8_t> recBuf((std::size_t)W * H);
@@ -966,15 +1001,25 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         std::vector<std::uint8_t> srcBuf((std::size_t)W * H);
         std::vector<std::uint8_t> srcUBuf((std::size_t)cw * ch);
         std::vector<std::uint8_t> srcVBuf((std::size_t)cw * ch);
+        if (preRestorationFilters) {
+            recBuf = enc->reconY;
+            recUBuf = enc->reconU;
+            recVBuf = enc->reconV;
+        } else {
+            for (int row = 0; row < H; ++row)
+                for (int col = 0; col < W; ++col)
+                    recBuf[(std::size_t)row * W + col] = recY.at(col, row);
+            for (int row = 0; row < ch; ++row)
+                for (int col = 0; col < cw; ++col) {
+                    recUBuf[(std::size_t)row * cw + col] = recU.at(col, row);
+                    recVBuf[(std::size_t)row * cw + col] = recV.at(col, row);
+                }
+        }
         for (int row = 0; row < H; ++row)
-            for (int col = 0; col < W; ++col) {
-                recBuf[(std::size_t)row * W + col] = recY.at(col, row);
+            for (int col = 0; col < W; ++col)
                 srcBuf[(std::size_t)row * W + col] = srcY.at(col, row);
-            }
         for (int row = 0; row < ch; ++row)
             for (int col = 0; col < cw; ++col) {
-                recUBuf[(std::size_t)row * cw + col] = recU.at(col, row);
-                recVBuf[(std::size_t)row * cw + col] = recV.at(col, row);
                 srcUBuf[(std::size_t)row * cw + col] = srcU.at(col, row);
                 srcVBuf[(std::size_t)row * cw + col] = srcV.at(col, row);
             }
@@ -983,9 +1028,16 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         l10_filters::restoration::RestorationInfo rsi[3]{};
         std::vector<l10_filters::restoration::RestorationUnitInfo> srcUnitInfo(
             (std::size_t)3 * restUnits);
+        const std::uint8_t* restPreY = nullptr;
+        const std::uint8_t* restPreU = nullptr;
+        const std::uint8_t* restPreV = nullptr;
+        if (!preFilteredY.empty()) restPreY = preFilteredY.data();
+        if (!preFilteredU.empty()) restPreU = preFilteredU.data();
+        if (!preFilteredV.empty()) restPreV = preFilteredV.data();
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
-                srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(), nullptr, nullptr, nullptr, monochrome)) {
+                srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
+                restPreY, restPreU, restPreV, monochrome)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1065,18 +1117,20 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
                                                bufs[(std::size_t)t].begin() + pos);
         }
     }
-    enc->reconY.resize((std::size_t)W * H);
-    for (int row = 0; row < H; ++row)
-        for (int col = 0; col < W; ++col)
-            enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
-    if (!monochrome) {
-        enc->reconU.resize((std::size_t)cw * ch);
-        enc->reconV.resize((std::size_t)cw * ch);
-        for (int row = 0; row < ch; ++row)
-            for (int col = 0; col < cw; ++col) {
-                enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
-                enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
-            }
+    if (!preRestorationFilters || enc->cfg.restoration) {
+        enc->reconY.resize((std::size_t)W * H);
+        for (int row = 0; row < H; ++row)
+            for (int col = 0; col < W; ++col)
+                enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
+        if (!monochrome) {
+            enc->reconU.resize((std::size_t)cw * ch);
+            enc->reconV.resize((std::size_t)cw * ch);
+            for (int row = 0; row < ch; ++row)
+                for (int col = 0; col < cw; ++col) {
+                    enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
+                    enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
+                }
+        }
     }
     return true;
 }
@@ -1135,6 +1189,19 @@ bool assembleLegacyTiles(Av1GpuEnc* enc, int monochrome,
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
+    if (enc->deblocked) {
+        frame.loopFilterLevel[0] = enc->deblockLevels[0];
+        frame.loopFilterLevel[1] = enc->deblockLevels[1];
+        frame.loopFilterLevelU = enc->deblockLevels[2];
+        frame.loopFilterLevelV = enc->deblockLevels[3];
+    }
+    if (enc->cdefApplied) {
+        frame.cdefDamping = enc->cdefDamping;
+        frame.cdefBits = 0;
+        frame.nbCdefStrengths = 1;
+        frame.cdefYStrength[0] = enc->cdefStrength[0];
+        frame.cdefUVStrength[0] = enc->cdefStrength[1];
+    }
     if (enc->restorationApplied) {
         for (int p = 0; p < 3; ++p) {
             frame.restorationType[p] = enc->restorationType[p];
@@ -1292,10 +1359,10 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->deblock != 0) {
-        // P5-3b: deblock is the uniform 64x64 NONE-leaf grid surface: 8-bit
-        // 4:2:0 single-frame keyframes, width/height multiples of 64, no
-        // tiles, not lossless. Mono (the glue is 4:2:0), 10-bit, multi-frame,
-        // low-delay P, multi-tile and lossless are refused (named).
+        // P5-3b: deblock is the 8-bit 4:2:0 keyframe surface (gop_size 1 or
+        // all-intra multi-frame gop_size 0), width/height multiples of 64,
+        // single-tile and multi-tile, not lossless.
+        // Mono (the glue is 4:2:0), 10-bit, low-delay P and lossless are refused.
         if (cfg->deblock != 1) {
             createError() = "deblock must be 0 or 1";
             return nullptr;
@@ -1308,12 +1375,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "deblock requires 4:2.0 chroma (P5-3b mono not wired)";
             return nullptr;
         }
-        if (cfg->gop_size != 1) {
-            createError() = "deblock multi-frame / low-delay P is not wired (P5-3b single keyframe)";
-            return nullptr;
-        }
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "deblock multi-tile is not wired (P5-3b single tile)";
+        if (cfg->gop_size > 1) {
+            createError() = "deblock low-delay P is not wired (P5-3b keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {
@@ -1328,10 +1391,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->cdef != 0) {
-        // P5 CDEF-1b: CDEF is the 64-aligned 4:2:0 8-bit single-frame keyframe
-        // surface (applyCdefToRecon8's uniform dlist is exact for full 64x64
-        // filter blocks with no skip). mono / lossless / multi-frame / low-delay
-        // P / multi-tile / 10-bit are refused (named); the RDO search is CDEF-2.
+        // P5 CDEF-1b: CDEF is the 64-aligned 4:2:0 8-bit keyframe surface
+        // (applyCdefToRecon8's uniform dlist is exact for full 64x64 filter
+        // blocks with no skip), single-tile and multi-tile, gop_size 1 or 0.
+        // Mono, lossless, low-delay P and 10-bit are refused.
+        // The RDO search is CDEF-2.
         if (cfg->cdef != 1) {
             createError() = "cdef must be 0 or 1";
             return nullptr;
@@ -1344,12 +1408,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "CDEF requires 4:2:0 chroma (P5 CDEF-1b mono not wired)";
             return nullptr;
         }
-        if (cfg->gop_size != 1) {
-            createError() = "CDEF multi-frame / low-delay P is not wired (P5 CDEF-1b single keyframe)";
-            return nullptr;
-        }
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "CDEF multi-tile is not wired (P5 CDEF-1b single tile)";
+        if (cfg->gop_size > 1) {
+            createError() = "CDEF low-delay P is not wired (P5 CDEF-1b keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {

@@ -9,6 +9,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes.
 2026-12-30 update: restoration is supported on explicit multi-tile keyframes and all-intra multi-frame grids (not only single-tile keyframes); see the CDEF-4d R4b-3 evidence below.
 2026-12-30 update: restoration is also supported for monochrome input (single-frame, all-intra multi-frame, low-delay P, single-tile and multi-tile); see the CDEF-4d R4b-4 evidence below.
+2026-12-30 update: deblock and CDEF are supported on explicit multi-tile keyframes and all-intra multi-frame keyframes, including the chained deblock -> CDEF -> restoration path; low-delay P deblock/CDEF remains refused.
+2026-12-30 latest measured: full Release CTest 25/25 in 227.68 s; full Debug ASan CTest 25/25 in 866.11 s; `av1_cli_tests` 56/56 cases, 949,562 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -38,6 +40,7 @@ This record lists the measured state at HEAD
   the C ABI test, and CLI+FFmpeg decode (minimum and multi-SB representative per class).
 - Lossless keyframes on the generic grid, including partial-edge leaves (16x16/40x48/48x48/176x144 and mono).
 - Multi-tile keyframes (single-frame and all-intra multi-frame).
+- Multi-tile and all-intra multi-frame keyframes with deblock, CDEF, and the full deblock -> CDEF -> restoration chain (8-bit 4:2:0; low-delay P remains refused for deblock/CDEF).
 - Lossless multi-tile keyframes (single-frame and all-intra multi-frame).
 - 8-bit low-delay P:
   - qp 0..255 (q0 = lossless),
@@ -90,6 +93,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_mono_rest.log`
 - `build/n2_ref_probe/ctest_asan_mono_rest.log`
 - `build/n2_ref_probe/probe_rest_long.py`
+- `build/n2_ref_probe/probe_mt_filters.py`
+- `build/n2_ref_probe/cli_after_mt_filters.log`
+- `build/n2_ref_probe/ctest_release_mt_filters.log`
+- `build/n2_ref_probe/ctest_asan_mt_filters.log`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`
 - `build/n2_ref_probe/cli_full_after_10b_mt.log`

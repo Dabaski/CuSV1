@@ -7315,6 +7315,13 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   the pinned SVT reference hardcodes 3). Tile-local `encodeFrameKeyframeGridQ`
   emission adds the restoration state's tile origin to SB coordinates, and
   64x64 mono restoration routes through the generalized low-delay helper.
+- Multi-tile and all-intra multi-frame deblock/CDEF (`src/l20_api/av1_gpu_enc.cpp`):
+  `encodeKeyframeTilesGrid` runs deblock then CDEF after pass 1, snapshots the
+  deblocked recon before CDEF for restoration stripe boundaries, and feeds the
+  filtered recon into restoration pass 2; `assembleLegacyTiles` and
+  `emitAllIntraFrame` write the deblock/CDEF header fields; create accepts
+  explicit tiles and `gop_size == 0` for these filters, while low-delay P
+  remains refused.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

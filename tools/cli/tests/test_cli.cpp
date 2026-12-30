@@ -3554,26 +3554,53 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
         if (ra[i] != rb[i]) ++diff;
     CHECK(diff > 0);
 
-    // Refusals (create errors, exit 4): lossless, multi-frame, non-64-aligned,
-    // multi-tile, 10-bit, mono.
+    // Multi-tile CDEF: the 128x128 noisy fixture with 2x1 tiles must apply
+    // CDEF (stream and recon differ from the same-tiles baseline).
+    const std::filesystem::path outCdefTiles = dir / "cdef_tiles.obu";
+    const std::filesystem::path outNoTiles = dir / "nocdef_tiles.obu";
+    const std::filesystem::path reconCdefTiles = dir / "cdef_tiles_recon.raw";
+    const std::filesystem::path reconNoTiles = dir / "nocdef_tiles_recon.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outCdefTiles.string(), "--cdef",
+                       "--tiles", "2x1", "--recon", reconCdefTiles.string()}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outNoTiles.string(), "--qp", "100",
+                       "--tiles", "2x1", "--recon", reconNoTiles.string()}),
+               0);
+    REQUIRE(readFile(outCdefTiles.string(), &ca));
+    REQUIRE(readFile(outNoTiles.string(), &cb));
+    CHECK(ca != cb);
+    REQUIRE(readFile(reconCdefTiles.string(), &ra));
+    REQUIRE(readFile(reconNoTiles.string(), &rb));
+    REQUIRE(ra.size() == rb.size());
+    std::size_t tileDiff = 0;
+    for (std::size_t i = 0; i < ra.size(); ++i)
+        if (ra[i] != rb[i]) ++tileDiff;
+    CHECK(tileDiff > 0);
+
     const std::filesystem::path out = dir / "cdef_rc.obu";
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 4);
+    // All-intra multi-frame CDEF, single-tile and multi-tile.
     {
         const std::filesystem::path in2 = dir / "cdef_2f.y4m";
         writeFile(in2.string(),
                   makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {y, y}, {u, u}, {v, v}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--cdef"}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--cdef"}), 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--cdef", "--tiles",
+                         "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
         std::filesystem::remove(in2);
     }
+    // Refusals (create errors, exit 4): lossless, non-64-aligned, 10-bit, mono.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 4);
     {
         const std::filesystem::path inBad = dir / "cdef_176.y4m";
         writeFile(inBad.string(), fixtureGridY4m420(176, 144));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--cdef"}), 4);
         std::filesystem::remove(inBad);
     }
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--tiles",
-                     "2x1"}),
-             4);
     {
         const std::filesystem::path in10 = dir / "cdef_10.y4m";
         writeFile(in10.string(), hbdY4m420p10(128, 128));
@@ -3591,6 +3618,10 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
     std::filesystem::remove(outNo);
     std::filesystem::remove(reconCdef);
     std::filesystem::remove(reconNo);
+    std::filesystem::remove(outCdefTiles);
+    std::filesystem::remove(outNoTiles);
+    std::filesystem::remove(reconCdefTiles);
+    std::filesystem::remove(reconNoTiles);
 }
 
 // CDEF-4d R4b-2: CLI --restoration runs the two-pass loop-restoration
@@ -3598,9 +3629,10 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
 // + the per-plane frame restoration type/unit size). The noisy 64x64 fixture
 // makes the luma Wiener search active, so the --restoration stream must differ
 // from the --qp 100 stream (restoration signalled + coefficients emitted) and
-// its recon must differ (the filter applied). 64x64 is the restorationDriveFrame
-// surface (one 64x64 restoration unit per plane); multi-unit frames are a named
-// follow-up. The real-decoder content gate is the R6 conformance-matrix row.
+// its recon must differ (the filter applied).
+// The 64x64 case exercises one restoration unit per plane; the multi-tile cases
+// below exercise multiple units per plane and per-tile coefficient emission.
+// The real-decoder content gate is the R6 conformance-matrix row.
 TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals") {
     const std::filesystem::path dir = testDir();
     const int w = 64, h = 64;
@@ -3694,6 +3726,30 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     for (std::size_t i = 0; i < mra.size(); ++i)
         if (mra[i] != mrb[i]) ++mdiff;
     CHECK(mdiff > 0);
+    // Full in-loop filter chain on a multi-tile keyframe: deblock, CDEF, restoration.
+    // The stream and recon must differ from restoration-only.
+    const std::filesystem::path outMtFull = dir / "rest_128_mt_full.obu";
+    const std::filesystem::path recMtFull = dir / "rest_128_mt_full_recon.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", outMtFull.string(), "--qp", "100",
+                       "--restoration", "--deblock", "--cdef", "--tiles", "2x1", "--recon",
+                       recMtFull.string()}),
+               0);
+    REQUIRE(readFile(outMtFull.string(), &mra));
+    REQUIRE(readFile(outMtRes.string(), &mrb));
+    CHECK(mra != mrb);
+    REQUIRE(readFile(recMtFull.string(), &mra));
+    REQUIRE(readFile(recMtRes.string(), &mrb));
+    REQUIRE(mra.size() == mrb.size());
+    std::size_t fullDiff = 0;
+    for (std::size_t i = 0; i < mra.size(); ++i)
+        if (mra[i] != mrb[i]) ++fullDiff;
+    CHECK(fullDiff > 0);
+    // Standalone deblock on a multi-tile keyframe.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock", "--tiles", "2x1"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", out.string(), "--qp", "100",
                      "--restoration", "--tiles", "2x2"}),
              0);
@@ -3720,6 +3776,8 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(outMtNo);
     std::filesystem::remove(recMtRes);
     std::filesystem::remove(recMtNo);
+    std::filesystem::remove(outMtFull);
+    std::filesystem::remove(recMtFull);
 
     // Refusals (create errors, exit 4): same unsupported surface as --cdef.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 4);
