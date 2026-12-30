@@ -176,11 +176,14 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     sc.level = enc->cfg.level;
     // P4-10: 10-bit keyframes ride the same generic stream writer (MAIN
     // profile, 4:2:0 only); 8-bit stays profile 0. Checkpoint 1: 8-bit 4:4:4
-    // lossless keyframes use HIGH profile with subsampling 0/0.
+    // keyframes use HIGH profile with subsampling 0/0; 8-bit 4:2:2 lossless
+    // keyframes use PROFESSIONAL profile with subsampling 1/0.
     sc.encoderBitDepth = enc->cfg.bit_depth;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     sc.chroma444 = chroma444 ? 1 : 0;
-    sc.profile = chroma444 ? 1 : 0;
+    sc.chroma422 = chroma422 ? 1 : 0;
+    sc.profile = chroma444 ? 1 : (chroma422 ? 2 : 0);
     // P4-4: uniform tile config carried through StreamConfig (0/0 = single
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
@@ -566,8 +569,9 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                             std::vector<std::uint8_t>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     const int leafCount = pipeline::keyframeGridLeafCount(W, H);
     if (leafCount <= 0) return false;
     pixels::Plane srcY(W, H, 8), recY(W, H, 8);
@@ -618,7 +622,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
             pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                                coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                                eobsV.data(), enc->effQ, &w1, &fc, &naY, &naU, &naV,
-                                               monochrome, lossless, nullptr, chroma444 ? 1 : 0);
+                                               monochrome, lossless, nullptr, chroma444 ? 1 : 0,
+                                               chroma422 ? 1 : 0);
         }
         // The recon into the session buffers, then deblock + CDEF (reference
         // order), exactly as the baseline path does.
@@ -740,7 +745,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                            coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                            eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
-                                           monochrome, lossless, &rst, chroma444 ? 1 : 0);
+                                           monochrome, lossless, &rst, chroma444 ? 1 : 0,
+                                           chroma422 ? 1 : 0);
         if (w.pos == 0 || w.pos > tile.size()) return false;
         tile.resize((std::size_t)w.pos);
         *tileOut = std::move(tile);
@@ -766,7 +772,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                        monochrome, lossless, nullptr,
-                                       chroma444 ? 1 : 0);
+                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -1609,9 +1615,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->chroma != AV1_GPU_CHROMA_420 && cfg->chroma != AV1_GPU_CHROMA_MONO &&
-        cfg->chroma != AV1_GPU_CHROMA_444) {
+        cfg->chroma != AV1_GPU_CHROMA_444 && cfg->chroma != AV1_GPU_CHROMA_422) {
         createError() =
-            "chroma must be AV1_GPU_CHROMA_420, AV1_GPU_CHROMA_MONO or AV1_GPU_CHROMA_444";
+            "chroma must be AV1_GPU_CHROMA_420, AV1_GPU_CHROMA_MONO, AV1_GPU_CHROMA_444 or AV1_GPU_CHROMA_422";
         return nullptr;
     }
     if (cfg->qp < 0 || cfg->qp > 255) {
@@ -1626,6 +1632,31 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // 64-multiple grid; 4:4:4 low-delay P is a later slice.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
+            return nullptr;
+        }
+    }
+    if (cfg->chroma == AV1_GPU_CHROMA_422) {
+        // Checkpoint 1: 8-bit 4:2:2 lossless single-tile keyframes at
+        // width/height multiples of 64 (PROFESSIONAL profile, subsampling
+        // 1/0). 10-bit, lossy, multi-tile and low-delay P are later slices.
+        if (hbd10) {
+            createError() = "10-bit 4:2:2 is not wired yet (8-bit lossless only)";
+            return nullptr;
+        }
+        if (cfg->qp != 0) {
+            createError() = "4:2:2 lossy keyframes are not wired yet (lossless only)";
+            return nullptr;
+        }
+        if (cfg->gop_size > 1) {
+            createError() = "4:2:2 low-delay P is not wired (keyframes only)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "4:2:2 multi-tile is not wired yet (single-tile keyframes only)";
+            return nullptr;
+        }
+        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
+            createError() = "4:2:2 keyframes require width/height multiples of 64";
             return nullptr;
         }
     }
@@ -2025,7 +2056,8 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     // 64x64 (the pinned decision walk has no restoration hook yet). The
     // restorationDriveFrame surface covers all 64x64 units of the frame.
     const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10 &&
-                        enc->cfg.restoration == 0 && enc->cfg.chroma != AV1_GPU_CHROMA_444;
+                        enc->cfg.restoration == 0 && enc->cfg.chroma != AV1_GPU_CHROMA_444 &&
+                        enc->cfg.chroma != AV1_GPU_CHROMA_422;
     const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;

@@ -96,6 +96,9 @@ struct StreamConfig {
     // Checkpoint 1: 8-bit 4:4:4 lossless keyframes (HIGH profile, subsampling
     // 0/0). 0 keeps every 4:2:0/monochrome stream byte-identical.
     int chroma444 = 0;
+    // Checkpoint 1: 8-bit 4:2:2 lossless keyframes (PROFESSIONAL profile,
+    // subsampling 1/0).
+    int chroma422 = 0;
 };
 
 struct FrameConfig {

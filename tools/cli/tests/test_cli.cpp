@@ -342,6 +342,7 @@ TEST_CASE("P4-8: y4m header parse grid") {
 {"YUV4MPEG2 W64 H64 F30:1 Cmono10", 64, 64, 30, 1, 1, 10},
         {"YUV4MPEG2 W64 H64 F30:1 C444", 64, 64, 30, 1, 2, 8},
         {"YUV4MPEG2 W64 H64 F30:1 C444p10", 64, 64, 30, 1, 2, 10},
+        {"YUV4MPEG2 W64 H64 F30:1 C422", 64, 64, 30, 1, 3, 8},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -377,7 +378,6 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 It", cli::Y4mError::Interlaced},
         {"YUV4MPEG2 W64 H64 F30:1 Ib", cli::Y4mError::Interlaced},
         {"YUV4MPEG2 W64 H64 F30:1 I?", cli::Y4mError::Interlaced},
-        {"YUV4MPEG2 W64 H64 F30:1 C422", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C420p9", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p12", cli::Y4mError::UnsupportedBitDepth},
@@ -677,7 +677,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
     static const BadCfg bad[] = {
         {"bit_depth 9", [](Av1GpuCfg* c) { c->bit_depth = 9; }},
         {"bit_depth 12", [](Av1GpuCfg* c) { c->bit_depth = 12; }},
-    {"chroma 3 (invalid)", [](Av1GpuCfg* c) { c->chroma = 3; }},
+        {"chroma 4 (invalid)", [](Av1GpuCfg* c) { c->chroma = 4; }},
         // qp 0 is handled by the P4-9 lossless keyframe path for this 64x64
         // single-frame config; only out-of-range qp values are create errors.
         {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
@@ -828,7 +828,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
             void (*mutate)(Av1GpuCfg*);
         };
         static const Bad10 bad10[] = {
-            {"10-bit chroma 3 (invalid)", [](Av1GpuCfg* c) { c->chroma = 3; }},
+            {"10-bit chroma 3 (4:2:2 not wired)", [](Av1GpuCfg* c) { c->chroma = 3; }},
             {"10-bit 72x128 (invalid grid residue)",
              [](Av1GpuCfg* c) { c->width = 72; }},
             {"10-bit 128x24 (invalid grid residue)",
@@ -4846,6 +4846,85 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
+}
+
+// Checkpoint 1: 8-bit 4:2:2 lossless keyframes: C422 y4m input at 64-multiple
+// dimensions, single-tile, single-frame and all-intra multi-frame. Lossy,
+// multi-tile, 10-bit and non-64-multiple 4:2:2 remain refused.
+TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
+    const std::filesystem::path dir = testDir();
+    auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h),
+                u((std::size_t)(w / 2) * h), v((std::size_t)(w / 2) * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    y[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    u[(std::size_t)r * (w / 2) + c] =
+                        static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[(std::size_t)r * (w / 2) + c] =
+                        static_cast<std::uint8_t>(255 - u[(std::size_t)r * (w / 2) + c]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422",
+                          ys, us, vs);
+    };
+    const std::filesystem::path in64 = dir / "y422_64.y4m";
+    const std::filesystem::path in128 = dir / "y422_128_2f.y4m";
+    const std::filesystem::path out = dir / "y422.obu";
+    const std::filesystem::path rec = dir / "y422.raw";
+    std::vector<std::uint8_t> raw64, raw128;
+    writeFile(in64.string(), makeY4m(64, 64, 1, &raw64));
+    writeFile(in128.string(), makeY4m(128, 128, 2, &raw128));
+    std::vector<std::uint8_t> got;
+    {
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw64);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw128);
+    }
+    // Refusals: 4:2:2 lossy, multi-tile and non-64-multiple are not wired.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--tiles", "2x1"}),
+             4);
+    {
+        const std::filesystem::path inBad = dir / "y422_72x64.y4m";
+        std::vector<std::uint8_t> rawBad;
+        writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless"}),
+                 4);
+        std::filesystem::remove(inBad);
+    }
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
 }
 
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and

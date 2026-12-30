@@ -123,13 +123,18 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                     info.chroma = 2;
                     info.bitDepth = 10;
                     info.chromaTag = "444p10";
+                } else if (value == "422") {
+                    // Checkpoint 1: 8-bit 4:2:2 lossless keyframes.
+                    info.chroma = 3;
+                    info.bitDepth = 8;
+                    info.chromaTag = "422";
                 } else if (value == "420p9" || value == "420p12" || value == "420p14" ||
                            value == "420p16" || value == "mono9" || value == "mono12" ||
                            value == "mono16") {
                     return headFail(Y4mError::UnsupportedBitDepth,
                                     "y4m bit depth (" + value +
                                         ") is not supported (P4-10a: 8-bit and 10-bit 4:2:0 only)");
-                } else if (value == "411" || value == "422" ||
+                } else if (value == "411" ||
                            value.compare(0, 3, "422") == 0 ||
                            value.compare(0, 3, "444") == 0 ||
                            value.compare(0, 3, "411") == 0 ||
@@ -138,7 +143,7 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                            value == "422p16" || value == "444p16") {
                     return headFail(Y4mError::UnsupportedChroma,
                                     "y4m chroma " + value +
-                                        " is not supported (8/10-bit 420/mono and 444 only)");
+                                        " is not supported (8/10-bit 420/mono, 8-bit 444 and 8-bit 422 only)");
                 } else {
                     return headFail(Y4mError::UnsupportedChroma,
                                     "unknown y4m chroma tag " + value);
@@ -185,9 +190,12 @@ bool parseY4mBytes(const std::vector<std::uint8_t>& bytes, Y4mFile* out, std::st
     const std::size_t h = (std::size_t)hdr.info.height;
     const std::size_t bytesPerSample = hdr.info.bitDepth > 8 ? 2 : 1;
     const std::size_t ySize = w * h * bytesPerSample;
-    const std::size_t cSize = hdr.info.chroma == 0
-                                  ? (w / 2) * (h / 2) * bytesPerSample
-                                  : (hdr.info.chroma == 2 ? w * h * bytesPerSample : 0);
+    const std::size_t cSize =
+        hdr.info.chroma == 0
+            ? (w / 2) * (h / 2) * bytesPerSample
+            : (hdr.info.chroma == 2
+                   ? w * h * bytesPerSample
+                   : (hdr.info.chroma == 3 ? (w / 2) * h * bytesPerSample : 0));
     const std::size_t frameBytes = ySize + 2 * cSize;
     std::size_t pos = firstNl + 1;
     while (pos < data.size()) {

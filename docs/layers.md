@@ -7590,6 +7590,27 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   FFmpeg/libdav1d and libaom-av1 decode raw yuv444p/yuv444p10le to encoder
   recon. FFmpeg acceptance includes `y444_pe_deblock_176x144.obu` and
   `y444p10_pe_deblock_176x144.obu`.
+- 8-bit 4:2:2 lossless keyframes (4:2:2 slice 1, 2026-12-30)
+  (`src/l20_api/av1_gpu_enc.cpp`, `src/l20_api/include/cusv1/av1_gpu_enc.h`,
+  `src/l8_bitstream/stream_writer.h`, `src/l8_bitstream/stream_writer.cpp`,
+  `src/l6_pipeline/pipeline.h`, `src/l6_pipeline/pipeline.cpp`,
+  `tools/cli/y4m_reader.cpp`, `tools/cli/cli_main.cpp`): added
+  `AV1_GPU_CHROMA_422` (=3) and C422 y4m input (chroma=3, chroma plane
+  (w/2)*h); CLI maps it to the new enum and sizes 4:2:2 recon as W/2 x H.
+  `StreamConfig.chroma422` selects PROFESSIONAL profile (2) with subsampling
+  1/0; `validateStream` admits 8-bit profile-2 4:2:2. The 8-bit keyframe grid
+  walk gained `KeyframeGridCtx.chroma422`: cw=W/2, ch=H; the lossless leaf64
+  chroma walk uses full-height chroma and BLOCK_32X64 chroma blocks with 4x4
+  WHT TUs. Create accepts 8-bit 4:2:2 lossless single-tile keyframes at
+  64-multiple dims (single-frame and all-intra multi-frame); 10-bit, lossy,
+  multi-tile, non-64-multiple and low-delay P 4:2:2 are refused. The first
+  full CLI run crashed in `P4-9: lossless multi-tile all-intra multi-frame
+  reconstructs exactly` because the multi-tile walk left `g.chroma422`
+  uninitialized; default initializers plus `g.chroma422 = 0` in
+  `encodeFrameKeyframeTilesQ` fixed it. External probe over 4 lossless cases
+  (64x64 1f, 128x128 1f/2f, 192x128 1f): FFmpeg/libdav1d and libaom-av1 decode
+  raw yuv422p equal to recon/source. FFmpeg acceptance includes
+  `y422_lossless_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

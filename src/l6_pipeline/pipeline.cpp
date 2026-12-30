@@ -2712,7 +2712,8 @@ struct KeyframeGridCtx {
     int W, H, cw, ch;
     int lumaMiCols, lumaMiRows, chromaMiCols, chromaMiRows;
     int monochrome;
-    int chroma444;  // Checkpoint 1: 8-bit 4:4:4 lossless keyframes
+    int chroma444 = 0;  // Checkpoint 1: 8-bit 4:4:4 keyframes
+    int chroma422 = 0;  // Checkpoint 1: 8-bit 4:2:2 lossless keyframes
     bool emit;
     entropy::AomWriter* w;
     entropy::EcFrameContext* fc;
@@ -2987,14 +2988,16 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
             return;
         }
         const int uvX = g.chroma444 ? px : px / 2;
-        const int uvY = g.chroma444 ? py : py / 2;
+        const int uvY = (g.chroma444 || g.chroma422) ? py : py / 2;
         const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
         const int uvW = g.chroma444 ? vw : vw / 2;
-        const int uvH = g.chroma444 ? vh : vh / 2;
-        const entropy::BlockSize cbs = g.chroma444 ? entropy::BLOCK_64X64
-                                                   : entropy::BLOCK_32X32;
+        const int uvH = (g.chroma444 || g.chroma422) ? vh : vh / 2;
+        const entropy::BlockSize cbs = g.chroma444
+                                           ? entropy::BLOCK_64X64
+                                           : (g.chroma422 ? entropy::BLOCK_32X64
+                                                          : entropy::BLOCK_32X32);
         const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
-        const int tileY0c = g.chroma444 ? g.tileY0 : g.tileY0 / 2;
+        const int tileY0c = (g.chroma444 || g.chroma422) ? g.tileY0 : g.tileY0 / 2;
         // dav1d recon_b_intra: chroma pl = 0 then pl = 1 (all U 4x4 TUs in
         // raster order, then all V TUs), after the luma TUs; each chroma TU
         // is predicted from the current chroma recon with TU-relative
@@ -4061,18 +4064,19 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                               int lossless, const KeyframeRestorationState* rst,
-                              int chroma444) {
+    int chroma444, int chroma422) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
     g.cw = chroma444 ? g.W : g.W / 2;
-    g.ch = chroma444 ? g.H : g.H / 2;
+    g.ch = (chroma444 || chroma422) ? g.H : g.H / 2;
     g.lumaMiCols = g.W / 4;
     g.lumaMiRows = g.H / 4;
     g.chromaMiCols = g.cw / 4;
     g.chromaMiRows = g.ch / 4;
     g.monochrome = monochrome;
     g.chroma444 = chroma444 ? 1 : 0;
+    g.chroma422 = chroma422 ? 1 : 0;
     g.emit = (w != nullptr && fc != nullptr);
     g.w = w;
     g.fc = fc;
@@ -4111,6 +4115,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan4x4(g.lscan4);
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     if (g.chroma444 && g.monochrome)
+        return;
+    if (g.chroma422 && (g.monochrome || !g.lossless || (g.W % 64) != 0 || (g.H % 64) != 0))
         return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
@@ -4170,6 +4176,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.chromaMiRows = ch / 4;
     g.monochrome = monochrome;
     g.chroma444 = chroma444 ? 1 : 0;
+    g.chroma422 = 0;
     g.emit = true;
     g.w = nullptr;
     g.fc = nullptr;

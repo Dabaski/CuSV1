@@ -71,13 +71,17 @@ std::uint8_t tileSizeBytesMinus1(const std::uint32_t* tileSizes, int tileCount) 
 
 bool validateStream(const StreamConfig& cfg) {
     // P4-10: MAIN profile 8-bit or 10-bit 4:2:0/monochrome. Checkpoint 1 adds
-    // HIGH profile 8-bit and 10-bit 4:4:4 keyframes; 12-bit and PROFESSIONAL
-    // remain refused.
-    if (cfg.profile != 0 && cfg.profile != 1) return false;
+    // HIGH profile 8-bit and 10-bit 4:4:4 keyframes and PROFESSIONAL profile
+    // 8-bit 4:2:2 lossless keyframes; 12-bit remains refused.
+    if (cfg.profile != 0 && cfg.profile != 1 && cfg.profile != 2) return false;
     if (cfg.chroma444 && cfg.profile != 1) return false;
-    if (!cfg.chroma444 && cfg.profile != 0) return false;
+    if (cfg.chroma422 && cfg.profile != 2) return false;
+    if (!cfg.chroma444 && !cfg.chroma422 && cfg.profile != 0) return false;
+    if (cfg.chroma444 && cfg.chroma422) return false;
     if (cfg.chroma444 && cfg.monochrome) return false;
+    if (cfg.chroma422 && cfg.monochrome) return false;
     if (cfg.chroma444 && cfg.encoderBitDepth != 8 && cfg.encoderBitDepth != 10) return false;
+    if (cfg.chroma422 && cfg.encoderBitDepth != 8) return false;
     if (cfg.encoderBitDepth != 8 && cfg.encoderBitDepth != 10) return false;
     if (cfg.encoderBitDepth == 10 && cfg.enableSuperres) return false;
     if (!isFlag(cfg.monochrome) || !isFlag(cfg.stillPicture)) return false;
@@ -264,6 +268,9 @@ int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
         sh->subsampling_y = 0;
     } else if (cfg.chroma444) {
         sh->subsampling_x = 0;
+        sh->subsampling_y = 0;
+    } else if (cfg.chroma422) {
+        sh->subsampling_x = 1;
         sh->subsampling_y = 0;
     } else {
         sh->subsampling_x = 1;

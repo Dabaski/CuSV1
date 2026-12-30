@@ -372,7 +372,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                                 entropy::DcSignLevelCoeffNaWide* naU,
                                 entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                                 int lossless = 0, const KeyframeRestorationState* rst = nullptr,
-                                int chroma444 = 0);
+                                int chroma444 = 0, int chroma422 = 0);
 // P4-9: trailing lossless = 1 selects the lossless 4x4 WHT leaf path
 // (qindex 0; keyframeLosslessGeometryValid geometry; per-leaf coeffs/eobs
 // are NOT populated - eobs are set to the 0xFFFF sentinel when supplied -
