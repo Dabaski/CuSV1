@@ -69,6 +69,17 @@ session combinations.
 5. **Held by owner**: Candidate B and B3 zero-copy device-buffer CUDA ABI / GPU
 encode are not authorized and not started.
 
+## 2026-12-30 multi-tile 10-bit P investigation (not landed)
+
+Attempted to generalize the verified 64x64 10-bit low-delay P path to
+multi-tile grids (128x128, 128x64, 64x128). The attempt tested both tile-0
+and last-tile CDF carry, forced NEARESTMV with zero MV, and a fresh default
+P-frame CDF context. All multi-tile HBD P streams still failed libdav1d
+decode, including identical-frame sequences. The experiment was fully
+reverted; no broken code or tests were committed. The verified 64x64 10-bit
+low-delay P path at commit 3ac32ec remains intact.
+
+
 ## Relevant verification logs
 
 - `build/n2_ref_probe/cli_full_after_cli_tiles.log`
