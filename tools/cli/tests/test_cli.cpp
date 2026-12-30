@@ -4489,9 +4489,29 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
         CHECK(got != raw64);
         CHECK(got != plain);
     }
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                     "--restoration"}),
-             4);
+    // 4:4:4 lossy restoration is wired (alone and in the full deblock -> CDEF
+    // -> restoration chain): the recon differs from the unfiltered lossy recon.
+    {
+        std::vector<std::uint8_t> plain;
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--restoration", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size());
+        CHECK(got != plain);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--deblock", "--cdef", "--restoration", "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size());
+        CHECK(got != plain);
+    }
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
     std::filesystem::remove(out);
@@ -4637,9 +4657,29 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossy keyframes") {
         CHECK(got != raw64);
         CHECK(got != plain);
     }
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                     "--restoration"}),
-             4);
+    // 4:4:4 lossy restoration is wired (alone and in the full deblock -> CDEF
+    // -> restoration chain): the recon differs from the unfiltered lossy recon.
+    {
+        std::vector<std::uint8_t> plain;
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--restoration", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size() * 2);
+        CHECK(got != plain);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--deblock", "--cdef", "--restoration", "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size() * 2);
+        CHECK(got != plain);
+    }
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
     std::filesystem::remove(out);

@@ -24,7 +24,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit 4:4:4 multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported for lossless and lossy (Checkpoint 1 4:4:4 slice 6); `encodeKeyframeTilesGrid10` now copies full-size chroma tiles and passes the chroma444 flag per tile, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le to encoder recon. 4:4:4 in-loop filters/low-delay P and all 4:2:2 remain open.
 2026-12-30 update: deblocking is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame) (Checkpoint 1 4:4:4 slice 7); the deblock driver takes the chroma subsampling from `DeblockContext` and the l20 glue uses full-size chroma scratch for 4:4:4, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 CDEF/restoration, 4:4:4 low-delay P and all 4:2:2 remain open.
 2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame), including the deblock+CDEF chain (Checkpoint 1 4:4:4 slice 8); the CDEF driver takes chroma subsampling from `CdefFrameCtx`, the 8-bit filter dispatch keeps chroma strength/damping semantics for the 8x8 4:4:4 chroma blocks, and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 restoration, 4:4:4 low-delay P and all 4:2:2 remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 229.57 s; full Debug ASan CTest 25/25 in 880.92 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 63/63 cases, 949,888 assertions.
+2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:4:4 keyframes (single/multi-tile, single-frame and all-intra multi-frame), alone and in the full deblock -> CDEF -> restoration chain (Checkpoint 1 4:4:4 slice 9); the restoration drive uses full-size chroma planes with cm subsampling 0/0 and the frame-header restoration mode writes the chroma unit-size bit only when min(subsampling_x, subsampling_y) != 0 (AV1 spec 5.9.20 / libaom read_restoration_mode); FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 low-delay P and all 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 229.31 s; full Debug ASan CTest 25/25 in 886.50 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 63/63 cases, 949,908 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -209,6 +210,40 @@ This record lists the measured state at HEAD
   decode to encoder recon (recon_diff vs baseline: 8-bit 852 / 7,279 / 5,467
   and chain 7,326 bytes; 10-bit 781 / 20,597 / 20,549 and chain 23,971 bytes).
 
+### 4:4:4 restoration (8-bit and 10-bit keyframes)
+
+- Lossy 8-bit and 10-bit 4:4:4 keyframes with `--restoration` (64x64 1f q100,
+  128x128 2f 2x1 q100, 192x128 1f 2x1 q100) and with the full
+  `--deblock --cdef --restoration` chain (128x128 2f 2x1 q100), for both bit
+  depths.
+- `restorationDriveFrame` and `restorationDriveFrameHighbd` gained a trailing
+  `chroma444` flag: chroma dims become full-size, the `RestCm`/`SaverCm`
+  subsampling flags become 0/0, and Highbd forwards the flag to its 8-bit
+  search drive. The l20 keyframe glue (8-bit single/multi-tile and 10-bit
+  single/multi-tile) passes full-size chroma strides and the flag to the
+  drive and sets SaverCm subsampling 0/0; the 8-bit single-tile pass-1 walk
+  and multi-tile pass-2 tile walk now carry chroma444 as well.
+- Frame header (AV1 spec 5.9.20 / libaom decodeframe.c read_restoration_mode):
+  the chroma restoration unit-size bit is written only when
+  min(subsampling_x, subsampling_y) != 0; for 4:4:4 the decoder derives the
+  chroma unit size from the luma unit size without reading a bit. The first
+  probe run caught this: libdav1d rejected the 4:4:4 restoration streams
+  with `zero_bit out of range: 1, but must be in [0,0]` in av1_frame_merge;
+  gating the bit on chroma subsampling fixed all cases. The l7 restoration
+  header fixture `c2Pcs` now declares 4:2:0 subsampling explicitly and the
+  `encodeRestorationMode type grid + unit bits vs oracle` test gained a 4:4:4
+  case asserting 7 bits (no chroma unit-size bit); full
+  `av1_l7_entropy_tests` 155/155 cases, 108,960 assertions.
+- Create now refuses only low-delay P on 4:4:4 frames; deblock, CDEF and
+  restoration are all accepted for lossy 4:4:4 keyframes (lossless frames
+  keep the bypass).
+- External probe over 8 restoration/full-chain cases: all encode/decode exit
+  0, stream and recon differ from the unfiltered baseline, and
+  FFmpeg/libdav1d and libaom-av1 decode to encoder recon (recon_diff vs
+  baseline: 8-bit restoration 1,722 / 2,863 / 1,247 and full chain 9,997
+  bytes; 10-bit restoration 4,113 / 6,432 / 3,616 and full chain 27,455
+  bytes).
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -218,9 +253,8 @@ This record lists the measured state at HEAD
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
 3. **Non-4:2:0 formats**: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
    at 64-multiple dimensions are supported, single-tile and multi-tile, with
-   deblock and CDEF wired for lossy 4:4:4 keyframes (Checkpoint 1 4:4:4
-   slices 1-8, 2026-12-30); 4:4:4 restoration, low-delay P and all 4:2:2
-   remain open.
+   deblock, CDEF and restoration wired for lossy 4:4:4 keyframes (Checkpoint 1
+   4:4:4 slices 1-9, 2026-12-30); 4:4:4 low-delay P and all 4:2:2 remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -340,3 +374,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_444_cdef.log`
 - `build/n2_ref_probe/ctest_asan_444_cdef.log`
 - `build/n2_ref_probe/fate_444_cdef.log`
+- `build/n2_ref_probe/red_444_restoration.log`
+- `build/n2_ref_probe/probe_444_restoration.py`
+- `build/n2_ref_probe/probe_444_restoration.log`
+- `build/n2_ref_probe/cli_after_444_restoration.log`
+- `build/n2_ref_probe/ctest_release_444_restoration.log`
+- `build/n2_ref_probe/ctest_asan_444_restoration.log`
+- `build/n2_ref_probe/fate_444_restoration.log`

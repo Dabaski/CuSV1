@@ -480,11 +480,26 @@ void encodeRestorationMode(HdrPcs* pcs, AomWriteBitBuffer* wb) {
         }
     }
     if (!chroma_none) {
-        wbWriteBit(wb, pcs->rst_info[1].restoration_unit_size != pcs->rst_info[0].restoration_unit_size);
-        assert(pcs->rst_info[1].restoration_unit_size == pcs->rst_info[0].restoration_unit_size ||
-               pcs->rst_info[1].restoration_unit_size ==
-                   (pcs->rst_info[0].restoration_unit_size >> 1));
-        assert(pcs->rst_info[2].restoration_unit_size == pcs->rst_info[1].restoration_unit_size);
+        // AV1 spec 5.9.20 / libaom read_restoration_mode: the chroma unit-size
+        // bit exists only when min(subsampling_x, subsampling_y) is non-zero.
+        // For 4:4:4 the decoder sets chroma unit size = luma unit size without
+        // reading a bit, so writing one desynchronizes the header (CuSV1 4:4:4
+        // restoration slice).
+        const int ss = pcs->scs != nullptr
+                           ? (pcs->scs->subsampling_x < pcs->scs->subsampling_y
+                                  ? pcs->scs->subsampling_x
+                                  : pcs->scs->subsampling_y)
+                           : 1;
+        if (ss) {
+            wbWriteBit(wb, pcs->rst_info[1].restoration_unit_size != pcs->rst_info[0].restoration_unit_size);
+            assert(pcs->rst_info[1].restoration_unit_size == pcs->rst_info[0].restoration_unit_size ||
+                   pcs->rst_info[1].restoration_unit_size ==
+                       (pcs->rst_info[0].restoration_unit_size >> 1));
+            assert(pcs->rst_info[2].restoration_unit_size == pcs->rst_info[1].restoration_unit_size);
+        } else {
+            assert(pcs->rst_info[1].restoration_unit_size == pcs->rst_info[0].restoration_unit_size);
+            assert(pcs->rst_info[2].restoration_unit_size == pcs->rst_info[1].restoration_unit_size);
+        }
     }
 }
 

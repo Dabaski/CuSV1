@@ -553,6 +553,11 @@ void oracleLoopfilter(int allow_intrabc, int fl0, int fl1, int flu, int flv, int
 }
 entropy::HdrPcs c2Pcs(entropy::HdrSeqHeader* sh, entropy::HdrAv1Common* cm) {
     *sh = entropy::HdrSeqHeader{};
+    // The pre-4:4:4 fixtures were implicitly 4:2:0 (the pinned SVT restoration
+    // writer hardcoded chroma subsampling 1/1); declare it explicitly now that
+    // encodeRestorationMode gates the chroma unit-size bit on the SCS flags.
+    sh->subsampling_x = 1;
+    sh->subsampling_y = 1;
     *cm = entropy::HdrAv1Common{};
     entropy::HdrPcs pcs{};
     pcs.scs = sh;
@@ -569,6 +574,8 @@ TEST_CASE("encodeLoopfilter branch matrix vs oracle") {
                 for (int mrde = 0; mrde < 2; ++mrde) {
                     WbHarness h;
                     entropy::HdrSeqHeader sh_c2{};
+                    sh_c2.subsampling_x = 1;
+                    sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
                     pcs.frm_hdr.allow_intrabc = intrabc;
@@ -621,6 +628,8 @@ TEST_CASE("encodeCdef damping/bits/strength grid vs oracle") {
                 for (int nb = 0; nb <= 3; ++nb) {
                     WbHarness h;
                     entropy::HdrSeqHeader sh_c2{};
+                    sh_c2.subsampling_x = 1;
+                    sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
                     pcs.frm_hdr.allow_intrabc = intrabc;
@@ -709,6 +718,8 @@ TEST_CASE("encodeQuantization full Y-delta span + diff gates vs oracle") {
     for (int dy = -64; dy <= 63; ++dy) {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.frm_hdr.quantization_params.base_q_idx = 137;
@@ -734,6 +745,8 @@ TEST_CASE("encodeQuantization full Y-delta span + diff gates vs oracle") {
             // case 3: both differ (diff bit)
             WbHarness h;
             entropy::HdrSeqHeader sh_c2{};
+            sh_c2.subsampling_x = 1;
+            sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
             pcs.frm_hdr.quantization_params.base_q_idx = 200;
@@ -811,6 +824,8 @@ TEST_CASE("encodeRestorationMode type grid + unit bits vs oracle") {
                 const int units[3] = {128, 128, 128};
                 WbHarness h;
                 entropy::HdrSeqHeader sh_c2{};
+                sh_c2.subsampling_x = 1;
+                sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
                 pcs.frm_hdr.allow_intrabc = 0;
@@ -843,6 +858,8 @@ TEST_CASE("encodeRestorationMode type grid + unit bits vs oracle") {
             const int units[3] = {unit, unit, unit};
             WbHarness h;
             entropy::HdrSeqHeader sh_c2{};
+            sh_c2.subsampling_x = 1;
+            sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
             for (int p = 0; p < 3; ++p) {
@@ -864,6 +881,8 @@ TEST_CASE("encodeRestorationMode type grid + unit bits vs oracle") {
     {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.rst_info[0].frame_restoration_type = 1;  // WIENER
@@ -881,10 +900,38 @@ TEST_CASE("encodeRestorationMode type grid + unit bits vs oracle") {
         CHECK_EQ(h.bits(), (std::uint32_t)nBits);
         CHECK_EQ(h.bitAt((std::uint32_t)(nBits - 1)), 1);
     }
+    // 4:4:4 (subsampling 0/0): the chroma unit-size bit is NOT written; the
+    // decoder derives chroma unit size from the luma unit size
+    // (libaom read_restoration_mode; AV1 spec 5.9.20).
+    {
+        WbHarness h;
+        entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
+        entropy::HdrAv1Common cm_c2{};
+        entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
+        sh_c2.subsampling_x = 0;
+        sh_c2.subsampling_y = 0;
+        for (int p = 0; p < 3; ++p) {
+            pcs.rst_info[p].frame_restoration_type = 1;
+            pcs.rst_info[p].restoration_unit_size = 64;
+        }
+        pcs.sb_size_is_128 = 0;
+        entropy::encodeRestorationMode(&pcs, &h.wb);
+        // 6 type bits (WIENER = 1,0 per plane) + 1 luma unit bit (>64? no).
+        CHECK_EQ(h.bits(), 7u);
+        for (int p = 0; p < 3; ++p) {
+            CHECK_EQ(h.bitAt((std::uint32_t)(2 * p)), 1);
+            CHECK_EQ(h.bitAt((std::uint32_t)(2 * p + 1)), 0);
+        }
+        CHECK_EQ(h.bitAt(6u), 0);
+    }
     // intrabc short-circuit.
     {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.frm_hdr.allow_intrabc = 1;
@@ -902,6 +949,8 @@ TEST_CASE("writeRenderSize + writeSuperresScale exact bit counts") {
     {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.frame_resize_enabled = 0;
@@ -912,6 +961,8 @@ TEST_CASE("writeRenderSize + writeSuperresScale exact bit counts") {
     {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.frame_resize_enabled = 1;
@@ -929,6 +980,8 @@ TEST_CASE("writeRenderSize + writeSuperresScale exact bit counts") {
     {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.scs->enable_superres = 0;
@@ -939,6 +992,8 @@ TEST_CASE("writeRenderSize + writeSuperresScale exact bit counts") {
     for (int denom = 8; denom <= 15; ++denom) {
         WbHarness h;
         entropy::HdrSeqHeader sh_c2{};
+        sh_c2.subsampling_x = 1;
+        sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
         pcs.scs->enable_superres = 1;
@@ -962,6 +1017,8 @@ TEST_CASE("writeFrameSize composition: override + superres + render") {
             for (int resize = 0; resize < 2; ++resize) {
                 WbHarness h;
                 entropy::HdrSeqHeader sh_c2{};
+                sh_c2.subsampling_x = 1;
+                sh_c2.subsampling_y = 1;
             entropy::HdrAv1Common cm_c2{};
             entropy::HdrPcs pcs = c2Pcs(&sh_c2, &cm_c2);
                 pcs.scs->enable_superres = 1;

@@ -7519,6 +7519,30 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   and libaom-av1 decode to encoder recon. FFmpeg acceptance includes
   `y444_cdef_128_2f.obu`, `y444_full_128_2f.obu`, `y444p10_cdef_128_2f.obu`
   and `y444p10_full_128_2f.obu`.
+- 4:4:4 restoration (4:4:4 slice 9, 2026-12-30)
+  (`src/l10_filters/restoration_pick.h`, `src/l10_filters/restoration_pick.cpp`,
+  `src/l7_entropy/header_symbols.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `restorationDriveFrame`/`restorationDriveFrameHighbd` gained a trailing
+  `chroma444` flag (full-size chroma dims, `RestCm`/`SaverCm` subsampling
+  0/0, Highbd forwarding the flag to its 8-bit search drive). The l20
+  keyframe glue passes full-size chroma strides and the flag to the drive
+  and sets SaverCm subsampling 0/0; the 8-bit single-tile pass-1 walk and
+  multi-tile pass-2 tile walk now carry chroma444 as well. In
+  `encodeRestorationMode`, the chroma restoration unit-size bit is written
+  only when min(subsampling_x, subsampling_y) != 0 (AV1 spec 5.9.20 /
+  libaom `read_restoration_mode`); for 4:4:4 the decoder derives chroma
+  unit size from the luma unit size without reading a bit. The first probe
+  run exposed the old unconditional bit: libdav1d failed with `zero_bit out
+  of range: 1, but must be in [0,0]` in av1_frame_merge; gating the bit
+  fixed all cases. Lossy 8-bit and 10-bit 4:4:4 keyframes accept
+  `--restoration` and `--deblock --cdef --restoration`; create refuses only
+  low-delay P on 4:4:4. External probe over 8 restoration/full-chain cases
+  (64x64 1f q100, 128x128 2f 2x1 q100, 192x128 1f 2x1 q100 with
+  --restoration plus 128x128 2f 2x1 q100 full chain, both bit depths):
+  stream and recon differ from the unfiltered baseline and FFmpeg/libdav1d
+  and libaom-av1 decode to encoder recon. FFmpeg acceptance includes
+  `y444_restoration_128_2f.obu`, `y444_restoration_full_128_2f.obu`,
+  `y444p10_restoration_128_2f.obu` and `y444p10_restoration_full_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

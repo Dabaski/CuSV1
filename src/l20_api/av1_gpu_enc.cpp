@@ -618,7 +618,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
             pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                                coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                                eobsV.data(), enc->effQ, &w1, &fc, &naY, &naU, &naV,
-                                               monochrome, lossless);
+                                               monochrome, lossless, nullptr, chroma444 ? 1 : 0);
         }
         // The recon into the session buffers, then deblock + CDEF (reference
         // order), exactly as the baseline path does.
@@ -684,7 +684,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo.data(),
                 enc->cfg.cdef ? preFilteredY.data() : nullptr,
                 enc->cfg.cdef ? preFilteredU.data() : nullptr,
-                enc->cfg.cdef ? preFilteredV.data() : nullptr, monochrome))
+                enc->cfg.cdef ? preFilteredV.data() : nullptr, monochrome, chroma444 ? 1 : 0))
             return false;
     // The emission state. The SaverCm is the frame-geometry carrier the
     // emission reads (the drive's internal RestCm is not exported); 8-bit,
@@ -694,8 +694,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = 1;
-        cm.subsamplingY = 1;
+        cm.subsamplingX = chroma444 ? 0 : 1;
+        cm.subsamplingY = chroma444 ? 0 : 1;
         cm.bitDepth = 8;
         cm.useHighbd = 0;
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -740,7 +740,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                            coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                            eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
-                                           monochrome, lossless, &rst);
+                                           monochrome, lossless, &rst, chroma444 ? 1 : 0);
         if (w.pos == 0 || w.pos > tile.size()) return false;
         tile.resize((std::size_t)w.pos);
         *tileOut = std::move(tile);
@@ -952,7 +952,7 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-1 : 0, restPreY, restPreU, restPreV)) {
+1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0)) {
             return false;
         }
         std::vector<std::uint16_t> filteredY = recY;
@@ -975,8 +975,8 @@ nullptr : srcV.data(),
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = 1;
-        cm.subsamplingY = 1;
+        cm.subsamplingX = chroma444 ? 0 : 1;
+        cm.subsamplingY = chroma444 ? 0 : 1;
         cm.bitDepth = 10;
         cm.useHighbd = 1;
         entropy::RestorationRunningRefs refs{};
@@ -1182,7 +1182,7 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-1 : 0, restPreY, restPreU, restPreV)) {
+1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1202,8 +1202,8 @@ nullptr : srcV.data(),
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = 1;
-        cm.subsamplingY = 1;
+        cm.subsamplingX = chroma444 ? 0 : 1;
+        cm.subsamplingY = chroma444 ? 0 : 1;
         cm.bitDepth = 10;
         cm.useHighbd = 1;
         std::vector<entropy::RestorationRunningRefs> refs((std::size_t)tileCount);
@@ -1359,7 +1359,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
                 srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
-                restPreY, restPreU, restPreV, monochrome)) {
+                restPreY, restPreU, restPreV, monochrome, chroma444 ? 1 : 0)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1379,8 +1379,8 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = 1;
-        cm.subsamplingY = 1;
+        cm.subsamplingX = chroma444 ? 0 : 1;
+        cm.subsamplingY = chroma444 ? 0 : 1;
         cm.bitDepth = 8;
         cm.useHighbd = 0;
         std::vector<entropy::RestorationRunningRefs> refs((std::size_t)tileCount);
@@ -1409,7 +1409,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             coeffsV.data(), eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ,
             writers.data(), cdfs.data(), &naY, &naU, &naV, monochrome,
             enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2, losslessFlag, &rstBase,
-            refsPerTile.data());
+            refsPerTile.data(), chroma444 ? 1 : 0);
         if (leaves != leafCount) return false;
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col)
@@ -1621,20 +1621,15 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (chroma444) {
         // Checkpoint 1: 8-bit 4:4:4 lossless and lossy keyframes (64-multiple
         // frames, single-tile and multi-tile) plus 10-bit 4:4:4 lossless and
-        // lossy keyframes (single-tile and multi-tile). Deblock and CDEF are
-        // wired for lossy 4:4:4 keyframes; 4:4:4 restoration and low-delay P
-        // are later slices.
+        // lossy keyframes (single-tile and multi-tile). Deblock, CDEF and
+        // restoration are wired for lossy 4:4:4 keyframes; 4:4:4 low-delay P is
+        // a later slice.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
             createError() = "4:4:4 keyframes require width/height multiples of 64";
-            return nullptr;
-        }
-        if (cfg->qp != 0 && cfg->restoration != 0) {
-            createError() =
-                "4:4:4 restoration is not wired yet (deblock/CDEF only; lossless frames bypass the flags)";
             return nullptr;
         }
     }

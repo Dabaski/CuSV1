@@ -380,6 +380,16 @@ $y444FullOut = & $CliPath -i $y444Y4m -o $y444FullObu --qp 100 --deblock --cdef 
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("8-bit 4:4:4 deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y444FullOut -join " "))
 }
+$y444RstObu = Join-Path $scratch 'y444_restoration_128_2f.obu'
+$y444RstOut = & $CliPath -i $y444Y4m -o $y444RstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 restoration encode exit " + $LASTEXITCODE + ": " + ($y444RstOut -join " "))
+}
+$y444RstFullObu = Join-Path $scratch 'y444_restoration_full_128_2f.obu'
+$y444RstFullOut = & $CliPath -i $y444Y4m -o $y444RstFullObu --qp 100 --deblock --cdef --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 deblock+CDEF+restoration encode exit " + $LASTEXITCODE + ": " + ($y444RstFullOut -join " "))
+}
 $y444p10Y4m = Join-Path $scratch 'y444p10_64_2f.y4m'
 $y444p10Bytes = New-Object System.Collections.Generic.List[byte]
 $y444p10Bytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C444p10`n"))
@@ -470,6 +480,16 @@ $y444p10FullObu = Join-Path $scratch 'y444p10_full_128_2f.obu'
 $y444p10FullOut = & $CliPath -i $y444p10MtY4m -o $y444p10FullObu --qp 100 --deblock --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit 4:4:4 deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y444p10FullOut -join " "))
+}
+$y444p10RstObu = Join-Path $scratch 'y444p10_restoration_128_2f.obu'
+$y444p10RstOut = & $CliPath -i $y444p10MtY4m -o $y444p10RstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 restoration encode exit " + $LASTEXITCODE + ": " + ($y444p10RstOut -join " "))
+}
+$y444p10RstFullObu = Join-Path $scratch 'y444p10_restoration_full_128_2f.obu'
+$y444p10RstFullOut = & $CliPath -i $y444p10MtY4m -o $y444p10RstFullObu --qp 100 --deblock --cdef --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 deblock+CDEF+restoration encode exit " + $LASTEXITCODE + ": " + ($y444p10RstFullOut -join " "))
 }
 $tenLdp128FullObu = Join-Path $scratch 'ten10_ldp128_2f_full.obu'
 $tenLdp128FullOut = & $CliPath -i $tenY4m -o $tenLdp128FullObu --gop 4 --tiles 2x2 --qp 100 --deblock --cdef --restoration 2>&1
@@ -701,7 +721,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444CdefObu, $y444FullObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $y444p10CdefObu, $y444p10FullObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444CdefObu, $y444FullObu, $y444RstObu, $y444RstFullObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $y444p10CdefObu, $y444p10FullObu, $y444p10RstObu, $y444p10RstFullObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

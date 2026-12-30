@@ -689,7 +689,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     restoration::RestorationInfo* outRsi = nullptr,
     restoration::RestorationUnitInfo* outUnitInfo = nullptr,
     const std::uint8_t* preFilteredY = nullptr, const std::uint8_t* preFilteredU = nullptr,
-    const std::uint8_t* preFilteredV = nullptr, int monochrome = 0);
+    const std::uint8_t* preFilteredV = nullptr, int monochrome = 0, int chroma444 = 0);
 
 // 10-bit drive:
 // search on 8-bit downshifted planes, then filter the real uint16 planes with
@@ -704,7 +704,7 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     restoration::RestorationUnitInfo* outUnitInfo, int monochrome = 0,
     const std::uint16_t* preFilteredY = nullptr,
     const std::uint16_t* preFilteredU = nullptr,
-    const std::uint16_t* preFilteredV = nullptr);
+    const std::uint16_t* preFilteredV = nullptr, int chroma444 = 0);
 
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
