@@ -2255,6 +2255,36 @@ TEST_CASE("CDEF-4b restorationDriveFrame runs the search over a recon frame") {
     CHECK(pcs.restExtendFlag[0] == true);
 }
 
+TEST_CASE("CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane") {
+    namespace P = l10_filters::restoration_pick;
+    const int w = 128, h = 64, cw = 64, ch = 32;
+    std::vector<std::uint8_t> y((std::size_t)w * h);
+    std::vector<std::uint8_t> u((std::size_t)cw * ch);
+    std::vector<std::uint8_t> v((std::size_t)cw * ch);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            y[(std::size_t)r * w + c] = static_cast<std::uint8_t>((c * 3 + r * 5 + 40) & 255);
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            u[(std::size_t)r * cw + c] = static_cast<std::uint8_t>((c * 2 + r * 3 + 60) & 255);
+            v[(std::size_t)r * cw + c] = static_cast<std::uint8_t>((120 - 2 * r - 3 * c) & 255);
+        }
+    P::RestSegPcs pcs{};
+    std::int32_t type[3] = {-1, -1, -1};
+    l10_filters::restoration::RestorationInfo rsi[3]{};
+    l10_filters::restoration::RestorationUnitInfo unitInfo[3 * 2]{};
+    const bool ok = P::restorationDriveFrame(
+        y.data(), u.data(), v.data(), y.data(), u.data(), v.data(), w, cw, cw, w, h, &pcs,
+        type, rsi, unitInfo);
+    REQUIRE(ok);
+    for (int p = 0; p < 3; ++p) {
+        CHECK(rsi[p].unitsPerTile == 2);
+        CHECK(rsi[p].horzUnitsPerTile == 2);
+        CHECK(rsi[p].vertUnitsPerTile == 1);
+        CHECK(rsi[p].unitInfo == &unitInfo[p * 2]);
+    }
+}
+
 // CDEF-4b brick 2: the drive runs the FINISH search after the segment search
 // (rest_process.c:339, the rest_finish_search arm of the rest kernel). The seg
 // search alone leaves the frame type unset; the finish search picks the

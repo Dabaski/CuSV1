@@ -72,6 +72,10 @@ New C ABI test `P4-10: C ABI 10-bit mono keyframes encode and lossless reconstru
 - Checkpoint 1 non-power-of-two low-delay P grids (2026-12-29): stream_writer validateTileConfig/tileCountFor/buildFramePcs and pipeline::keyframeUniformTiles now use the actual uniform-spacing tile counts instead of requiring exact powers of two.
 Low-delay create accepts any 64x64-multiple frame up to 128 tiles and derives ceil(log2) tile logs, yielding 64x64 tiles for non-power-of-two SB counts (e.g., 192x128).
 The multi-tile test covers 192x128 with both default and explicit tile logs (tile_cols_log2=2, tile_rows_log2=1) and 256x128; focused passed 1 case / 119 assertions in Release and Debug ASan; CLI 192x128 4-frame decode equals encoder recon (147,456 bytes); full av1_cli_tests 53/53 cases, 949,167 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,880 assertions; full av1_l8_bitstream_tests 68/68 cases, 11,585 assertions; full Release CTest 25/25 in 224.14 s; full Debug ASan CTest 25/25 in 848.85 s.
+- Restoration drive multi-unit foundation (2026-12-29): `l10_filters::restoration_pick::restorationDriveFrame` now derives `unitsCols=width/64`, `unitsRows=height/64`, sizes its per-plane `RestUnitSearchInfo`/`RestorationUnitInfo` arrays for all units, and copies out plane-major `3*units` unit infos with each `rsi[p].unitInfo` rebound to caller storage.
+Existing 64x64 callers remain single-unit (byte-identical).
+New test `CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane` passes 13 assertions; full l10 suite 533/533 cases, 144,604 assertions; full Release CTest 25/25 in 209.59 s; GATE unchanged.
+This is a foundation slice; multi-tile low-delay P is still not wired to restoration.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; restoration low-delay P remains 64x64-only; non-4:2:0 low-delay P formats remain unsupported; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

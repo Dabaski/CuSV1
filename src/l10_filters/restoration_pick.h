@@ -675,7 +675,7 @@ void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const Re
 // if the search could not run. The apply (the filtered recon) is the next
 // brick; the decode gate is CDEF-4d.
 // CDEF-4d: outRsi/outUnitInfo optionally copy the search's per-plane result
-// out - one RestorationInfo per plane plus one RestorationUnitInfo per plane
+// out - one RestorationInfo per plane plus one RestorationUnitInfo per 64x64 unit
 // (the drive's single-unit configuration), with each copied rsi's unit_info
 // pointer re-pointed at the caller's outUnitInfo storage. Both must be
 // non-null for the copy-out to run; existing callers keep the defaults.

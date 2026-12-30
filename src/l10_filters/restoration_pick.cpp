@@ -2003,6 +2003,10 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     const std::uint8_t* preFilteredV) {
     const std::int32_t cw = width / 2; // 4:2:0 chroma
     const std::int32_t ch = height / 2;
+    if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
+    const std::int32_t unitsCols = width / 64;
+    const std::int32_t unitsRows = height / 64;
+    const std::int32_t units = unitsCols * unitsRows;
     const std::int32_t pad = 8; // bordered margin each side, >= the search's
                                 // RESTORATION_BORDER + 1 + align16 extension
 
@@ -2054,9 +2058,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     cm.frameIsIntraOnly = 1;
     cm.frmSize.frameHeight = static_cast<std::uint16_t>(height);
     cm.frmSize.superresUpscaledWidth = static_cast<std::uint16_t>(width);
-    cm.rstInfo[0].unitsPerTile = 1;
-    cm.rstInfo[0].horzUnitsPerTile = 1;
-    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].unitsPerTile = units;
+    cm.rstInfo[0].horzUnitsPerTile = unitsCols;
+    cm.rstInfo[0].vertUnitsPerTile = unitsRows;
     cm.rstInfo[0].restorationUnitSize = 64;
     cm.rstInfo[1] = cm.rstInfo[0];
     cm.rstInfo[2] = cm.rstInfo[0];
@@ -2085,8 +2089,11 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     cm.rstInfo[2].boundaries.stripe_boundary_below = bndVBelow.data();
     // the finish search's copy_unit_info writes the winner into rst_info
     // .unit_info (restoration_pick.c:1811); one unit per plane at unit size 64.
-    restoration::RestorationUnitInfo unitInfos[3][1];
-    for (std::int32_t p = 0; p < 3; ++p) cm.rstInfo[p].unitInfo = unitInfos[p];
+    std::vector<restoration::RestorationUnitInfo> unitInfos[3];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        unitInfos[p].resize(static_cast<std::size_t>(units));
+        cm.rstInfo[p].unitInfo = unitInfos[p].data();
+    }
 
     RestFrame orgFts{}, srcF{}, trialF{};
     orgFts.buf[0] = framePtr(orgY, strideL);
@@ -2115,12 +2122,15 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     cm.frameToShow = &orgFts;
 
     RestSegPcs pcs{};
-    RestUnitSearchInfo rusiPic[3][1];
-    for (std::int32_t p = 0; p < 3; ++p) pcs.rusiPicture[p] = rusiPic[p];
+    std::vector<RestUnitSearchInfo> rusiPic[3];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        rusiPic[p].resize(static_cast<std::size_t>(units));
+        pcs.rusiPicture[p] = rusiPic[p].data();
+    }
     pcs.ssePart = &driveSsePart;
     pcs.restExtendFlag[0] = pcs.restExtendFlag[1] = pcs.restExtendFlag[2] = false;
-    pcs.restSegmentsColumnCount = 1;
-    pcs.restSegmentsRowCount = 1;
+    pcs.restSegmentsColumnCount = static_cast<std::uint8_t>(unitsCols);
+    pcs.restSegmentsRowCount = static_cast<std::uint8_t>(unitsRows);
 
     RestMb mb{};
     std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
@@ -2132,9 +2142,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     // per-plane winner over NONE/WIENER/SGRPROJ into rst_info
     // .frame_restoration_type (restoration_pick.c:1561-:1646).
     RestFinishPcs finishPcs{};
-    RestUnitSearchInfo rusiBuf[1]; // ntiles[0] == unitsPerTile == 1
-    for (std::int32_t p = 0; p < 3; ++p) finishPcs.rusiPicture[p] = rusiPic[p];
-    restFinishSearch(&finishPcs, &cm, &mb, rusiBuf);
+    std::vector<RestUnitSearchInfo> rusiBuf(static_cast<std::size_t>(units));
+    for (std::int32_t p = 0; p < 3; ++p) finishPcs.rusiPicture[p] = rusiPic[p].data();
+    restFinishSearch(&finishPcs, &cm, &mb, rusiBuf.data());
 
     // CDEF-4b brick 3: the apply (rest_process.c:346). Build the frame-walker
     // walls and run loopRestorationFilterFrame over the recon. The dst buffers
@@ -2296,7 +2306,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         outType[p] = static_cast<std::int32_t>(cm.rstInfo[p].frameRestorationType);
 
     // CDEF-4d: copy the search's per-plane result out for the emission feed.
-    // One unit per plane (the drive's single-unit configuration); each copied
+    // One unit per 64x64 cell (plane-major outUnitInfo[3*units]); each copied
     // rsi's unit_info pointer is re-pointed at the caller's storage so it
     // outlives this frame's locals. The copied boundaries pointers still name
     // this frame's stripe-boundary scratch; nothing on the emission path reads
@@ -2304,8 +2314,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     if (outRsi != nullptr && outUnitInfo != nullptr) {
         for (std::int32_t p = 0; p < 3; ++p) {
             outRsi[p] = cm.rstInfo[p];
-            outUnitInfo[p] = cm.rstInfo[p].unitInfo[0];
-            outRsi[p].unitInfo = &outUnitInfo[p];
+            for (std::int32_t u = 0; u < units; ++u)
+                outUnitInfo[p * units + u] = cm.rstInfo[p].unitInfo[u];
+            outRsi[p].unitInfo = &outUnitInfo[p * units];
         }
     }
     return true;
