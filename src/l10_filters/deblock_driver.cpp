@@ -524,12 +524,12 @@ void loopFilterSb(std::uint8_t* const buffers[kMaxPlanes], const int strides[kMa
         pd[0].subsamplingY = 0;
         pd[0].is16bit = is16bit;
         pd[1].buf = nullptr;
-        pd[1].subsamplingX = 1;
-        pd[1].subsamplingY = 1;
+        pd[1].subsamplingX = ctx.chromaSubsamplingX;
+        pd[1].subsamplingY = ctx.chromaSubsamplingY;
         pd[1].is16bit = is16bit;
         pd[2].buf = nullptr;
-        pd[2].subsamplingX = 1;
-        pd[2].subsamplingY = 1;
+        pd[2].subsamplingX = ctx.chromaSubsamplingX;
+        pd[2].subsamplingY = ctx.chromaSubsamplingY;
         pd[2].is16bit = is16bit;
         if (ctx.hdr.combineVertHorzLf) {
             // P5-3f: the reference order is VERT(this SB) -> horz(LEFT SB)
@@ -713,10 +713,14 @@ void setupDstPlanes(DeblockPlane planes[kMaxPlanes], int bsize, std::uint8_t* co
             setupPredPlane(&planes[0], bsize, buffers[0], frameWidth, frameHeight, strides[0], miRow, miCol,
                            planes[0].subsamplingX, planes[0].subsamplingY, planes[0].is16bit);
         } else if (i == 1) {
-            setupPredPlane(&planes[1], bsize, buffers[1], frameWidth >> 1, frameHeight >> 1, strides[2], miRow, miCol,
+            setupPredPlane(&planes[1], bsize, buffers[1],
+                           frameWidth >> planes[1].subsamplingX,
+                           frameHeight >> planes[1].subsamplingY, strides[1], miRow, miCol,
                            planes[1].subsamplingX, planes[1].subsamplingY, planes[1].is16bit);
         } else if (i == 2) {
-            setupPredPlane(&planes[2], bsize, buffers[2], frameWidth >> 1, frameHeight >> 1, strides[2], miRow, miCol,
+            setupPredPlane(&planes[2], bsize, buffers[2],
+                           frameWidth >> planes[2].subsamplingX,
+                           frameHeight >> planes[2].subsamplingY, strides[2], miRow, miCol,
                            planes[2].subsamplingX, planes[2].subsamplingY, planes[2].is16bit);
         }
     }

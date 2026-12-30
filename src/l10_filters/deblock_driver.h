@@ -181,6 +181,11 @@ struct DeblockContext {
     // The encoder bit depth (scs->static_config.encoder_bit_depth), read
     // by the walk dispatches to pick the 8-bit vs hbd kernel family.
     int encoderBitDepth;
+    // Chroma plane subsampling (the reference reads pd->subsampling_x/y from
+    // the sequence header): 0/0 for 4:4:4, 1/1 for 4:2:0. The default keeps
+    // the 4:2:0 surface unchanged; CuSV1 adds 4:4:4 deblocking.
+    int chromaSubsamplingX = 1;
+    int chromaSubsamplingY = 1;
 };
 
 // Av1DeblockingParameters (deblocking_common.h:24-31): the scalar limit
@@ -323,7 +328,8 @@ void filterBlockPlaneHorz(const DeblockContext& ctx, int plane, const DeblockPla
 
 // svt_aom_loop_filter_sb (deblocking_filter.c:604-683): the per-SB
 // driver. Builds the three MacroblockdPlane geometry records
-// (subsampling 0/1/1, is_16bit from the threaded bit depth OR the
+// (luma subsampling 0/0, chroma from ctx.chromaSubsamplingX/Y: default 1/1
+// for 4:2:0, 0/0 for CuSV1's 4:4:4 deblock; is_16bit from the threaded bit depth OR the
 // ctx's 16-bit-pipeline flag), then per plane in [planeStart, planeEnd):
 // the level gates (plane 0 BREAKS when both luma levels are 0 - planes
 // 1/2 are then never reached even with live U/V levels; planes 1/2 are

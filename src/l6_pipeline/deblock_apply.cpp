@@ -63,10 +63,12 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],
                           const l10_filters::deblock::DlfWalls* meSkipWalls,
-                          const DeblockBlockInfo* blocks, int blockCols, int blockRows) {
+                          const DeblockBlockInfo* blocks, int blockCols, int blockRows,
+                          int chroma444) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
-    if (yStride < width || cStride < width / 2) return false;
+    const int cw = chroma444 ? width : width / 2;
+    if (yStride < width || cStride < cw) return false;
 
     // The reference level pick: q = svt_aom_ac_quant_qtx(qindex, 0, bd)
     // threaded as `q`; no reference rows (single-frame keyframe).
@@ -157,6 +159,8 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     ctx.frameWidth = width;
     ctx.frameHeight = height;
     ctx.encoderBitDepth = 8;
+    ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
 
     std::uint8_t* bufs[3] = {y, u, v};
     int strides[3] = {yStride, cStride, cStride};
@@ -167,10 +171,12 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
 bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                            int height, int yStride, int cStride, int qindex,
                            std::int32_t levelsOut[4],
-                           const DeblockBlockInfo* blocks, int blockCols, int blockRows) {
+                           const DeblockBlockInfo* blocks, int blockCols, int blockRows,
+                           int chroma444) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
-    if (yStride < width || cStride < width / 2) return false;
+    const int cw = chroma444 ? width : width / 2;
+    if (yStride < width || cStride < cw) return false;
 
     l10_filters::deblock::PickQParams pq{};
     l10_filters::deblock::DlfWalls defaultWalls{};
@@ -244,6 +250,8 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
     ctx.frameWidth = width;
     ctx.frameHeight = height;
     ctx.encoderBitDepth = 10;
+    ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
 
     std::uint8_t* bufs[3] = {reinterpret_cast<std::uint8_t*>(y),
                               reinterpret_cast<std::uint8_t*>(u),

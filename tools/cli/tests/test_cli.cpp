@@ -4451,9 +4451,26 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     REQUIRE(readFile(rec.string(), &got));
     REQUIRE(got.size() == raw128.size());
     CHECK(got != raw128);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                     "--deblock"}),
-             4);
+    // 4:4:4 lossy deblock is wired: the recon differs from the unfiltered
+    // lossy recon and from the source; CDEF and restoration remain refused.
+    // qp 200 gives a non-zero chroma filter level (qp 100 filters luma only,
+    // and a single 64x64 SB has no internal luma edge).
+    {
+        std::vector<std::uint8_t> plain;
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "200",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "200",
+                           "--deblock", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw64.size());
+        CHECK(got != raw64);
+        CHECK(got != plain);
+    }
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                      "--cdef"}),
              4);
@@ -4569,10 +4586,24 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossy keyframes") {
         want.insert(want.end(), raw128.begin(), raw128.end());
         CHECK(got != want);
     }
-    // Refusals: 4:4:4 lossy in-loop filters are not wired yet.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                     "--deblock"}),
-             4);
+    // 4:4:4 lossy deblock is wired: the recon differs from the unfiltered
+    // lossy recon and from the source; CDEF and restoration remain refused.
+    {
+        std::vector<std::uint8_t> plain;
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        REQUIRE(readFile(rec.string(), &plain));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                           "--deblock", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw64.size());
+        CHECK(got != raw64);
+        CHECK(got != plain);
+    }
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                      "--cdef"}),
              4);

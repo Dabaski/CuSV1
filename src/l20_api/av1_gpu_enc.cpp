@@ -408,7 +408,9 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
 // the frame header. Called by the pinned 64x64 and the generic grid walks.
 static bool deblockEncRecon(Av1GpuEnc* enc) {
     const int W = enc->cfg.width, H = enc->cfg.height;
-    const int cw = W / 2, ch = H / 2;
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = chroma444 ? H : H / 2;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     constexpr int kBorder = 16;
     const int yStrideS = W + 2 * kBorder;
@@ -434,7 +436,7 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
             sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS, cStrideS,
-            enc->cfg.qp, levels))
+            enc->cfg.qp, levels, nullptr, nullptr, 0, 0, chroma444 ? 1 : 0))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -793,7 +795,9 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
 static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u,
                               std::uint16_t* v) {
     const int W = enc->cfg.width, H = enc->cfg.height;
-    const int cw = W / 2, ch = H / 2;
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = chroma444 ? H : H / 2;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     constexpr int kBorder = 16;
     const int yStrideS = W + 2 * kBorder;
@@ -819,7 +823,7 @@ static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u
             sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
-            cStrideS, enc->cfg.qp, levels))
+            cStrideS, enc->cfg.qp, levels, nullptr, 0, 0, chroma444 ? 1 : 0))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -1614,8 +1618,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (chroma444) {
         // Checkpoint 1: 8-bit 4:4:4 lossless and lossy keyframes (64-multiple
         // frames, single-tile and multi-tile) plus 10-bit 4:4:4 lossless and
-        // lossy keyframes (single-tile and multi-tile). 4:4:4 in-loop filters
-        // and low-delay P are later slices.
+        // lossy keyframes (single-tile and multi-tile). Deblock is wired for
+        // lossy 4:4:4 keyframes; 4:4:4 CDEF/restoration and low-delay P are
+        // later slices.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
             return nullptr;
@@ -1624,10 +1629,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "4:4:4 keyframes require width/height multiples of 64";
             return nullptr;
         }
-        if (cfg->qp != 0 &&
-            (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0)) {
+        if (cfg->qp != 0 && (cfg->cdef != 0 || cfg->restoration != 0)) {
             createError() =
-                "4:4:4 in-loop filters are not wired yet (lossless frames bypass the flags)";
+                "4:4:4 CDEF/restoration are not wired yet (deblock only; lossless frames bypass the flags)";
             return nullptr;
         }
     }

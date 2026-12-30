@@ -7478,6 +7478,24 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   from source, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le equal
   to encoder recon. FFmpeg acceptance includes
   `y444p10_mt_lossless_128_2f.obu` and `y444p10_mt_lossy_128_2f.obu`.
+- 4:4:4 deblock (4:4:4 slice 7, 2026-12-30)
+  (`src/l10_filters/deblock_driver.h`, `src/l10_filters/deblock_driver.cpp`,
+  `src/l6_pipeline/deblock_apply.h`, `src/l6_pipeline/deblock_apply.cpp`,
+  `src/l20_api/av1_gpu_enc.cpp`): `DeblockContext` gained
+  `chromaSubsamplingX/Y` (default 1/1, 4:2:0 unchanged); `loopFilterSb` sets
+  the chroma DeblockPlane subsampling from the context and `setupDstPlanes`
+  derives chroma dims and strides from each plane's subsampling, so 0/0
+  filters 4:4:4 chroma (TX_32X32 inside a 64x64 block: internal 32px edges
+  plus coding-block edges). `applyDeblockToRecon8/10` gained a trailing
+  `chroma444` flag (cStride >= full chroma width, ctx subsampling 0/0);
+  `deblockEncRecon`/`keyframeDeblock10` size and copy full-size chroma
+  scratch. Lossy 8-bit and 10-bit 4:4:4 keyframes accept `--deblock`;
+  create refuses only CDEF and restoration on 4:4:4 lossy frames. External
+  probe over 6 cases (8-bit 64x64 q200, 128x128 2f 2x1 q100, 192x128 2x1
+  q100; 10-bit 64x64 q100, 128x128 2f 2x1 q100, 192x128 2x1 q100): stream and
+  recon differ from the unfiltered baseline and FFmpeg/libdav1d and libaom-av1
+  decode to encoder recon. FFmpeg acceptance includes
+  `y444_deblock_128_2f.obu` and `y444p10_deblock_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
