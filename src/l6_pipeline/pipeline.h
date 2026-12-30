@@ -461,7 +461,8 @@ void encodeFrameInterHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
-    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome);
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
+    const KeyframeRestorationState* rst = nullptr);
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,

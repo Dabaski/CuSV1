@@ -148,11 +148,11 @@ typedef struct Av1GpuCfg {
      * (SPS enable_restoration = 1).
      * Supported for 8/10-bit 4:2:0 or monochrome single-frame keyframes and
      * all-intra multi-frame (including explicit multi-tile keyframe/all-intra
-     * grids), and for 8-bit low-delay P (including multi-tile low-delay P
-     * grids), with width/height multiples of 64.
+     * grids), and for low-delay P (8-bit and 10-bit, including multi-tile
+     * low-delay P grids), with width/height multiples of 64.
      * The 10-bit search uses 8-bit downshifted planes and applies the selected
      * coefficients to the 10-bit recon.
-     * Lossless restoration and 10-bit low-delay P restoration are refused at create.
+     * Lossless restoration is refused at create.
      */
     int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's

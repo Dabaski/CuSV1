@@ -1597,13 +1597,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
         // low-delay P surface (R8/R9, keyframe + P frames). Multi-tile
         // keyframes, all-intra frames and low-delay P frames are supported.
-        // Lossless / 10-bit low-delay P / non-64-multiples remain refused (named).
+        // Lossless / non-64-multiples remain refused (named).
         if (cfg->restoration != 1) {
             createError() = "restoration must be 0 or 1";
-            return nullptr;
-        }
-        if (hbd10 && cfg->gop_size > 1) {
-            createError() = "10-bit restoration low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {

@@ -3873,16 +3873,38 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
                  0);
         CHECK(std::filesystem::exists(out));
         std::filesystem::remove(out);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp",
-                         "100", "--restoration", "--gop", "4"}),
-                 4);
-        std::filesystem::remove(out);
+        const std::filesystem::path out10LdpRes = dir / "rest_10_ldp.obu";
+        const std::filesystem::path out10LdpNo = dir / "noRest_10_ldp.obu";
+        const std::filesystem::path rec10LdpRes = dir / "rest_10_ldp_recon.raw";
+        const std::filesystem::path rec10LdpNo = dir / "noRest_10_ldp_recon.raw";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out10LdpRes.string(),
+                           "--qp", "100", "--restoration", "--gop", "4", "--tiles", "2x2",
+                           "--recon", rec10LdpRes.string()}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out10LdpNo.string(),
+                           "--qp", "100", "--gop", "4", "--tiles", "2x2", "--recon",
+                           rec10LdpNo.string()}),
+                   0);
+        REQUIRE(readFile(out10LdpRes.string(), &r10a));
+        REQUIRE(readFile(out10LdpNo.string(), &r10b));
+        CHECK(r10a != r10b);
+        REQUIRE(readFile(rec10LdpRes.string(), &r10a));
+        REQUIRE(readFile(rec10LdpNo.string(), &r10b));
+        REQUIRE(r10a.size() == r10b.size());
+        std::size_t d10Ldp = 0;
+        for (std::size_t i = 0; i < r10a.size(); ++i)
+            if (r10a[i] != r10b[i]) ++d10Ldp;
+        CHECK(d10Ldp > 0);
         std::filesystem::remove(in10);
         std::filesystem::remove(in10_2f);
         std::filesystem::remove(out10Res);
         std::filesystem::remove(out10No);
         std::filesystem::remove(rec10Res);
         std::filesystem::remove(rec10No);
+        std::filesystem::remove(out10LdpRes);
+        std::filesystem::remove(out10LdpNo);
+        std::filesystem::remove(rec10LdpRes);
+        std::filesystem::remove(rec10LdpNo);
     }
     {
         // Mono restoration: noisy 128x128 monochrome fixture (the noisy luma

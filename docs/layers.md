@@ -7322,15 +7322,15 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `emitAllIntraFrame` write the deblock/CDEF header fields; create accepts
   explicit tiles and `gop_size == 0` for these filters, while low-delay P
   remains refused.
-- 10-bit keyframe restoration (`src/l12_convolve/convolve.cpp`,
+- 10-bit restoration (`src/l12_convolve/convolve.cpp`,
   `src/l10_filters/restoration_pick.cpp`, `src/l6_pipeline/pipeline.cpp`,
   `src/l20_api/av1_gpu_enc.cpp`): added production
   `convolve::wienerConvolveAddSrcHighbd`, `restorationDriveFrameHighbd`
   (8-bit downshifted search then highbd filtering), and optional restoration
-  emission in `encodeFrameKeyframeGridHbd10Q`; the 10-bit keyframe encoders
-  run the two-pass restoration orchestration for single/multi-tile and
-  all-intra frames.
-  Low-delay P 10-bit restoration remains refused.
+  emission in `encodeFrameKeyframeGridHbd10Q` and `encodeFrameInterHbd10Q`;
+  the 10-bit keyframe encoders and `lowDelayPEncodeFrame10` run the two-pass
+  restoration orchestration for single/multi-tile, all-intra and low-delay P
+  frames.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

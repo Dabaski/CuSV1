@@ -4014,7 +4014,8 @@ static bool encodeHbd10InterLeaf(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
-    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome) {
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
+    const KeyframeRestorationState* rst) {
     if (srcY == nullptr || refY == nullptr || reconY == nullptr ||
         interPredictionFn == nullptr || searchedDecision == nullptr || w == nullptr ||
         fc == nullptr) {
@@ -4095,6 +4096,11 @@ static bool encodeHbd10InterLeaf(
                        reinterpret_cast<std::uint8_t*>(reconU), 32,
                        reinterpret_cast<std::uint8_t*>(reconV), 32);
 
+    if (rst != nullptr) {
+        emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
+                                   static_cast<int>(entropy::BLOCK_64X64),
+                                   static_cast<int>(entropy::BLOCK_64X64), w);
+    }
     writeSearchedInterLeafSymbols(
         w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
         (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1, 0);
@@ -4213,11 +4219,12 @@ void encodeFrameInterHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
-    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome) {
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
+    const KeyframeRestorationState* rst) {
     (void)encodeHbd10InterLeaf(srcY, srcU, srcV, refY, refStrideY, refU, refStrideU,
                                 refV, refStrideV, reconY, reconU, reconV, qindex, w, fc,
                                 naY, naU, naV, interPredictionFn, searchedDecision,
-                                keepCdfState, monochrome);
+                                keepCdfState, monochrome, rst);
 }
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
