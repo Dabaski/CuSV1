@@ -1973,6 +1973,95 @@ TEST_CASE("P4-6 F1: mono low-delay P session encodes") {
     av1_gpu_enc_destroy(enc);
 }
 
+TEST_CASE("P4-9: lossless multi-tile low-delay P reconstructs exactly") {
+    Av1GpuCfg cfg{};
+    cfg.width = 128;
+    cfg.height = 128;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 4;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> y(128 * 128), u(64 * 64), v(64 * 64);
+    for (int f = 0; f < 4; ++f) {
+        for (int r = 0; r < 128; ++r)
+            for (int c = 0; c < 128; ++c)
+                y[(std::size_t)r * 128 + c] =
+                    static_cast<std::uint8_t>((c * 3 + r * 5 + f * 7 + 11) & 255);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                u[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>((c * 7 + r * 3 + f * 5 + 29) & 255);
+                v[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>(255 - u[(std::size_t)r * 64 + c]);
+            }
+        const int strides[3] = {128, 64, 64};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw, 128);
+        REQUIRE_EQ(rh, 128);
+        CHECK(std::memcmp(ry, y.data(), y.size()) == 0);
+        CHECK(std::memcmp(ru, u.data(), u.size()) == 0);
+        CHECK(std::memcmp(rv, v.data(), v.size()) == 0);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
+TEST_CASE("P4-9: mono lossless low-delay P reconstructs exactly") {
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 4;
+    cfg.chroma = AV1_GPU_CHROMA_MONO;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> y(64 * 64);
+    for (int f = 0; f < 4; ++f) {
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                y[(std::size_t)r * 64 + c] =
+                    static_cast<std::uint8_t>((c * 3 + r * 5 + f * 7 + 11) & 255);
+        const int strides[3] = {64, 0, 0};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), nullptr, nullptr, strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw, 64);
+        REQUIRE_EQ(rh, 64);
+        CHECK(std::memcmp(ry, y.data(), y.size()) == 0);
+        CHECK(ru == nullptr);
+        CHECK(rv == nullptr);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("Checkpoint 1: C ABI keyframes cover every accepted residue class") {
     const int residues[6] = {0, 16, 32, 40, 48, 56};
     const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };

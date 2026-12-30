@@ -164,6 +164,11 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $ldpBigObu) -or (Get-Item $ldpBigObu).Length -eq 0) {
     Write-Fail 'multi-tile low-delay P .obu output missing or empty'
 }
+$ldpBig0Obu = Join-Path $scratch 'ldp128_lossless.obu'
+$ldpBig0Out = & $CliPath -i $ldpBigY4m -o $ldpBig0Obu --gop 4 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless multi-tile low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpBig0Out -join " "))
+}
 
 # Mono low-delay P: 64x64 gray, 4 frames.
 $ldpMonoY4m = Join-Path $scratch 'ldp_mono_4f.y4m'
@@ -183,6 +188,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 if (-not (Test-Path $ldpMonoObu) -or (Get-Item $ldpMonoObu).Length -eq 0) {
     Write-Fail 'mono low-delay P .obu output missing or empty'
+}
+$ldpMono0Obu = Join-Path $scratch 'ldp_mono_lossless.obu'
+$ldpMono0Out = & $CliPath -i $ldpMonoY4m -o $ldpMono0Obu --gop 4 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("lossless mono low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpMono0Out -join " "))
 }
 
 # Extra 10-bit all-intra multi-frame proof: 2 frames of 128x128.
@@ -226,6 +236,11 @@ $tenTilesObu = Join-Path $scratch 'ten10_2f_tiles.obu'
 $tenTilesOut = & $CliPath -i $tenY4m -o $tenTilesObu --tiles 2x1 --qp 100 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit multi-tile encode exit " + $LASTEXITCODE + ": " + ($tenTilesOut -join " "))
+}
+$tenTilesLosslessObu = Join-Path $scratch 'ten10_lossless_tiles.obu'
+$tenTilesLosslessOut = & $CliPath -i $tenY4m -o $tenTilesLosslessObu --tiles 2x1 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit lossless multi-tile encode exit " + $LASTEXITCODE + ": " + ($tenTilesLosslessOut -join " "))
 }
 $tenExtraObus = New-Object System.Collections.Generic.List[string]
 $tenCases = @(
@@ -402,7 +417,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
