@@ -1488,7 +1488,10 @@ TEST_CASE("atomicSetU32 single-thread determinism and cross-thread coherence") {
     std::thread a([&] {
         for (int i = 0; i < 2000; ++i) {
             l18_picmgmt::atomicSetU32(&var, 1u);
-            if (var.obj == 1u || var.obj == 2u) {
+            l18_picmgmt::blockOnMutex(mtx);
+            const std::uint32_t seen = var.obj;
+            l18_picmgmt::releaseMutex(mtx);
+            if (seen == 1u || seen == 2u) {
                 ++coherent;
             }
         }
@@ -1496,7 +1499,10 @@ TEST_CASE("atomicSetU32 single-thread determinism and cross-thread coherence") {
     std::thread b([&] {
         for (int i = 0; i < 2000; ++i) {
             l18_picmgmt::atomicSetU32(&var, 2u);
-            if (var.obj == 1u || var.obj == 2u) {
+            l18_picmgmt::blockOnMutex(mtx);
+            const std::uint32_t seen = var.obj;
+            l18_picmgmt::releaseMutex(mtx);
+            if (seen == 1u || seen == 2u) {
                 ++coherent;
             }
         }
