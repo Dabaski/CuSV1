@@ -7740,6 +7740,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   to encoder recon. FFmpeg acceptance includes
   `y422_restoration_128_2f.obu`, `y422_filters_128_2f.obu`,
   `y422p10_restoration_128_2f.obu` and `y422p10_filters_128_2f.obu`.
+- CDEF on partial-edge keyframes (2026-12-30) (`src/l6_pipeline/cdef_apply.h`,
+  `src/l6_pipeline/cdef_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `applyCdefToRecon8`/`applyCdefToRecon10` accept positive multiple-of-4
+  geometries, use ceil filter-block counts and build the mi-grid from
+  `keyframeTreeMiBsize` (64x64 roots plus 16x16 leaves; identical to the
+  uniform grid at 64-multiple dims). The CDEF driver computes per-block
+  lists from the per-MI bsize and clamps filter blocks at the frame edge,
+  so no driver change was needed. Create drops the non-64 CDEF refusal;
+  CDEF now covers partial-edge 8/10-bit 4:2:0 and 4:4:4 keyframes (4:2:2
+  lossy remains 64-multiple only; restoration remains 64-multiple only
+  on partial-edge geometries). External probe over 12 partial-edge CDEF
+  cases and 12 combined --deblock --cdef cases (4:4:4/4:2:0, 8/10-bit,
+  176x144 q100, 40x48 q200, 128x96 q100): FFmpeg/libdav1d and libaom-av1
+  decode raw equal to encoder recon. FFmpeg acceptance includes
+  `y444_pe_cdef_176x144.obu`, `y444p10_pe_cdef_176x144.obu` and
+  `y420_pe_cdef_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -1,11 +1,11 @@
 // P5 CDEF-1: the CDEF-application glue for the keyframe recon. Mirrors
 // deblock_apply (the l10 CDEF driver - pickCdefFromQp / cdefFrame - is
 // oracle-tested in l10; this file is the encode-loop wiring the reference
-// runs at enc_cdef.c:300-697). 64-aligned 4:2:0 8-bit keyframes only: the
-// uniform dlist callback is exact for full 64x64 filter blocks with no skip
-// (the reference svt_sb_compute_cdef_list, enc_cdef.c:153-184, reduces to the
-// uniform 8x8-unit list on this surface); partial-edge / non-64-aligned
-// geometries need the frame-dim-clamped walker - a named follow-up.
+// runs at enc_cdef.c:300-697). The mi-grid is the forced keyframe partition
+// tree (64x64 roots plus 16x16 partial-edge leaves), so the CDEF driver
+// computes per-block filter lists and clamps filter blocks at the frame edge
+// for partial-edge geometries too; full 64-aligned frames keep the uniform
+// 64x64 mi-grid. 8-bit and 10-bit, 4:2:0, monochrome, 4:4:4 and 4:2:2.
 #pragma once
 
 #include <cstdint>

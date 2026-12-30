@@ -5,6 +5,7 @@
 // :777-915: kBorder 3, linebuf 3*lumaStride u16, colbuf (256|128)+6 *8 u16,
 // src16/src8 kCdefInbufSize).
 #include "cdef_apply.h"
+#include "deblock_apply.h"
 
 #include <cdef_driver.h>
 
@@ -33,7 +34,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
                        bool monochrome, bool chroma444, bool chroma422) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
-    if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
+    if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
     const int chh = (chroma444 || chroma422) ? height : height / 2;
     if (yStride < width || cStride < cw) return false;
@@ -55,8 +56,8 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 
     const int miCols = width / 4;
     const int miRows = height / 4;
-    const int nhfb = width / 64;
-    const int nvfb = height / 64;
+    const int nhfb = (width + 63) / 64;
+    const int nvfb = (height + 63) / 64;
     const int fbCount = nhfb * nvfb;
     const int lumaStride = width + 16;      // the fixture's stride padding
     const int chromaStride = cw + 16;
@@ -79,14 +80,16 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
         }
     }
 
-    // mi-grid: the 64-aligned keyframe surface is uniform BLOCK_64X64 (bs 12);
-    // cdefStrength 0 (nb=1 -> the driver does not read it), skip=false (all
-    // cells non-skip -> the real computeCdefList walk yields the same 64
-    // entries the uniform dlist callback used to produce).
+    // mi-grid: the forced keyframe partition tree's per-MI block size (64x64
+    // roots plus 16x16 partial-edge leaves; for 64-aligned frames this is the
+    // uniform BLOCK_64X64 grid). cdefStrength 0 (nb=1 -> the driver does not
+    // read it), skip=false.
+    std::vector<int> bsize;
+    keyframeTreeMiBsize(width, height, bsize);
     std::vector<l10_filters::cdef_driver::CdefMb> miGrid(static_cast<std::size_t>(miRows) * miCols);
-    for (auto& mb : miGrid) {
-        mb.bsize = 12;  // BLOCK_64X64
-        mb.cdefStrength = 0;
+    for (std::size_t i = 0; i < miGrid.size(); ++i) {
+        miGrid[i].bsize = bsize[i];
+        miGrid[i].cdefStrength = 0;
     }
 
     // Scratch at the oracle-tested fixture sizes (test_cdef_driver.cpp
@@ -162,7 +165,7 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
                         bool chroma422) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
-    if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
+    if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
     const int chh = (chroma444 || chroma422) ? height : height / 2;
     if (yStride < width || cStride < cw) return false;
@@ -182,8 +185,8 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
 
     const int miCols = width / 4;
     const int miRows = height / 4;
-    const int nhfb = width / 64;
-    const int nvfb = height / 64;
+    const int nhfb = (width + 63) / 64;
+    const int nvfb = (height + 63) / 64;
     const int fbCount = nhfb * nvfb;
     const int lumaStride = width + 16;
     const int chromaStride = cw + 16;
@@ -206,10 +209,12 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
             }
     }
 
+    std::vector<int> bsize;
+    keyframeTreeMiBsize(width, height, bsize);
     std::vector<l10_filters::cdef_driver::CdefMb> miGrid(static_cast<std::size_t>(miRows) * miCols);
-    for (auto& mb : miGrid) {
-        mb.bsize = 12;
-        mb.cdefStrength = 0;
+    for (std::size_t i = 0; i < miGrid.size(); ++i) {
+        miGrid[i].bsize = bsize[i];
+        miGrid[i].cdefStrength = 0;
     }
 
     const std::size_t rowCdefBytes = static_cast<std::size_t>(std::max(64, (nhfb + 2) * 2));

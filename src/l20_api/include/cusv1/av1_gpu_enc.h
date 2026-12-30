@@ -38,6 +38,12 @@
  *     (subsampling 1/0). PROFESSIONAL profile, subsampling 1/0,
  *     C422/C422p10 y4m input. Lossy partial-edge and low-delay P 4:2:2 are
  *     not wired yet.
+ *   - Checkpoint 1 partial-edge CDEF: applyCdefToRecon8/10 build the forced
+ *     keyframe-tree mi-grid (64x64 roots plus 16x16 leaves) and the CDEF
+ *     driver clamps filter blocks at the frame edge. CDEF is wired for
+ *     4:2:0, 4:4:4 and 4:2:2 keyframes at 64-multiple dims and for
+ *     partial-edge 4:2:0/4:4:4 keyframes; restoration remains 64-multiple
+ *     only on partial-edge geometries.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a

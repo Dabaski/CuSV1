@@ -3678,17 +3678,36 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
         std::filesystem::remove(out);
         std::filesystem::remove(in2);
     }
-    // Refusals (create errors, exit 4): non-64-aligned geometry. Lossless
-    // accepts the flag and bypasses CDEF (CDEF-4d R4b-11).
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 0);
-    CHECK(std::filesystem::exists(out));
-    std::filesystem::remove(out);
-    {
-        const std::filesystem::path inBad = dir / "cdef_176.y4m";
-        writeFile(inBad.string(), fixtureGridY4m420(176, 144));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--cdef"}), 4);
-        std::filesystem::remove(inBad);
-    }
+// Lossless accepts the flag and bypasses CDEF (CDEF-4d R4b-11).
+CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 0);
+CHECK(std::filesystem::exists(out));
+std::filesystem::remove(out);
+// Partial-edge 176x144 CDEF is wired: the CDEF recon differs from the
+// unfiltered qp 100 recon.
+{
+const std::filesystem::path inBad = dir / "cdef_176.y4m";
+writeFile(inBad.string(), fixtureGridY4m420(176, 144));
+const std::filesystem::path outPeNo = dir / "nocdef_176.obu";
+const std::filesystem::path outPeC = dir / "cdef_176.obu";
+const std::filesystem::path recPeNo = dir / "nocdef_176.raw";
+const std::filesystem::path recPeC = dir / "cdef_176.raw";
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", outPeNo.string(), "--qp", "100",
+                   "--recon", recPeNo.string()}),
+           0);
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", outPeC.string(), "--qp", "100",
+                   "--cdef", "--recon", recPeC.string()}),
+           0);
+std::vector<std::uint8_t> rNo, rPe;
+REQUIRE(readFile(recPeNo.string(), &rNo));
+REQUIRE(readFile(recPeC.string(), &rPe));
+REQUIRE(rPe.size() == rNo.size());
+CHECK(rPe != rNo);
+std::filesystem::remove(inBad);
+std::filesystem::remove(outPeNo);
+std::filesystem::remove(outPeC);
+std::filesystem::remove(recPeNo);
+std::filesystem::remove(recPeC);
+}
     {
         const std::filesystem::path in10 = dir / "cdef_10.y4m";
         writeFile(in10.string(), hbdY4m420p10(128, 128));
@@ -4577,15 +4596,15 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-    // 4:4:4 deblock is wired on the generic keyframe-grid geometry; CDEF and
-    // restoration still require 64-multiple dimensions.
-    {
-        const std::filesystem::path in = dir / "y444_pe_filter.y4m";
-        const std::filesystem::path out = dir / "y444_pe_filter.obu";
-        const std::filesystem::path rec = dir / "y444_pe_filter.raw";
-        std::vector<std::uint8_t> raw;
-        writeFile(in.string(), makeY4m(176, 144, &raw));
-        std::vector<std::uint8_t> plain, gotD;
+// 4:4:4 deblock and CDEF are wired on the generic keyframe-grid geometry;
+// restoration still requires 64-multiple dimensions.
+{
+    const std::filesystem::path in = dir / "y444_pe_filter.y4m";
+    const std::filesystem::path out = dir / "y444_pe_filter.obu";
+    const std::filesystem::path rec = dir / "y444_pe_filter.raw";
+    std::vector<std::uint8_t> raw;
+    writeFile(in.string(), makeY4m(176, 144, &raw));
+    std::vector<std::uint8_t> plain, gotD, gotC;
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                            "--recon", rec.string()}),
                    0);
@@ -4596,14 +4615,18 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
         CHECK(std::filesystem::exists(out));
         REQUIRE(readFile(rec.string(), &gotD));
         REQUIRE(gotD.size() == raw.size());
-        CHECK(gotD != raw);
-        CHECK(gotD != plain);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--cdef"}),
-                 4);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--restoration"}),
-                 4);
+    CHECK(gotD != raw);
+    CHECK(gotD != plain);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--cdef", "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &gotC));
+    REQUIRE(gotC.size() == raw.size());
+    CHECK(gotC != raw);
+    CHECK(gotC != plain);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration"}),
+             4);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
@@ -4816,15 +4839,15 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-    // 4:4:4 deblock is wired on the generic keyframe-grid geometry; CDEF and
-    // restoration still require 64-multiple dimensions.
-    {
-        const std::filesystem::path in = dir / "y444p10_pe_filter.y4m";
-        const std::filesystem::path out = dir / "y444p10_pe_filter.obu";
-        const std::filesystem::path rec = dir / "y444p10_pe_filter.raw";
-        writeFile(in.string(), hbdY4m444p10(176, 144, 1));
-        const std::vector<std::uint8_t> raw = hbdRaw444p10(176, 144);
-        std::vector<std::uint8_t> plain, gotD;
+// 4:4:4 deblock and CDEF are wired on the generic keyframe-grid geometry;
+// restoration still requires 64-multiple dimensions.
+{
+    const std::filesystem::path in = dir / "y444p10_pe_filter.y4m";
+    const std::filesystem::path out = dir / "y444p10_pe_filter.obu";
+    const std::filesystem::path rec = dir / "y444p10_pe_filter.raw";
+    writeFile(in.string(), hbdY4m444p10(176, 144, 1));
+    const std::vector<std::uint8_t> raw = hbdRaw444p10(176, 144);
+    std::vector<std::uint8_t> plain, gotD, gotC;
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                            "--recon", rec.string()}),
                    0);
@@ -4835,14 +4858,18 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
         CHECK(std::filesystem::exists(out));
         REQUIRE(readFile(rec.string(), &gotD));
         REQUIRE(gotD.size() == raw.size());
-        CHECK(gotD != raw);
-        CHECK(gotD != plain);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--cdef"}),
-                 4);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--restoration"}),
-                 4);
+    CHECK(gotD != raw);
+    CHECK(gotD != plain);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--cdef", "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &gotC));
+    REQUIRE(gotC.size() == raw.size());
+    CHECK(gotC != raw);
+    CHECK(gotC != plain);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration"}),
+             4);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);

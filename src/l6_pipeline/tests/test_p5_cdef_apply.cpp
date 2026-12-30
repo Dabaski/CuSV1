@@ -69,13 +69,18 @@ TEST_CASE("P5 CDEF-1: applyCdefToRecon8 filters the recon deterministically") {
     CHECK(strength[1] == strength2[1]);
 }
 
-TEST_CASE("P5 CDEF-1: applyCdefToRecon8 refuses non-64-aligned / null and accepts 64x64") {
+TEST_CASE("P5 CDEF-1: applyCdefToRecon8 accepts partial-edge / 64x64 and refuses null") {
     const int w = 128, h = 128;
     std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h, 7),
         u(static_cast<std::size_t>(w / 2) * (h / 2), 7), v(static_cast<std::size_t>(w / 2) * (h / 2), 7);
     std::int32_t strength[2] = {0, 0};
-    // 176x144 is not 64-aligned (the uniform-dlist restriction).
-    CHECK_FALSE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), 176, 144, w, w / 2, 100, strength));
+    // Partial-edge 176x144 (64x64 roots plus 16x16 leaves and a clipped 64x64
+    // leaf) is accepted: the glue builds the keyframe-tree mi-grid and the
+    // CDEF driver clamps the filter blocks at the frame edge.
+    std::vector<std::uint8_t> y176(static_cast<std::size_t>(176) * 144, 7),
+        u176(static_cast<std::size_t>(88) * 72, 7), v176(static_cast<std::size_t>(88) * 72, 7);
+    CHECK(pipeline::applyCdefToRecon8(y176.data(), u176.data(), v176.data(), 176, 144, 176, 88,
+                                      100, strength));
     CHECK_FALSE(pipeline::applyCdefToRecon8(nullptr, u.data(), v.data(), w, h, w, w / 2, 100, strength));
     CHECK_FALSE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), w, h, w, w / 2, 100, nullptr));
     // A valid 64x64 frame is accepted.

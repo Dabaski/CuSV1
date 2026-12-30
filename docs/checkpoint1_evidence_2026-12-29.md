@@ -37,7 +37,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: deblocking is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the deblock glue now takes a trailing chroma422 flag and sets chromaSubsamplingY=0 with full-height chroma planes. FFmpeg/libdav1d and libaom-av1 decode to the exact deblocked encoder recon. 4:2:2 CDEF/restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the CDEF glue now takes a trailing chroma422 flag, filters full-height half-width chroma planes and drives the CDEF driver with chroma subsampling 1/0. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon. 4:2:2 restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims), including the combined deblock -> CDEF -> restoration chain; the restoration drive takes a trailing chroma422 flag, uses half-width/full-height chroma planes (subsamplingX=1, subsamplingY=0) and passes the flag through the 8-bit-downshifted HBD search. FFmpeg/libdav1d and libaom-av1 decode to the exact restored encoder recon. Lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 235.65 s; full Debug ASan CTest 25/25 in 905.74 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,153 assertions.
+2026-12-30 update: CDEF is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0 and 4:4:4 keyframes; the CDEF glue builds the forced keyframe-tree mi-grid (64x64 roots plus 16x16 partial-edge leaves) and uses ceil filter-block counts, and the CDEF driver clamps its filter blocks at the frame edge. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon on 176x144, 40x48 and 128x96. Restoration remains 64-multiple only on partial-edge geometries.
+2026-12-30 latest measured: full Release CTest 25/25 in 235.93 s; full Debug ASan CTest 25/25 in 910.96 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,166 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -384,8 +385,9 @@ This record lists the measured state at HEAD
    at 64-multiple dimensions are supported, single-tile and multi-tile, with
    deblock, CDEF and restoration wired for lossy 4:4:4 keyframes; both bit
    depths additionally cover the generic partial-edge keyframe grid, with
-   deblock wired there and CDEF/restoration still 64-multiple only (Checkpoint 1
-   4:4:4 slices 1-12, 2026-12-30). 8-bit and 10-bit 4:2:2 lossless keyframes are supported
+   deblock and CDEF wired there and restoration still 64-multiple only
+   (Checkpoint 1 4:4:4 slices 1-12 and partial-edge CDEF slice, 2026-12-30);
+   partial-edge CDEF also covers 8/10-bit 4:2:0 keyframes. 8-bit and 10-bit 4:2:2 lossless keyframes are supported
    as single-tile frames on the generic partial-edge keyframe grid (BLOCK_8X16
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
    8-bit and 10-bit 4:2:2 lossy keyframes (single/multi-tile,
@@ -853,3 +855,61 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_422_restoration.log`
   - `build/n2_ref_probe/ctest_asan_422_restoration.log`
   - `build/n2_ref_probe/fate_422_restoration.log`
+
+### CDEF on partial-edge keyframes (8/10-bit 4:2:0 and 4:4:4)
+
+- 176x144 q100, 40x48 q200 and 128x96 q100 for 8-bit and 10-bit 4:4:4 and
+  4:2:0; single-tile partial-edge keyframes on the generic keyframe grid
+  (64x64 roots plus 16x16 leaves and clipped 64x64 leaves).
+- `applyCdefToRecon8` / `applyCdefToRecon10` now accept any positive
+  multiple-of-4 geometry: filter-block counts use ceil (`(width + 63) / 64`,
+  `(height + 63) / 64`), and the mi-grid bsize per MI comes from
+  `keyframeTreeMiBsize(width, height)` instead of a uniform BLOCK_64X64 fill
+  (for 64-aligned frames the two are identical). The CDEF driver's
+  `computeCdefList` reads the per-MI bsize and its `frameRight` / `frameBottom`
+  flags clamp filter blocks at the frame edge, so no CDEF driver change was
+  needed.
+- Create no longer refuses `--cdef` on non-64-multiple lossy frames (the
+  refusal was format-independent). CDEF now works on partial-edge 4:2:0 and
+  4:4:4 keyframes; 4:2:2 lossy remains restricted to 64-multiple geometries by
+  its own lossy partial-edge refusal.
+- RED evidence:
+  - `build/n2_ref_probe/red_pe_cdef.log`: l6 unit test
+    `P5 CDEF-1: applyCdefToRecon8 accepts partial-edge / 64x64 and refuses
+    null` failed at `src/l6_pipeline/tests/test_p5_cdef_apply.cpp:83`
+    with CHECK(applyCdefToRecon8(..., 176, 144, ...)) false.
+  - `build/n2_ref_probe/red_pe_cdef_cli.log`: CLI tests failed at
+    `tools/cli/tests/test_cli.cpp:3699` (4:2:0 176x144 CDEF),
+    `tools/cli/tests/test_cli.cpp:4622` (8-bit 4:4:4 176x144 CDEF) and
+    `tools/cli/tests/test_cli.cpp:4865` (10-bit 4:4:4 176x144 CDEF), all
+    REQUIRE_EQ(runCli({... "--qp", "100", "--cdef", "--recon" ...}), 0)
+    values 4, 0 with CLI error `CDEF requires width/height multiples of 64
+    (the uniform-dlist apply is exact for full 64x64 filter blocks; partial-
+    edge geometries are a named follow-up)`.
+- GREEN measured:
+  - Focused l6 unit test: 1 case / 4 assertions; focused CLI tests: 3 cases /
+    155 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,166 assertions.
+  - External probe `build/n2_ref_probe/probe_pe_cdef.py` over 12 cases
+    (4:4:4 and 4:2:0, 8-bit and 10-bit; 176x144 q100, 40x48 q200, 128x96
+    q100): each CDEF recon differs from the unfiltered qp recon, and
+    FFmpeg/libdav1d and libaom-av1 decode raw equal to the CDEF-filtered
+    encoder recon.
+  - External probe `build/n2_ref_probe/probe_pe_df.py` over the same 12
+    geometries with --deblock --cdef: all OK with decoded raw equal to the
+    deblocked+CDEF encoder recon.
+  - FFmpeg acceptance adds `y444_pe_cdef_176x144.obu`,
+    `y444p10_pe_cdef_176x144.obu` and `y420_pe_cdef_176x144.obu`.
+  - Full Release CTest 25/25 in 235.93 s; full Debug ASan CTest 25/25 in
+    910.96 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_pe_cdef.log`
+  - `build/n2_ref_probe/red_pe_cdef_cli.log`
+  - `build/n2_ref_probe/probe_pe_cdef.py`
+  - `build/n2_ref_probe/probe_pe_cdef.log`
+  - `build/n2_ref_probe/probe_pe_df.py`
+  - `build/n2_ref_probe/probe_pe_df.log`
+  - `build/n2_ref_probe/cli_after_pe_cdef.log`
+  - `build/n2_ref_probe/ctest_release_pe_cdef.log`
+  - `build/n2_ref_probe/ctest_asan_pe_cdef.log`
+  - `build/n2_ref_probe/fate_pe_cdef.log`

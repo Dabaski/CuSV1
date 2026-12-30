@@ -1747,26 +1747,20 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
-    if (cfg->cdef != 0) {
-        // P5 CDEF-1b: CDEF is the 64-aligned 8-bit and 10-bit keyframe and
-        // low-delay P surface (4:2:0 or monochrome; the uniform dlist is exact
-        // for full 64x64 filter blocks with no skip), single-tile and
-        // multi-tile. CDEF-4d R4b-10 wires 10-bit low-delay P. Lossless frames
-        // accept the flag but bypass CDEF: the reference clears cdef_level
-        // when coded_lossless (md_config_process.c:1035-1044), so the
-        // 64-alignment check applies only to lossy frames (R4b-11).
-        // The RDO search is CDEF-2.
-        if (cfg->cdef != 1) {
-            createError() = "cdef must be 0 or 1";
-            return nullptr;
-        }
-        if (cfg->qp != 0 && ((cfg->width & 63) != 0 || (cfg->height & 63) != 0)) {
-            createError() =
-                "CDEF requires width/height multiples of 64 (the uniform-dlist apply is exact "
-                "for full 64x64 filter blocks; partial-edge geometries are a named follow-up)";
-            return nullptr;
-        }
-    }
+if (cfg->cdef != 0) {
+// P5 CDEF-1b: CDEF is the 8-bit and 10-bit keyframe and low-delay P
+// surface (4:2:0, monochrome, 4:4:4 and 4:2:2), single-tile and
+// multi-tile. The glue builds the keyframe-tree mi-grid and the CDEF
+// driver clamps filter blocks at the frame edge, so partial-edge
+// geometries are supported. CDEF-4d R4b-10 wires 10-bit low-delay P.
+// Lossless frames accept the flag but bypass CDEF: the reference clears
+// cdef_level when coded_lossless (md_config_process.c:1035-1044).
+// The RDO search is CDEF-2.
+if (cfg->cdef != 1) {
+createError() = "cdef must be 0 or 1";
+return nullptr;
+}
+}
     if (cfg->restoration != 0) {
         // CDEF-4d R10: restoration drives the single-frame keyframe surface
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
