@@ -187,3 +187,50 @@ TEST_CASE("launchAsync does NOT call cuCtxSynchronize (spin kernel still in flig
     cuStreamDestroy(extStream);
     cuCtxDestroy(extCtx);
 }
+
+TEST_CASE("synchronize waits for an async launch on the adopted external stream") {
+    if (gpurt::deviceCount() == 0) {
+        MESSAGE("SKIP: no CUDA device");
+        return;
+    }
+    const CUcontext selfCtx = gpurt::context();
+    CUdevice dev = 0;
+    cuDeviceGet(&dev, 0);
+    CUcontext extCtx = nullptr;
+    REQUIRE(cuCtxCreate(&extCtx, CU_CTX_SCHED_AUTO, dev) == CUDA_SUCCESS);
+    CUstream extStream = nullptr;
+    REQUIRE(cuStreamCreate(&extStream, 0) == CUDA_SUCCESS);
+    cuCtxSetCurrent(selfCtx);
+
+    {
+        gpurt::GpuContext adopt(extCtx, extStream);
+        const int n = 4;
+        const int inData[4] = {1, 2, 3, 4};
+        int outData[4] = {0, 0, 0, 0};
+        const std::string src =
+            "extern \"C\" __global__ void add(const int* a, int* b, int n) {\n"
+            "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+            "  if (i < n) b[i] = a[i] + 1;\n"
+            "}\n";
+        const std::string ptx = *gpurt::compileToPtx(src, "compute_61");
+        const std::string entry = gpurt::ptxEntryNames(ptx).at(0);
+        gpurt::Kernel k(ptx, entry);
+        gpurt::DeviceBuffer inBuf(sizeof(inData));
+        gpurt::DeviceBuffer outBuf(sizeof(outData));
+        inBuf.uploadFrom(inData, sizeof(inData));
+        CUdeviceptr din = inBuf.get();
+        CUdeviceptr dout = outBuf.get();
+        int dn = n;
+        void* args[] = {&din, &dout, &dn};
+        k.launchAsync(1, 1, 4, 1, args);
+        // The explicit boundary sync must drain the adopted stream.
+        gpurt::synchronize();
+        CHECK(cuStreamQuery(extStream) == CUDA_SUCCESS);
+        outBuf.downloadTo(outData, sizeof(outData));
+        CHECK(outData[0] == 2);
+        CHECK(outData[3] == 5);
+    }
+
+    cuStreamDestroy(extStream);
+    cuCtxDestroy(extCtx);
+}
