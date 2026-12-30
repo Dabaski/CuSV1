@@ -729,6 +729,93 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
     return true;
 }
 
+bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
+                                const std::uint8_t* u, const std::uint8_t* v,
+                                int ysB, int usB, int vsB,
+                                std::vector<std::vector<std::uint8_t>>* tileOut) {
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    const int cw = W / 2, ch = H / 2;
+    if ((W % 64) != 0 || (H % 64) != 0) return false;
+    auto load10 = [](const std::uint8_t* p, int strideBytes, int w, int h,
+                     std::vector<std::uint16_t>* out) {
+        out->resize((std::size_t)w * h);
+        for (int r = 0; r < h; ++r) {
+            for (int c = 0; c < w; ++c) {
+                const std::size_t off = (std::size_t)r * strideBytes + (std::size_t)c * 2;
+                (*out)[(std::size_t)r * w + c] =
+                    (std::uint16_t)((std::uint16_t)p[off] | ((std::uint16_t)p[off + 1] << 8));
+            }
+        }
+    };
+    std::vector<std::uint16_t> srcY, srcU, srcV;
+    load10(y, ysB, W, H, &srcY);
+    load10(u, usB, cw, ch, &srcU);
+    load10(v, vsB, cw, ch, &srcV);
+    std::vector<std::uint16_t> recY((std::size_t)W * H, 0);
+    std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
+    std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
+
+    int cols = 0, rows = 0;
+    int cs[65], ce[65], rs[65], re[65];
+    const int tileCount = pipeline::keyframeUniformTiles(W, H, enc->cfg.tile_cols_log2,
+                                                         enc->cfg.tile_rows_log2, &cols, &rows,
+                                                         cs, ce, rs, re);
+    if (tileCount <= 0) return false;
+    tileOut->assign((std::size_t)tileCount, {});
+    int t = 0;
+    for (int tr = 0; tr < rows; ++tr) {
+        for (int tc = 0; tc < cols; ++tc, ++t) {
+            const int x0 = cs[tc], y0 = rs[tr];
+            const int tw = ce[tc] - x0, th = re[tr] - y0;
+            if (tw <= 0 || th <= 0 || (tw % 64) != 0 || (th % 64) != 0) return false;
+            const int tcw = tw / 2, tch = th / 2;
+            std::vector<std::uint16_t> ty((std::size_t)tw * th);
+            std::vector<std::uint16_t> tu((std::size_t)tcw * tch);
+            std::vector<std::uint16_t> tv((std::size_t)tcw * tch);
+            for (int r = 0; r < th; ++r)
+                for (int c = 0; c < tw; ++c)
+                    ty[(std::size_t)r * tw + c] = srcY[(std::size_t)(y0 + r) * W + x0 + c];
+            for (int r = 0; r < tch; ++r)
+                for (int c = 0; c < tcw; ++c) {
+                    tu[(std::size_t)r * tcw + c] =
+                        srcU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                    tv[(std::size_t)r * tcw + c] =
+                        srcV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c];
+                }
+            std::vector<std::uint16_t> tryY((std::size_t)tw * th, 0);
+            std::vector<std::uint16_t> tryU((std::size_t)tcw * tch, 0);
+            std::vector<std::uint16_t> tryV((std::size_t)tcw * tch, 0);
+            std::vector<std::uint8_t> buf((std::size_t)tw * th * 8 + 65536, 0);
+            entropy::AomWriter tileWriter{};
+            tileWriter.ec.buf = buf.data();
+            entropy::EcFrameContext tileFc{};
+            entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+            std::memset(&naY, 0xFF, sizeof(naY));
+            std::memset(&naU, 0xFF, sizeof(naU));
+            std::memset(&naV, 0xFF, sizeof(naV));
+            pipeline::encodeFrameKeyframeGridHbd10Q(
+                ty.data(), tryY.data(), tu.data(), tv.data(), tryU.data(), tryV.data(), tw, th,
+                enc->effQ, &tileWriter, &tileFc, &naY, &naU, &naV);
+            if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
+            for (int r = 0; r < th; ++r)
+                for (int c = 0; c < tw; ++c)
+                    recY[(std::size_t)(y0 + r) * W + x0 + c] = tryY[(std::size_t)r * tw + c];
+            for (int r = 0; r < tch; ++r)
+                for (int c = 0; c < tcw; ++c) {
+                    recU[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                        tryU[(std::size_t)r * tcw + c];
+                    recV[(std::size_t)(y0 / 2 + r) * cw + x0 / 2 + c] =
+                        tryV[(std::size_t)r * tcw + c];
+                }
+            (*tileOut)[t].assign(buf.begin(), buf.begin() + tileWriter.pos);
+        }
+    }
+    enc->reconY16 = std::move(recY);
+    enc->reconU16 = std::move(recU);
+    enc->reconV16 = std::move(recV);
+    return true;
+}
+
 // P4-4: the multi-tile keyframe walk (uniform tiles, full-SB tile surface).
 // Every tile is encoded with its own writer/CDF context by
 // pipeline::encodeFrameKeyframeTilesQ; the recon is the full frame. The tile
@@ -940,8 +1027,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "10-bit low-delay P is not wired (P4-10a: single keyframe or all-intra)";
             return nullptr;
         }
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "10-bit multi-tile is not wired (P4-10a single tile)";
+        if ((cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) &&
+            ((cfg->width % 64) != 0 || (cfg->height % 64) != 0)) {
+            createError() = "10-bit multi-tile keyframes require width/height multiples of 64";
             return nullptr;
         }
     } else if (!isPinned64(cfg->width, cfg->height)) {
@@ -1403,10 +1491,17 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;
     if (hbd10) {
-        std::vector<std::uint8_t> tile;
-        ok = encodeKeyframeTileGrid10(enc, yp, static_cast<const std::uint8_t*>(u),
-                                      static_cast<const std::uint8_t*>(v), ys, us, vs, &tile);
-        if (ok && !tile.empty()) tiles.push_back(std::move(tile));
+        if (multiTile) {
+            ok = encodeKeyframeTilesGrid10(enc, yp, static_cast<const std::uint8_t*>(u),
+                                           static_cast<const std::uint8_t*>(v), ys, us, vs,
+                                           &tiles);
+        } else {
+            std::vector<std::uint8_t> tile;
+            ok = encodeKeyframeTileGrid10(enc, yp, static_cast<const std::uint8_t*>(u),
+                                          static_cast<const std::uint8_t*>(v), ys, us, vs,
+                                          &tile);
+            if (ok && !tile.empty()) tiles.push_back(std::move(tile));
+        }
     } else if (multiTile) {
         const std::uint8_t* up = static_cast<const std::uint8_t*>(u);
         const std::uint8_t* vp = static_cast<const std::uint8_t*>(v);

@@ -58,6 +58,8 @@ New test `P4-6 F0: multi-tile all-intra multi-frame session encodes` passes 1 ca
 The lossless multi-tile create refusal was removed, supporting lossless multi-tile keyframes for both single-frame and all-intra multi-frame sessions.
 New test `P4-9: lossless multi-tile all-intra multi-frame reconstructs exactly` passes 1 case / 21 assertions (128x128, 2 frames, 2x1 tiles, recon equals source).
 FFmpeg acceptance includes `ll_mt_f0_2f.obu`; full av1_cli_tests 47/47 cases, 948,921 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,878 assertions; full Release CTest 25/25 in 225.68 s; full Debug ASan CTest 25/25 in 837.31 s.
+- Checkpoint 1 10-bit multi-tile keyframes (2026-12-29): added `encodeKeyframeTilesGrid10` in `src/l20_api/av1_gpu_enc.cpp`, which splits a 10-bit keyframe into uniform tiles and encodes each tile with `encodeFrameKeyframeGridHbd10Q` into tile-local writers/CDFs; `av1_gpu_enc_create` now allows 10-bit multi-tile on full-SB multiples of 64 and `send_frame` routes the HBD tile vector through `assembleFrameTilesTu`.
+New test `P4-10: C ABI 10-bit multi-tile keyframes encode` passes 1 case / 24 assertions over 2x1, 1x2 and 2x2 tile configurations at 128x128; CLI 2-frame 128x128 `--tiles 2x1` decoded raw equals encoder recon (98,304 bytes); FFmpeg acceptance includes `ten10_2f_tiles.obu`; full av1_cli_tests 48/48 cases, 948,941 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,878 assertions; full Release CTest 25/25 in 223.87 s; full Debug ASan CTest 25/25 in 833.93 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-power-of-two low-delay P tile grids and non-4:2:0 formats are refused; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

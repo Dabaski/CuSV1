@@ -222,6 +222,11 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $tenObu) -or (Get-Item $tenObu).Length -eq 0) {
     Write-Fail '10-bit multi-frame .obu output missing or empty'
 }
+$tenTilesObu = Join-Path $scratch 'ten10_2f_tiles.obu'
+$tenTilesOut = & $CliPath -i $tenY4m -o $tenTilesObu --tiles 2x1 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit multi-tile encode exit " + $LASTEXITCODE + ": " + ($tenTilesOut -join " "))
+}
 $tenExtraObus = New-Object System.Collections.Generic.List[string]
 $tenCases = @(
     @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2),
@@ -397,7 +402,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpMonoObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {
