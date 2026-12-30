@@ -1298,9 +1298,16 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
         if (cfg->gop_size > 1) {
-            createError() =
-                "low-delay P with explicit tiles is not wired (low-delay P uses its internal tile grid)";
-            return nullptr;
+            const int sbCols = cfg->width / 64;
+            const int sbRows = cfg->height / 64;
+            int dCols = 0, dRows = 0;
+            while ((1 << dCols) < sbCols) ++dCols;
+            while ((1 << dRows) < sbRows) ++dRows;
+            if (cfg->tile_cols_log2 != dCols || cfg->tile_rows_log2 != dRows) {
+                createError() =
+                    "low-delay P explicit tiles must be 0 or match its internal 64x64 tile grid";
+                return nullptr;
+            }
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
             createError() = "multi-tile keyframe walk requires width/height multiples of 64";

@@ -1849,14 +1849,19 @@ TEST_CASE("P4-6 F1: low-delay P supports multi-tile 64x64 grids") {
     struct Cell {
         int W;
         int H;
+        int tileCols;
+        int tileRows;
     };
-    static const Cell cells[] = {{128, 128}, {128, 64}, {64, 128}};
+    static const Cell cells[] = {{128, 128, 0, 0}, {128, 128, 1, 1}, {128, 64, 0, 0},
+                                  {64, 128, 0, 0}, {256, 128, 0, 0}};
     for (const Cell& c : cells) {
         CAPTURE(c.W);
         CAPTURE(c.H);
         Av1GpuCfg cfg{};
         cfg.width = c.W;
         cfg.height = c.H;
+        cfg.tile_cols_log2 = c.tileCols;
+        cfg.tile_rows_log2 = c.tileRows;
         cfg.fps_num = 30;
         cfg.fps_den = 1;
         cfg.qp = 100;

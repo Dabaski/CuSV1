@@ -58,8 +58,8 @@
  *     tile-relative prediction availability, and the OBU_FRAME carries the
  *     tile group header + LE tile size-1 prefixes. Single-frame still-picture
 *     keyframes (gop_size == 1) and all-intra multi-frame (gop_size == 0);
-*     low-delay P (gop_size > 1) with explicit tiles is refused because it uses
-*     its internal 64x64 tile grid.
+*     low-delay P (gop_size > 1) uses its internal 64x64 tile grid; explicit
+*     tile log2 values must be 0 or match that grid.
  * Reserved (must be 0, refused otherwise): crf, preset. bitrate is wired
  * (P4-12b / P4-12c F0-1): a positive bitrate enables the one-pass CBR keyframe
  * rate control on the 8-bit keyframe surfaces (the l15 RC pick sets base_q_idx)
