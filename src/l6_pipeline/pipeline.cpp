@@ -2198,7 +2198,8 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // hook fires once per call (grid == 1); rst == nullptr keeps the walk
     // byte-identical to the baseline.
     if (rst != nullptr && w && fc && lumaB == 64 && grid == 1) {
-        emitKeyframeRestorationSb(rst, fc, 0, 0, static_cast<int>(entropy::BLOCK_64X64),
+        emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
+                                  static_cast<int>(entropy::BLOCK_64X64),
                                   static_cast<int>(entropy::BLOCK_64X64), w);
     }
     if (w && fc) {
@@ -4265,7 +4266,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         // partition symbol. The single 64x64 leaf is one top-level SB, so the
         // hook fires once here. rst == nullptr keeps the walk byte-identical.
         if (rst != nullptr && lumaB == 64) {
-            emitKeyframeRestorationSb(rst, fc, 0, 0, static_cast<int>(entropy::BLOCK_64X64),
+            emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
+                                      static_cast<int>(entropy::BLOCK_64X64),
                                       static_cast<int>(entropy::BLOCK_64X64), w);
         }
         // [partition NONE][skip=0][is_inter=1][single ref LAST][NEARESTMV]

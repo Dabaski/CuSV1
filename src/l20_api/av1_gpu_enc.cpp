@@ -1258,10 +1258,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "with a 64x64 tile grid (at most 128 tiles)";
             return nullptr;
         }
-        if (cfg->restoration != 0 && (cfg->width != 64 || cfg->height != 64)) {
-            createError() = "gop_size > 1 (low-delay P) restoration supports 64x64 only";
-            return nullptr;
-        }
     }
     // P4-2: level derivation surface. level 0 = derive; else static_config.level
     // encoding (major*10+minor). SPS max dims default to the frame dims and may

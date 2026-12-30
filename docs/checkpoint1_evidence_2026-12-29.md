@@ -6,8 +6,9 @@ multi-frame streams, CLI app produces valid .ivf/.obu from y4m".
 
 Status: **PARTIAL**.
 The keyframe and 8-bit low-delay P surfaces are broad, but 10-bit
-low-delay P is still refused and restoration on multi-tile low-delay P is not
-wired.
+low-delay P is still refused.
+Multi-tile low-delay P restoration is now wired on the
+64x64 tile grid.
 This record lists the measured state at HEAD
 `1b80bc0f53f95527df07392a910746e8c9586986` (2026-12-29).
 

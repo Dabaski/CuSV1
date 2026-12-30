@@ -43,7 +43,7 @@ encode exit 0 and ffmpeg/libdav1d decode exit 0; decoded raw equals encoder reco
 - Checkpoint 1 multi-tile low-delay P (2026-12-29): `LowDelayPEncoder` now stores the frame width/height and encodes a power-of-two 2D grid of 64x64 tiles (up to 128 tiles, 8-bit 4:2:0).
 Each tile is encoded independently with its own tile bitstream; new `pipeline::interCdfSnapshot`/`interCdfRestore` preserve AV1 multi-tile CDF carry.
 All tiles start from the reference frame context and the last tile's EcFrameContext/InterFc is saved for the next frame, matching `writeTileInfo`'s `context_update_tile_id = tile_count - 1`.
-Restoration remains 64x64-only.
+Restoration for multi-tile low-delay P was later enabled (see below).
 Measured: new test `P4-6 F1: low-delay P supports multi-tile 64x64 grids` 1 case / 51 assertions passed; 128x128 4-frame CLI decode raw equals encoder recon for moving luma/chroma (98,304 bytes); full av1_cli_tests 43/43 cases, 948,838 assertions; full av1_l6_pipeline_tests 572/572 cases, 1,180,427 assertions; FFmpeg acceptance includes 128x128 low-delay P; full Release CTest 25/25 in 223.88 s; full Debug ASan CTest 25/25 in 830.13 s.
 - Checkpoint 1 10-bit lossless keyframes (2026-12-29): `encodeFrameKeyframeGridHbd10Q` now accepts qindex 0 and codes 4x4 HBD WHT TUs through `emitHbdLossless4x4TU`; 64x64 and 16x16 HBD leaves use the visible extents, and lossless leaf16 uses `cfl_allowed=0` per the decoder lossless CFL rule.
 The create refusal for `bit_depth==10 && qp==0` was removed.
@@ -75,8 +75,10 @@ The multi-tile test covers 192x128 with both default and explicit tile logs (til
 - Restoration drive multi-unit foundation (2026-12-29): `l10_filters::restoration_pick::restorationDriveFrame` now derives `unitsCols=width/64`, `unitsRows=height/64`, sizes its per-plane `RestUnitSearchInfo`/`RestorationUnitInfo` arrays for all units, and copies out plane-major `3*units` unit infos with each `rsi[p].unitInfo` rebound to caller storage.
 Existing 64x64 callers remain single-unit (byte-identical).
 New test `CDEF-4b restorationDriveFrame supports multiple 64x64 units per plane` passes 13 assertions; full l10 suite 533/533 cases, 144,604 assertions; full Release CTest 25/25 in 209.59 s; GATE unchanged.
-This is a foundation slice; multi-tile low-delay P is still not wired to restoration.
-Remaining Checkpoint 1 gaps: 10-bit low-delay P; restoration low-delay P remains 64x64-only; non-4:2:0 low-delay P formats remain unsupported; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
+This foundation is consumed by the multi-tile low-delay restoration wiring below.
+- Checkpoint 1 multi-tile low-delay P restoration (2026-12-29): after the multi-unit `restorationDriveFrame` foundation, `lowDelayPEncodeMultiTile` now runs a full-frame restoration drive after pass 1, copies the filtered recon, sets frame restoration type/unit size, and re-encodes each tile with absolute `miRow`/`miCol` and full-frame `SaverCm`/rsi/unit info through `KeyframeRestorationState`.
+The multi-tile test includes a 128x128 restoration cell; CLI 128x128 4-frame `--gop 4 --restoration` decoded raw equals encoder recon (98,304 bytes); full av1_cli_tests 53/53 cases, 949,188 assertions; full Release CTest 25/25 in 211.16 s; full Debug ASan CTest 25/25 in 805.10 s.
+Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-4:2:0 low-delay P formats remain unsupported; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 
 **Active goal (direction of 2026-12-17):** a full-parity, bit-exact,

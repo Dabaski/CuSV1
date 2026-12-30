@@ -169,6 +169,11 @@ $ldpBig0Out = & $CliPath -i $ldpBigY4m -o $ldpBig0Obu --gop 4 --lossless 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("lossless multi-tile low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpBig0Out -join " "))
 }
+$ldpBigRestObu = Join-Path $scratch 'ldp128_restoration.obu'
+$ldpBigRestOut = & $CliPath -i $ldpBigY4m -o $ldpBigRestObu --gop 4 --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("multi-tile restoration low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpBigRestOut -join " "))
+}
 
 # Mono low-delay P: 64x64 gray, 4 frames.
 $ldpMonoY4m = Join-Path $scratch 'ldp_mono_4f.y4m'
@@ -456,7 +461,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

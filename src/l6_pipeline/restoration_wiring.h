@@ -37,6 +37,8 @@ struct KeyframeRestorationState {
     const entropy::RestorationUnitInfo* const* unit_info;  // [plane]
     entropy::RestorationRunningRefs* refs;
     std::int32_t (*mi_size)(int, std::int32_t);
+    std::int32_t miRow = 0;
+    std::int32_t miCol = 0;
 };
 
 // Emit the loop-restoration coefficients for one top-level SB, mirroring the
