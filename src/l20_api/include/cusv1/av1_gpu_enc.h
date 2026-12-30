@@ -27,10 +27,11 @@
  *     (single-frame and all-intra multi-frame); HIGH profile, subsampling 0/0,
  *     C444/C444p10 y4m input; deblock is wired for lossy 4:4:4 keyframes on the
  *     generic grid and CDEF/restoration on 64-multiple dimensions.
- *   - Checkpoint 1 4:2:2 slice 1: chroma AV1_GPU_CHROMA_422, 8-bit lossless
- *     single-tile keyframes at width/height multiples of 64 (single-frame and
- *     all-intra multi-frame); PROFESSIONAL profile, subsampling 1/0, C422 y4m
- *     input. 10-bit, lossy, multi-tile and low-delay P 4:2:2 are not wired yet.
+ *   - Checkpoint 1 4:2:2 slices 1-2: chroma AV1_GPU_CHROMA_422, 8-bit and
+ *     10-bit lossless single-tile keyframes at width/height multiples of 64
+ *     (single-frame and all-intra multi-frame); PROFESSIONAL profile,
+ *     subsampling 1/0, C422/C422p10 y4m input. Lossy, multi-tile and low-delay
+ *     P 4:2:2 are not wired yet.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a

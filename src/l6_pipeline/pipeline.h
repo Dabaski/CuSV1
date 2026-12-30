@@ -342,7 +342,8 @@ void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t
 // 16x16 leaves; luma DC_PRED, chroma DC_PRED; HBD intra prediction/transform/
 // quant/emission/recon). 4:2:0 and monochrome (P4-10a/P4-10b); Checkpoint 1
 // adds 4:4:4 lossless and lossy keyframes at 64-multiple dimensions via the
-// trailing chroma444 flag (full-size chroma planes).
+// trailing chroma444 flag (full-size chroma planes) and 4:2:2 lossless
+// keyframes via the trailing chroma422 flag (half-width, full-height chroma).
 bool keyframeHbdGeometryValid(int w, int h);
 // Planar 16-bit source/recon (stride = width, or width/2 for 4:2:0 chroma).
 // qindex 0..255 (0 = lossless); single-frame keyframe walk; 4:2:0, monochrome
@@ -359,7 +360,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::DcSignLevelCoeffNaWide* naV,
                                    int monochrome = 0,
                                    const KeyframeRestorationState* rst = nullptr,
-                                   int chroma444 = 0);
+                                   int chroma444 = 0, int chroma422 = 0);
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,

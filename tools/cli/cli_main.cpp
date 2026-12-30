@@ -170,7 +170,7 @@ void usage() {
         "                grid, and multi-tile keyframes at multiples of 64; 64x64\n"
         "                (C444/C444p10: --deblock on the generic single-tile grid and on 64-multiple dims;\n"
         "                --cdef/--restoration on 64-multiple dims only)\n"
-        "                (C422: 8-bit lossless single-tile keyframes at multiples of 64 only)\n"
+        "                (C422: 8/10-bit lossless single-tile keyframes at multiples of 64 only)\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
         "                10-bit: 128x128 or other multiple-of-64 4:2:0 keyframe, qp\n"

@@ -878,8 +878,9 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
                               std::vector<std::uint8_t>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     auto load10 = [](const std::uint8_t* p, int strideBytes, int w, int h,
                      std::vector<std::uint16_t>* out) {
         out->resize((std::size_t)w * h);
@@ -919,7 +920,7 @@ nullptr : recU.data(),
         monochrome ?
 nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
         monochrome ?
-1 : 0, nullptr, chroma444 ? 1 : 0);
+1 : 0, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
     std::vector<std::uint16_t> preFilteredY, preFilteredU, preFilteredV;
     const bool lossless10 = enc->effQ == 0;
     if (!lossless10 && enc->cfg.deblock &&
@@ -1009,7 +1010,7 @@ nullptr : recU.data(),
             monochrome ?
 nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
             monochrome ?
-1 : 0, &rst, chroma444 ? 1 : 0);
+1 : 0, &rst, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
         recY = std::move(filteredY);
         recU = std::move(filteredU);
         recV = std::move(filteredV);
@@ -1033,6 +1034,9 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
                                 int ysB, int usB, int vsB,
                                 std::vector<std::vector<std::uint8_t>>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
+    // 10-bit 4:2:2 multi-tile keyframes are not wired (create refuses); keep the
+    // half-height chroma tile-copy path off full-height 4:2:2 planes.
+    if (enc->cfg.chroma == AV1_GPU_CHROMA_422) return false;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
     const int cw = chroma444 ? W : W / 2;
     const int ch = chroma444 ? H : H / 2;
@@ -1636,13 +1640,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
-        // Checkpoint 1: 8-bit 4:2:2 lossless single-tile keyframes at
-        // width/height multiples of 64 (PROFESSIONAL profile, subsampling
-        // 1/0). 10-bit, lossy, multi-tile and low-delay P are later slices.
-        if (hbd10) {
-            createError() = "10-bit 4:2:2 is not wired yet (8-bit lossless only)";
-            return nullptr;
-        }
+        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile keyframes
+        // at width/height multiples of 64 (PROFESSIONAL profile, subsampling
+        // 1/0). Lossy, multi-tile and low-delay P are later slices.
         if (cfg->qp != 0) {
             createError() = "4:2:2 lossy keyframes are not wired yet (lossless only)";
             return nullptr;

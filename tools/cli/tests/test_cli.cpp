@@ -343,6 +343,7 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 C444", 64, 64, 30, 1, 2, 8},
         {"YUV4MPEG2 W64 H64 F30:1 C444p10", 64, 64, 30, 1, 2, 10},
         {"YUV4MPEG2 W64 H64 F30:1 C422", 64, 64, 30, 1, 3, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C422p10", 64, 64, 30, 1, 3, 10},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -4915,6 +4916,84 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
              4);
     {
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
+        std::vector<std::uint8_t> rawBad;
+        writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless"}),
+                 4);
+        std::filesystem::remove(inBad);
+    }
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
+// Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input at
+// 64-multiple dimensions, single-tile, single-frame and all-intra multi-frame.
+// Lossy, multi-tile and non-64-multiple 4:2:2 remain refused.
+TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
+    const std::filesystem::path dir = testDir();
+    auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y, u, v;
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    appendLe16(&y, static_cast<std::uint16_t>(
+                                       (c * 7 + r * 11 + f * 13 + 64) & 1023));
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::uint16_t uv =
+                        static_cast<std::uint16_t>((c * 13 + r * 5 + f * 7 + 200) & 1023);
+                    appendLe16(&u, uv);
+                    appendLe16(&v, static_cast<std::uint16_t>(1023 - uv));
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422p10",
+                          ys, us, vs);
+    };
+    const std::filesystem::path in64 = dir / "y422p10_64.y4m";
+    const std::filesystem::path in128 = dir / "y422p10_128_2f.y4m";
+    const std::filesystem::path out = dir / "y422p10.obu";
+    const std::filesystem::path rec = dir / "y422p10.raw";
+    std::vector<std::uint8_t> raw64, raw128;
+    writeFile(in64.string(), makeY4m(64, 64, 1, &raw64));
+    writeFile(in128.string(), makeY4m(128, 128, 2, &raw128));
+    std::vector<std::uint8_t> got;
+    {
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw64);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw128);
+    }
+    // Refusals: 4:2:2 lossy, multi-tile and non-64-multiple are not wired.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--tiles", "2x1"}),
+             4);
+    {
+        const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
         writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless"}),

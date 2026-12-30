@@ -7611,6 +7611,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   (64x64 1f, 128x128 1f/2f, 192x128 1f): FFmpeg/libdav1d and libaom-av1 decode
   raw yuv422p equal to recon/source. FFmpeg acceptance includes
   `y422_lossless_128_2f.obu`.
+- 10-bit 4:2:2 lossless keyframes (4:2:2 slice 2, 2026-12-30)
+  (`src/l20_api/av1_gpu_enc.cpp`, `src/l8_bitstream/stream_writer.cpp`,
+  `src/l6_pipeline/pipeline.h`, `src/l6_pipeline/pipeline.cpp`,
+  `tools/cli/y4m_reader.cpp`): added C422p10 y4m input (chroma=3, 10-bit,
+  2-byte little-endian samples, chroma plane (w/2)*h*2); `validateStream`
+  admits 10-bit PROFESSIONAL profile (2) 4:2:2, where the pinned SPS writer
+  emits the profile-2 10-bit depth bits and derives subsampling 1/0.
+  `encodeFrameKeyframeGridHbd10Q` gained a trailing `chroma422` flag:
+  cw=W/2, ch=H; the lossless leaf64 chroma walk uses full-height chroma and
+  BLOCK_32X64 chroma blocks with HBD 4x4 WHT TUs. `encodeKeyframeTileGrid10`
+  derives cw/ch for chroma422 and passes the flag; `encodeKeyframeTilesGrid10`
+  refuses 4:2:2 defensively. Create accepts 10-bit 4:2:2 lossless
+  single-tile keyframes at 64-multiple dims (single-frame and all-intra
+  multi-frame); lossy, multi-tile, non-64 and low-delay P 4:2:2 are refused.
+  External probe over 4 lossless cases (64x64 1f, 128x128 1f/2f, 192x128 1f):
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le equal to
+  recon/source. FFmpeg acceptance includes `y422p10_lossless_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
