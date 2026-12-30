@@ -423,7 +423,7 @@ The GPU64 encode path routes its five kernels through
   enabled in the C ABI and native adapter: six 10-bit FATE sequences
   (2-20 frames, `yuv420p10le`, 128x128) passed with exact frame counts, PTS
   `0..N-1`, flush logs, and identical default/libaom decoder output. 10-bit
-  low-delay P remains refused.
+  low-delay P is supported on 64x64 tile grids up to 128 tiles (2026-12-30).
 - Implemented the FATE regression harness:
   `tools/fate/fate_matrix.json` plus `tools/fate/run_fate_matrix.ps1`.
   It caches only selected official samples under gitignored scratch, checks

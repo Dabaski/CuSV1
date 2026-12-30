@@ -57,7 +57,7 @@ This record lists the measured state at HEAD
 
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
-1. **10-bit low-delay P**: still refused; HBD inter decision and emission are not wired.
+1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
 2. **Restoration coverage**: multi-tile low-delay P and all-intra multi-frame restoration are wired;
    restoration remains 8-bit 4:2:0 only, and mono/lossless/10-bit or explicit multi-tile keyframes
    with restoration are refused.
@@ -69,17 +69,6 @@ session combinations.
 5. **Held by owner**: Candidate B and B3 zero-copy device-buffer CUDA ABI / GPU
 encode are not authorized and not started.
 
-## 2026-12-30 multi-tile 10-bit P investigation (not landed)
-
-Attempted to generalize the verified 64x64 10-bit low-delay P path to
-multi-tile grids (128x128, 128x64, 64x128). The attempt tested both tile-0
-and last-tile CDF carry, forced NEARESTMV with zero MV, and a fresh default
-P-frame CDF context. All multi-tile HBD P streams still failed libdav1d
-decode, including identical-frame sequences. The experiment was fully
-reverted; no broken code or tests were committed. The verified 64x64 10-bit
-low-delay P path at commit 3ac32ec remains intact.
-
-
 ## Relevant verification logs
 
 - `build/n2_ref_probe/cli_full_after_cli_tiles.log`
@@ -89,3 +78,7 @@ low-delay P path at commit 3ac32ec remains intact.
 - `build/n2_ref_probe/ctest_asan_nonpow2.log`
 - `build/n2_ref_probe/fate_b5_full_2026_12_29.log`
 - `build/n2_ref_probe/td0_ladder_final_2026_12_29.log`
+- `build/n2_ref_probe/ctest_release_10b_mt.log`
+- `build/n2_ref_probe/ctest_asan_10b_mt.log`
+- `build/n2_ref_probe/cli_full_after_10b_mt.log`
+- `build/n2_ref_probe/ffmpeg_acceptance_10b_mt2.log`
