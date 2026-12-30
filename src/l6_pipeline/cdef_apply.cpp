@@ -29,8 +29,10 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
 }  // namespace
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
-                       int yStride, int cStride, int qindex, std::int32_t strengthOut[2]) {
-    if (y == nullptr || u == nullptr || v == nullptr || strengthOut == nullptr) return false;
+                       int yStride, int cStride, int qindex, std::int32_t strengthOut[2],
+                       bool monochrome) {
+    if (y == nullptr || strengthOut == nullptr) return false;
+    if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
     if (yStride < width || cStride < width / 2) return false;
 
@@ -66,11 +68,13 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     for (int r = 0; r < height; ++r)
         std::memcpy(&padY[static_cast<std::size_t>(r + border) * lumaStride], &y[static_cast<std::size_t>(r) * yStride],
                     static_cast<std::size_t>(width));
-    for (int r = 0; r < height / 2; ++r) {
-        std::memcpy(&padU[static_cast<std::size_t>(r + border) * chromaStride],
-                    &u[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
-        std::memcpy(&padV[static_cast<std::size_t>(r + border) * chromaStride],
-                    &v[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+    if (!monochrome) {
+        for (int r = 0; r < height / 2; ++r) {
+            std::memcpy(&padU[static_cast<std::size_t>(r + border) * chromaStride],
+                        &u[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+            std::memcpy(&padV[static_cast<std::size_t>(r + border) * chromaStride],
+                        &v[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+        }
     }
 
     // mi-grid: the 64-aligned keyframe surface is uniform BLOCK_64X64 (bs 12);
@@ -111,6 +115,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     ctx.encoderBitDepth = 8;
     ctx.is16bit = false;
     ctx.numPlanes = 3;
+    if (monochrome) ctx.numPlanes = 1;
     ctx.reconBuf[0] = padY.data() + border * lumaStride;
     ctx.reconBuf[1] = padU.data() + border * chromaStride;
     ctx.reconBuf[2] = padV.data() + border * chromaStride;
@@ -136,11 +141,13 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     for (int r = 0; r < height; ++r)
         std::memcpy(&y[static_cast<std::size_t>(r) * yStride],
                     &padY[static_cast<std::size_t>(r + border) * lumaStride], static_cast<std::size_t>(width));
-    for (int r = 0; r < height / 2; ++r) {
-        std::memcpy(&u[static_cast<std::size_t>(r) * cStride],
-                    &padU[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
-        std::memcpy(&v[static_cast<std::size_t>(r) * cStride],
-                    &padV[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+    if (!monochrome) {
+        for (int r = 0; r < height / 2; ++r) {
+            std::memcpy(&u[static_cast<std::size_t>(r) * cStride],
+                        &padU[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+            std::memcpy(&v[static_cast<std::size_t>(r) * cStride],
+                        &padV[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+        }
     }
     return true;
 }

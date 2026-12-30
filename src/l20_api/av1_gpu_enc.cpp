@@ -406,6 +406,7 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
 static bool deblockEncRecon(Av1GpuEnc* enc) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const int cw = W / 2, ch = H / 2;
+    const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     constexpr int kBorder = 16;
     const int yStrideS = W + 2 * kBorder;
     const int cStrideS = cw + 2 * kBorder;
@@ -416,13 +417,15 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
         for (int col = 0; col < W; ++col)
             sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder] =
                 enc->reconY[(std::size_t)row * W + col];
-    for (int row = 0; row < ch; ++row)
-        for (int col = 0; col < cw; ++col) {
-            sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
-                enc->reconU[(std::size_t)row * cw + col];
-            sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
-                enc->reconV[(std::size_t)row * cw + col];
-        }
+    if (!monochrome) {
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                    enc->reconU[(std::size_t)row * cw + col];
+                sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                    enc->reconV[(std::size_t)row * cw + col];
+            }
+    }
     std::int32_t levels[4] = {0, 0, 0, 0};
     if (!pipeline::applyDeblockToRecon8(
             sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
@@ -434,13 +437,15 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
         for (int col = 0; col < W; ++col)
             enc->reconY[(std::size_t)row * W + col] =
                 sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder];
-    for (int row = 0; row < ch; ++row)
-        for (int col = 0; col < cw; ++col) {
-            enc->reconU[(std::size_t)row * cw + col] =
-                sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
-            enc->reconV[(std::size_t)row * cw + col] =
-                sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
-        }
+    if (!monochrome) {
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                enc->reconU[(std::size_t)row * cw + col] =
+                    sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+                enc->reconV[(std::size_t)row * cw + col] =
+                    sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+            }
+    }
     for (int i = 0; i < 4; ++i) enc->deblockLevels[i] = levels[i];
     enc->deblocked = true;
     return true;
@@ -454,9 +459,16 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
 // so CDEF sees the deblocked recon.
 static bool cdefApplyEnc(Av1GpuEnc* enc) {
     const int W = enc->cfg.width, H = enc->cfg.height;
+    const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     std::int32_t strength[2] = {0, 0};
-    if (!pipeline::applyCdefToRecon8(enc->reconY.data(), enc->reconU.data(), enc->reconV.data(), W, H,
-                                     W, W / 2, enc->effQ, strength))
+    std::uint8_t* cdefU = nullptr;
+    std::uint8_t* cdefV = nullptr;
+    if (!monochrome) {
+        cdefU = enc->reconU.data();
+        cdefV = enc->reconV.data();
+    }
+    if (!pipeline::applyCdefToRecon8(enc->reconY.data(), cdefU, cdefV, W, H, W, W / 2,
+                                     enc->effQ, strength, monochrome))
         return false;
     enc->cdefStrength[0] = strength[0];
     enc->cdefStrength[1] = strength[1];
@@ -1531,17 +1543,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // P5-3b: deblock is the 8-bit 4:2:0 keyframe surface (gop_size 1 or
         // all-intra multi-frame gop_size 0), width/height multiples of 64,
         // single-tile and multi-tile, not lossless.
-        // Mono (the glue is 4:2:0), 10-bit, low-delay P and lossless are refused.
+        // Mono is supported; 10-bit, low-delay P and lossless are refused.
         if (cfg->deblock != 1) {
             createError() = "deblock must be 0 or 1";
             return nullptr;
         }
         if (hbd10) {
             createError() = "10-bit deblock is not wired (P5-3b 8-bit only)";
-            return nullptr;
-        }
-        if (cfg->chroma != AV1_GPU_CHROMA_420) {
-            createError() = "deblock requires 4:2.0 chroma (P5-3b mono not wired)";
             return nullptr;
         }
         if (cfg->gop_size > 1) {
@@ -1563,7 +1571,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // P5 CDEF-1b: CDEF is the 64-aligned 4:2:0 8-bit keyframe surface
         // (applyCdefToRecon8's uniform dlist is exact for full 64x64 filter
         // blocks with no skip), single-tile and multi-tile, gop_size 1 or 0.
-        // Mono, lossless, low-delay P and 10-bit are refused.
+        // Lossless, low-delay P and 10-bit are refused.
         // The RDO search is CDEF-2.
         if (cfg->cdef != 1) {
             createError() = "cdef must be 0 or 1";
@@ -1571,10 +1579,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (hbd10) {
             createError() = "10-bit CDEF is not wired (P5 CDEF-1b 8-bit only)";
-            return nullptr;
-        }
-        if (cfg->chroma != AV1_GPU_CHROMA_420) {
-            createError() = "CDEF requires 4:2:0 chroma (P5 CDEF-1b mono not wired)";
             return nullptr;
         }
         if (cfg->gop_size > 1) {

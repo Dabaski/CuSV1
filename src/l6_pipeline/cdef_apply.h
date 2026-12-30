@@ -31,9 +31,9 @@ int cdefDampingForQp(int qindex);
 // The recon is copied into a padded buffer (the CDEF top halo reads rows -1..-3
 // above the content origin, enc_cdef.c:226-232), filtered in place, and the
 // content region copied back. Returns false on a null / out-of-range /
-// non-64-aligned argument. 4:2:0 only; mono is a named follow-up.
+// non-64-aligned argument. 4:2:0 by default; monochrome filters only plane 0.
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                        int height, int yStride, int cStride, int qindex,
-                       std::int32_t strengthOut[2]);
+                       std::int32_t strengthOut[2], bool monochrome = false);
 
 }  // namespace pipeline

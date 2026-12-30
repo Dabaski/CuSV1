@@ -7331,6 +7331,13 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   the 10-bit keyframe encoders and `lowDelayPEncodeFrame10` run the two-pass
   restoration orchestration for single/multi-tile, all-intra and low-delay P
   frames.
+- Monochrome deblock/CDEF (`src/l20_api/av1_gpu_enc.cpp`,
+  `src/l6_pipeline/cdef_apply.cpp`, `src/l7_entropy/header_symbols.cpp`):
+  deblock uses zero chroma scratch and copies luma only;
+  `applyCdefToRecon8` takes a trailing monochrome flag and sets
+  `numPlanes = 1`; `encodeLoopfilter` and `encodeCdef` omit chroma levels and
+  UV strength for monochrome, matching the decoders.
+  Mono keyframes support deblock, CDEF and the full deblock -> CDEF -> restoration chain.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

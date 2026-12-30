@@ -503,7 +503,7 @@ void encodeLoopfilter(HdrPcs* pcs, AomWriteBitBuffer* wb) {
     // Encode the loop filter level and type
     wbWriteLiteral(wb, lf->filter_level[0], 6);
     wbWriteLiteral(wb, lf->filter_level[1], 6);
-    if (lf->filter_level[0] || lf->filter_level[1]) {
+    if (!pcs->monochrome && (lf->filter_level[0] || lf->filter_level[1])) {
         wbWriteLiteral(wb, lf->filter_level_u, 6);
         wbWriteLiteral(wb, lf->filter_level_v, 6);
     }
@@ -528,7 +528,8 @@ void encodeCdef(const HdrPcs* pcs, AomWriteBitBuffer* wb) {
     wbWriteLiteral(wb, frm_hdr->cdef_params.cdef_bits, 2);
     for (std::int32_t i = 0; i < pcs->nb_cdef_strengths; i++) {
         wbWriteLiteral(wb, frm_hdr->cdef_params.cdef_y_strength[i], HD_CDEF_STRENGTH_BITS);
-        wbWriteLiteral(wb, frm_hdr->cdef_params.cdef_uv_strength[i], HD_CDEF_STRENGTH_BITS);
+        if (!pcs->monochrome)
+            wbWriteLiteral(wb, frm_hdr->cdef_params.cdef_uv_strength[i], HD_CDEF_STRENGTH_BITS);
     }
 }
 

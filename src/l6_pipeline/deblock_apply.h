@@ -41,8 +41,8 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 // the walk filters. Sharpness 0, delta-lf and segmentation off (the header
 // surface does not carry them yet).
 // levelsOut receives filterLevel[4] = {Y0, Y1, U, V} for the frame header.
-// Returns false on a null/out-of-range argument. 4:2:0 only; mono is a
-// named follow-up.
+// Returns false on a null/out-of-range argument. 4:2:0 or monochrome (dummy
+// chroma scratch may be supplied for monochrome, whose output is ignored).
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],

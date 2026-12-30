@@ -184,7 +184,7 @@ this inventory:
 - Loop restoration is supported on single-frame keyframes, all-intra multi-frame and explicit multi-tile keyframes/all-intra grids, and on low-delay P, for 8-bit and 10-bit 4:2:0 or monochrome (2026-12-30); lossless restoration remains refused.
 10-bit restoration searches on 8-bit downshifted planes and applies the selected coefficients to the 10-bit recon through production highbd restoration filtering.
 For monochrome, `encodeRestorationMode` writes one plane (`av1_num_planes(cm) == 1`), matching AV1 spec section 5.9.20 and the dav1d/libaom decoders; the pinned SVT reference hardcodes 3 because its restoration path does not support monochrome.
-- Deblock and CDEF are 8-bit 4:2:0 only and support single-frame and all-intra multi-frame keyframes, single-tile and explicit multi-tile, including the full deblock -> CDEF -> restoration chain (2026-12-30); low-delay P deblock/CDEF remains refused, as do mono, lossless and 10-bit.
+- Deblock and CDEF are 8-bit only and support 4:2:0 or monochrome single-frame and all-intra multi-frame keyframes, single-tile and explicit multi-tile, including the full deblock -> CDEF -> restoration chain (2026-12-30); low-delay P deblock/CDEF remains refused, as do lossless and 10-bit.
 - `AV_PIX_FMT_CUDA` frames are copied to host with `av_hwframe_transfer_data`
   in `tools/ffmpeg_plugin/av1_gpuenc.c`; zero-copy device-buffer ABI does not
   exist.

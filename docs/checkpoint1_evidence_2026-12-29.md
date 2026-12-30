@@ -11,7 +11,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: restoration is also supported for monochrome input (single-frame, all-intra multi-frame, low-delay P, single-tile and multi-tile); see the CDEF-4d R4b-4 evidence below.
 2026-12-30 update: deblock and CDEF are supported on explicit multi-tile keyframes and all-intra multi-frame keyframes, including the chained deblock -> CDEF -> restoration path; low-delay P deblock/CDEF remains refused.
 2026-12-30 update: loop restoration is also supported for 10-bit keyframes (single-frame and all-intra multi-frame, single-tile and multi-tile, 4:2:0 and monochrome) and for 10-bit low-delay P (CDEF-4d R4b-6); the 10-bit search uses 8-bit downshifted planes and highbd restoration filtering applies the selected coefficients.
-2026-12-30 latest measured: full Release CTest 25/25 in 229.30 s; full Debug ASan CTest 25/25 in 875.60 s; `av1_cli_tests` 56/56 cases, 949,585 assertions.
+2026-12-30 update: deblock and CDEF are also supported for monochrome keyframes (single-frame and all-intra multi-frame, single-tile and multi-tile, including the full deblock -> CDEF -> restoration chain, CDEF-4d R4b-7); low-delay P deblock/CDEF remains refused.
+2026-12-30 latest measured: full Release CTest 25/25 in 226.94 s; full Debug ASan CTest 25/25 in 884.30 s; `av1_cli_tests` 56/56 cases, 949,605 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -41,7 +42,7 @@ This record lists the measured state at HEAD
   the C ABI test, and CLI+FFmpeg decode (minimum and multi-SB representative per class).
 - Lossless keyframes on the generic grid, including partial-edge leaves (16x16/40x48/48x48/176x144 and mono).
 - Multi-tile keyframes (single-frame and all-intra multi-frame).
-- Multi-tile and all-intra multi-frame keyframes with deblock, CDEF, and the full deblock -> CDEF -> restoration chain (8-bit 4:2:0; low-delay P remains refused for deblock/CDEF).
+- Multi-tile and all-intra multi-frame keyframes with deblock, CDEF, and the full deblock -> CDEF -> restoration chain (8-bit 4:2:0 or monochrome; low-delay P remains refused for deblock/CDEF).
 - Lossless multi-tile keyframes (single-frame and all-intra multi-frame).
 - 8-bit low-delay P:
   - qp 0..255 (q0 = lossless),
@@ -106,6 +107,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/cli_after_hbd_ldp_rest.log`
 - `build/n2_ref_probe/ctest_release_hbd_ldp_rest.log`
 - `build/n2_ref_probe/ctest_asan_hbd_ldp_rest.log`
+- `build/n2_ref_probe/probe_mono_filters.py`
+- `build/n2_ref_probe/cli_after_mono_cdef.log`
+- `build/n2_ref_probe/ctest_release_mono_cdef.log`
+- `build/n2_ref_probe/ctest_asan_mono_cdef.log`
 - `build/n2_ref_probe/ffmpeg_acceptance_hbd_ldp_rest.log`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`

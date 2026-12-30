@@ -3645,9 +3645,61 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
     }
     {
         const std::filesystem::path inMono = dir / "cdef_mono.y4m";
-        writeFile(inMono.string(), fixtureGridY4mMono(128, 128));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--cdef"}), 4);
+        writeFile(inMono.string(),
+                  makeY4mMono("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 Cmono", {y}));
+        const std::filesystem::path outMonoBase = dir / "base_mono.obu";
+        const std::filesystem::path outMonoCdef = dir / "cdef_mono.obu";
+        const std::filesystem::path outMonoDb = dir / "deblock_mono.obu";
+        const std::filesystem::path recMonoBase = dir / "base_mono_recon.raw";
+        const std::filesystem::path recMonoCdef = dir / "cdef_mono_recon.raw";
+        const std::filesystem::path recMonoDb = dir / "deblock_mono_recon.raw";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", outMonoBase.string(),
+                           "--qp", "100", "--recon", recMonoBase.string()}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", outMonoCdef.string(),
+                           "--cdef", "--recon", recMonoCdef.string()}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", outMonoDb.string(),
+                           "--deblock", "--recon", recMonoDb.string()}),
+                   0);
+        std::vector<std::uint8_t> mbase, mfiltered;
+        REQUIRE(readFile(outMonoBase.string(), &mbase));
+        REQUIRE(readFile(outMonoCdef.string(), &mfiltered));
+        CHECK(mbase != mfiltered);
+        REQUIRE(readFile(recMonoBase.string(), &mbase));
+        REQUIRE(readFile(recMonoCdef.string(), &mfiltered));
+        REQUIRE(mbase.size() == mfiltered.size());
+        std::size_t cdiff = 0;
+        for (std::size_t i = 0; i < mbase.size(); ++i)
+            if (mbase[i] != mfiltered[i]) ++cdiff;
+        CHECK(cdiff > 0);
+        REQUIRE(readFile(outMonoBase.string(), &mbase));
+        REQUIRE(readFile(outMonoDb.string(), &mfiltered));
+        CHECK(mbase != mfiltered);
+        REQUIRE(readFile(recMonoBase.string(), &mbase));
+        REQUIRE(readFile(recMonoDb.string(), &mfiltered));
+        REQUIRE(mbase.size() == mfiltered.size());
+        std::size_t ddiff = 0;
+        for (std::size_t i = 0; i < mbase.size(); ++i)
+            if (mbase[i] != mfiltered[i]) ++ddiff;
+        CHECK(ddiff > 0);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--cdef",
+                         "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--deblock",
+                         "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
         std::filesystem::remove(inMono);
+        std::filesystem::remove(outMonoBase);
+        std::filesystem::remove(outMonoCdef);
+        std::filesystem::remove(outMonoDb);
+        std::filesystem::remove(recMonoBase);
+        std::filesystem::remove(recMonoCdef);
+        std::filesystem::remove(recMonoDb);
     }
     std::filesystem::remove(in);
     std::filesystem::remove(outCdef);
