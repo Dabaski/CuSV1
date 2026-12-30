@@ -31,7 +31,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit 4:2:2 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 1) via C422 y4m input, PROFESSIONAL profile (2) with subsampling 1/0 and BLOCK_32X64 lossless chroma blocks; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p to the exact source/recon. 10-bit, lossy, multi-tile and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
 2026-12-30 update: 10-bit 4:2:2 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 2) via C422p10 y4m input, PROFESSIONAL profile (2) 10-bit with subsampling 1/0 and BLOCK_32X64 lossless chroma blocks; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le to the exact source/recon. Lossy, multi-tile and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
 2026-12-30 update: 8-bit and 10-bit 4:2:2 lossless multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 3); the multi-tile keyframe walk carries chroma422 with full-height chroma tiles and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le to the exact source/recon. Lossy and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
-2026-12-30 latest measured: full Release CTest 25/25 in 233.54 s; full Debug ASan CTest 25/25 in 895.69 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,045 assertions.
+2026-12-30 update: 8-bit and 10-bit 4:2:2 lossless single-tile keyframes now cover the generic partial-edge keyframe grid (176x144, 96x64, 64x80, 40x48) via the generalized leaf16 lossless chroma walk (8x16 chroma, BLOCK_8X16); FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le to the exact source/recon. Lossy/low-delay P 4:2:2, partial-edge multi-tile 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 234.03 s; full Debug ASan CTest 25/25 in 896.54 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,069 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -379,10 +380,11 @@ This record lists the measured state at HEAD
    deblock, CDEF and restoration wired for lossy 4:4:4 keyframes; both bit
    depths additionally cover the generic partial-edge keyframe grid, with
    deblock wired there and CDEF/restoration still 64-multiple only (Checkpoint 1
-   4:4:4 slices 1-12, 2026-12-30). 8-bit and 10-bit 4:2:2 lossless single-tile
-   and multi-tile keyframes at 64-multiple dimensions are supported (4:2:2
-   slices 1-3, 2026-12-30); lossy/low-delay P 4:2:2, 4:4:4 low-delay P and the
-   full HBD decision remain open.
+   4:4:4 slices 1-12, 2026-12-30). 8-bit and 10-bit 4:2:2 lossless keyframes are supported
+   as single-tile frames on the generic partial-edge keyframe grid (BLOCK_8X16
+   lossless chroma) and as single/multi-tile frames at 64-multiple dimensions
+   (4:2:2 slices 1-4, 2026-12-30); lossy/low-delay P 4:2:2, partial-edge
+   multi-tile 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -551,3 +553,45 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_422_mt.log`
 - `build/n2_ref_probe/ctest_asan_422_mt.log`
 - `build/n2_ref_probe/fate_422_mt.log`
+
+### 8-bit and 10-bit 4:2:2 lossless partial-edge keyframes
+
+- 176x144 1f and 2f, 64x80 1f, 96x64 1f and 40x48 2f for both bit depths;
+  single-tile lossless keyframes on the generic keyframe grid at non-64-multiple
+  dimensions (single-frame and all-intra multi-frame).
+- `encodeKeyframeGridLeaf16` (8-bit) and the HBD `leaf16` lambda generalize the
+  lossless chroma walk to 4:2:2: uvX=px/2, uvY=py, 8x16 chroma, BLOCK_8X16,
+  full-height chroma tile origin (8-bit). The `chroma422` guards in
+  `encodeFrameKeyframeGridQ` and `encodeFrameKeyframeGridHbd10Q` now require
+  only non-monochrome lossless frames (no 64-multiple restriction), and create
+  drops the 4:2:2 width/height-multiple-of-64 refusal. Multi-tile 4:2:2 stays
+  on the 64-multiple tile surface (the existing global multi-tile refusal);
+  lossy and low-delay P 4:2:2 remain refused.
+- RED evidence:
+  - `build/n2_ref_probe/red_422_pe.log`: the extended 8-bit test failed at
+    `tools/cli/tests/test_cli.cpp:4932` with REQUIRE_EQ(4, 0) and CLI error
+    `4:2:2 keyframes require width/height multiples of 64`.
+  - `build/n2_ref_probe/red_422_pe10.log`: the extended 10-bit test failed at
+    `tools/cli/tests/test_cli.cpp:5044` with REQUIRE_EQ(4, 0) and CLI error
+    `keyframe walk/assembly failed (rc=-4)` (the HBD chroma422 guard rejected
+    non-64 dims).
+- GREEN measured:
+  - Focused 4:2:2 tests: 2 cases / 66 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,069 assertions.
+  - External probe `build/n2_ref_probe/probe_422_pe.py` over 10 cases (8-bit and
+    10-bit for 176x144 1f, 176x144 2f, 64x80 1f, 96x64 1f, 40x48 2f):
+    recon_diff=0 and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p /
+    yuv422p10le equal to recon/source. FFmpeg acceptance adds
+    `y422_pe_lossless_176x144.obu` and `y422p10_pe_lossless_176x144.obu`.
+  - Full Release CTest 25/25 in 234.03 s; full Debug ASan CTest 25/25 in
+    896.54 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_422_pe.log`
+  - `build/n2_ref_probe/red_422_pe10.log`
+  - `build/n2_ref_probe/probe_422_pe.py`
+  - `build/n2_ref_probe/probe_422_pe_8b.log`
+  - `build/n2_ref_probe/probe_422_pe_10b.log`
+  - `build/n2_ref_probe/cli_after_422_pe.log`
+  - `build/n2_ref_probe/ctest_release_422_pe.log`
+  - `build/n2_ref_probe/ctest_asan_422_pe.log`
+  - `build/n2_ref_probe/fate_422_pe.log`

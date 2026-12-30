@@ -3244,14 +3244,15 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
             return;
         }
         const int uvX = g.chroma444 ? px : px / 2;
-        const int uvY = g.chroma444 ? py : py / 2;
+        const int uvY = (g.chroma444 || g.chroma422) ? py : py / 2;
         const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
         const int uvW = g.chroma444 ? 16 : 8;
-        const int uvH = g.chroma444 ? 16 : 8;
+        const int uvH = (g.chroma444 || g.chroma422) ? 16 : 8;
         const entropy::BlockSize cbs =
-            g.chroma444 ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+            g.chroma444 ? entropy::BLOCK_16X16
+                        : (g.chroma422 ? entropy::BLOCK_8X16 : entropy::BLOCK_8X8);
         const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
-        const int tileY0c = g.chroma444 ? g.tileY0 : g.tileY0 / 2;
+        const int tileY0c = (g.chroma444 || g.chroma422) ? g.tileY0 : g.tileY0 / 2;
         for (int comp = 0; comp < 2; ++comp) {
             const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
             pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
@@ -3509,7 +3510,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     // lossy four TX_32X32 DCT_DCT TUs per plane).
     if (chroma444 && monochrome)
         return;
-    if (chroma422 && (monochrome || !lossless || (width % 64) != 0 || (height % 64) != 0))
+    if (chroma422 && (monochrome || !lossless))
         return;
     constexpr int bd = 10;
     const int cw = chroma444 ? width : width / 2;
@@ -3788,12 +3789,13 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                           lumaMiCols, lumaMiRows, writer, fc, scan4);
             if (!monochrome) {
             const int uvX = chroma444 ? px : px / 2;
-            const int uvY = chroma444 ? py : py / 2;
+            const int uvY = (chroma444 || chroma422) ? py : py / 2;
             const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
             const int uvW = chroma444 ? 16 : 8;
-            const int uvH = chroma444 ? 16 : 8;
+            const int uvH = (chroma444 || chroma422) ? 16 : 8;
             const entropy::BlockSize cbs =
-                chroma444 ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+                chroma444 ? entropy::BLOCK_16X16
+                          : (chroma422 ? entropy::BLOCK_8X16 : entropy::BLOCK_8X8);
             for (int comp = 0; comp < 2; ++comp) {
                 const std::uint16_t* csrc = comp ?
                     srcV
@@ -4126,7 +4128,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     if (g.chroma444 && g.monochrome)
         return;
-    if (g.chroma422 && (g.monochrome || !g.lossless || (g.W % 64) != 0 || (g.H % 64) != 0))
+    if (g.chroma422 && (g.monochrome || !g.lossless))
         return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
@@ -4165,7 +4167,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     // 4:4:4 chroma at full size; mono allows null chroma like the single-tile
     // walk).
     if (chroma444 && (monochrome || (W % 64) != 0 || (H % 64) != 0)) return 0;
-    if (chroma422 && (monochrome || !lossless || (W % 64) != 0 || (H % 64) != 0)) return 0;
+    if (chroma422 && (monochrome || !lossless)) return 0;
     const int cw = chroma444 ? W : W / 2;
     const int ch = (chroma444 || chroma422) ? H : H / 2;
     if (reconY.width() != W || reconY.height() != H) return 0;

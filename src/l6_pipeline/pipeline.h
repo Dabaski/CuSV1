@@ -343,7 +343,8 @@ void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t
 // quant/emission/recon). 4:2:0 and monochrome (P4-10a/P4-10b); Checkpoint 1
 // adds 4:4:4 lossless and lossy keyframes at 64-multiple dimensions via the
 // trailing chroma444 flag (full-size chroma planes) and 4:2:2 lossless
-// keyframes via the trailing chroma422 flag (half-width, full-height chroma).
+// keyframes via the trailing chroma422 flag (half-width, full-height chroma;
+// 64x64 and 16x16 leaves, with BLOCK_32X64/BLOCK_8X16 lossless chroma blocks).
 bool keyframeHbdGeometryValid(int w, int h);
 // Planar 16-bit source/recon (stride = width, or width/2 for 4:2:0 chroma).
 // qindex 0..255 (0 = lossless); single-frame keyframe walk; 4:2:0, monochrome

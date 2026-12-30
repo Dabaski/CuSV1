@@ -1650,10 +1650,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "4:2:2 low-delay P is not wired (keyframes only)";
             return nullptr;
         }
-        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
-            createError() = "4:2:2 keyframes require width/height multiples of 64";
-            return nullptr;
-        }
     }
     if (cfg->qp == 0) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,

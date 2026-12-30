@@ -4849,9 +4849,10 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
     }
 }
 
-// Checkpoint 1: 8-bit 4:2:2 lossless keyframes: C422 y4m input at 64-multiple
-// dimensions, single-tile, single-frame and all-intra multi-frame. Lossy,
-// multi-tile, 10-bit and non-64-multiple 4:2:2 remain refused.
+// Checkpoint 1: 8-bit 4:2:2 lossless keyframes: C422 y4m input, 64-multiple
+// single/multi-tile and generic partial-edge single-tile keyframes (single-
+// frame and all-intra multi-frame). Lossy and grid-invalid 4:2:2 remain
+// refused.
 TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -4885,11 +4886,15 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     };
     const std::filesystem::path in64 = dir / "y422_64.y4m";
     const std::filesystem::path in128 = dir / "y422_128_2f.y4m";
+    const std::filesystem::path inPe = dir / "y422_176x144.y4m";
+    const std::filesystem::path inSmall = dir / "y422_40x48.y4m";
     const std::filesystem::path out = dir / "y422.obu";
     const std::filesystem::path rec = dir / "y422.raw";
-    std::vector<std::uint8_t> raw64, raw128;
+    std::vector<std::uint8_t> raw64, raw128, rawPe, rawSmall;
     writeFile(in64.string(), makeY4m(64, 64, 1, &raw64));
     writeFile(in128.string(), makeY4m(128, 128, 2, &raw128));
+    writeFile(inPe.string(), makeY4m(176, 144, 1, &rawPe));
+    writeFile(inSmall.string(), makeY4m(40, 48, 2, &rawSmall));
     std::vector<std::uint8_t> got;
     {
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
@@ -4919,7 +4924,28 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw128);
     }
-    // Refusals: 4:2:2 lossy and non-64-multiple are not wired.
+    // Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
+    // leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
+    // Multi-tile 4:2:2 remains on the 64-multiple tile surface.
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == rawPe);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == rawSmall);
+    }
+    // Refusals: 4:2:2 lossy and grid-invalid dimensions are not wired.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
     {
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
@@ -4931,13 +4957,16 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     }
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
+    std::filesystem::remove(inPe);
+    std::filesystem::remove(inSmall);
     std::filesystem::remove(out);
     std::filesystem::remove(rec);
 }
 
-// Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input at
-// 64-multiple dimensions, single-tile, single-frame and all-intra multi-frame.
-// Lossy, multi-tile and non-64-multiple 4:2:2 remain refused.
+// Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input, 64-multiple
+// single/multi-tile and generic partial-edge single-tile keyframes (single-
+// frame and all-intra multi-frame). Lossy and grid-invalid 4:2:2 remain
+// refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -4970,11 +4999,15 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     };
     const std::filesystem::path in64 = dir / "y422p10_64.y4m";
     const std::filesystem::path in128 = dir / "y422p10_128_2f.y4m";
+    const std::filesystem::path inPe = dir / "y422p10_176x144.y4m";
+    const std::filesystem::path inSmall = dir / "y422p10_40x48.y4m";
     const std::filesystem::path out = dir / "y422p10.obu";
     const std::filesystem::path rec = dir / "y422p10.raw";
-    std::vector<std::uint8_t> raw64, raw128;
+    std::vector<std::uint8_t> raw64, raw128, rawPe, rawSmall;
     writeFile(in64.string(), makeY4m(64, 64, 1, &raw64));
     writeFile(in128.string(), makeY4m(128, 128, 2, &raw128));
+    writeFile(inPe.string(), makeY4m(176, 144, 1, &rawPe));
+    writeFile(inSmall.string(), makeY4m(40, 48, 2, &rawSmall));
     std::vector<std::uint8_t> got;
     {
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
@@ -5004,7 +5037,27 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw128);
     }
-    // Refusals: 4:2:2 lossy and non-64-multiple are not wired.
+    // Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
+    // leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == rawPe);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == rawSmall);
+    }
+    // Refusals: 4:2:2 lossy and grid-invalid dimensions are not wired.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
     {
         const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
@@ -5016,6 +5069,8 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     }
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
+    std::filesystem::remove(inPe);
+    std::filesystem::remove(inSmall);
     std::filesystem::remove(out);
     std::filesystem::remove(rec);
 }
