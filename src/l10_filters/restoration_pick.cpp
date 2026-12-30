@@ -2014,9 +2014,10 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3],
     restoration::RestorationInfo* outRsi, restoration::RestorationUnitInfo* outUnitInfo,
     const std::uint8_t* preFilteredY, const std::uint8_t* preFilteredU,
-    const std::uint8_t* preFilteredV, int monochrome, int chroma444) {
-    const std::int32_t cw = chroma444 ? width : width / 2; // 4:4:4 or 4:2:0 chroma
-    const std::int32_t ch = chroma444 ? height : height / 2;
+    const std::uint8_t* preFilteredV, int monochrome, int chroma444,
+    int chroma422) {
+    const std::int32_t cw = chroma444 ? width : width / 2; // 4:4:4 or 4:2:0/4:2:2 chroma
+    const std::int32_t ch = (chroma444 || chroma422) ? height : height / 2;
     if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
     const std::int32_t unitsCols = width / 64;
     const std::int32_t unitsRows = height / 64;
@@ -2062,7 +2063,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     // The common config (the A8E carrier template, 8-bit 4:2:0 intra).
     RestCm cm{};
     cm.subsamplingX = chroma444 ? 0 : 1;
-    cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
     cm.bitDepth = 8;
     cm.useHighbd = 0;
     cm.wnFilterCtrls.enabled = 1;
@@ -2203,7 +2204,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
         saverCm.superresDenominator = 0;
         saverCm.subsamplingX = chroma444 ? 0 : 1;
-        saverCm.subsamplingY = chroma444 ? 0 : 1;
+        saverCm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
         saverCm.bitDepth = 8;
         saverCm.useHighbd = 0;
         restoration::RestorationStripeBoundaries* bnds[3] = {
@@ -2360,11 +2361,11 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
     std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
     std::int32_t outType[3], restoration::RestorationInfo* outRsi,
-    restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV, int chroma444) {
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV, int chroma444, int chroma422) {
     if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
     if (reconY == nullptr || inputY == nullptr) return false;
     const std::int32_t cw = chroma444 ? width : width / 2;
-    const std::int32_t ch = chroma444 ? height : height / 2;
+    const std::int32_t ch = (chroma444 || chroma422) ? height : height / 2;
     if (!monochrome && (reconU == nullptr || reconV == nullptr || inputU == nullptr ||
                            inputV == nullptr))
         return false;
@@ -2409,7 +2410,7 @@ nullptr : recV8.data(), srcY8.data(), monochrome ?
 nullptr : srcU8.data(),
             monochrome ?
 nullptr : srcV8.data(), width, cw, cw, width, height, &pcs8, type8, rsi8,
-            unitInfo8.data(), nullptr, nullptr, nullptr, monochrome, chroma444))
+            unitInfo8.data(), nullptr, nullptr, nullptr, monochrome, chroma444, chroma422))
         return false;
     if (outPcs != nullptr) *outPcs = pcs8;
     for (std::int32_t p = 0; p < 3; ++p) {
@@ -2452,7 +2453,7 @@ nullptr : srcV8.data(), width, cw, cw, width, height, &pcs8, type8, rsi8,
 
     RestCm cm{};
     cm.subsamplingX = chroma444 ? 0 : 1;
-    cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
     cm.bitDepth = 10;
     cm.useHighbd = 1;
     cm.frameIsIntraOnly = 1;
@@ -2495,7 +2496,7 @@ bndUBelow.data() : bndVBelow.data();
     saverCm.superresUpscaledWidth = static_cast<std::uint16_t>(width);
     saverCm.superresDenominator = 0;
     saverCm.subsamplingX = chroma444 ? 0 : 1;
-    saverCm.subsamplingY = chroma444 ? 0 : 1;
+    saverCm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
     saverCm.bitDepth = 10;
     saverCm.useHighbd = 1;
     restoration::SaverFrame saverFrame{};

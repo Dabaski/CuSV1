@@ -690,9 +690,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
                 srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo.data(),
-                enc->cfg.cdef ? preFilteredY.data() : nullptr,
-                enc->cfg.cdef ? preFilteredU.data() : nullptr,
-                enc->cfg.cdef ? preFilteredV.data() : nullptr, monochrome, chroma444 ? 1 : 0))
+        enc->cfg.cdef ? preFilteredY.data() : nullptr,
+        enc->cfg.cdef ? preFilteredU.data() : nullptr,
+        enc->cfg.cdef ? preFilteredV.data() : nullptr, monochrome, chroma444 ? 1 : 0,
+        chroma422 ? 1 : 0))
             return false;
     // The emission state. The SaverCm is the frame-geometry carrier the
     // emission reads (the drive's internal RestCm is not exported); 8-bit,
@@ -702,8 +703,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = chroma444 ? 0 : 1;
-        cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingX = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
         cm.bitDepth = 8;
         cm.useHighbd = 0;
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -955,7 +956,7 @@ nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
             restPreU = preFilteredU.data();
             restPreV = preFilteredV.data();
         }
-        if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
+    if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
                 recY.data(), monochrome ?
 nullptr : recU.data(),
                 monochrome ?
@@ -965,7 +966,7 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0)) {
+        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0)) {
             return false;
         }
         std::vector<std::uint16_t> filteredY = recY;
@@ -988,8 +989,8 @@ nullptr : srcV.data(),
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = chroma444 ? 0 : 1;
-        cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingX = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
         cm.bitDepth = 10;
         cm.useHighbd = 1;
         entropy::RestorationRunningRefs refs{};
@@ -1186,7 +1187,7 @@ nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
             restPreU = preFilteredU.data();
             restPreV = preFilteredV.data();
         }
-        if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
+    if (!l10_filters::restoration_pick::restorationDriveFrameHighbd(
                 recY.data(), monochrome ?
 nullptr : recU.data(),
                 monochrome ?
@@ -1196,7 +1197,7 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0)) {
+        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1216,8 +1217,8 @@ nullptr : srcV.data(),
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = chroma444 ? 0 : 1;
-        cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingX = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
         cm.bitDepth = 10;
         cm.useHighbd = 1;
         std::vector<entropy::RestorationRunningRefs> refs((std::size_t)tileCount);
@@ -1371,10 +1372,10 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         if (!preFilteredY.empty()) restPreY = preFilteredY.data();
         if (!preFilteredU.empty()) restPreU = preFilteredU.data();
         if (!preFilteredV.empty()) restPreV = preFilteredV.data();
-        if (!l10_filters::restoration_pick::restorationDriveFrame(
-                recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
-                srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
-                restPreY, restPreU, restPreV, monochrome, chroma444 ? 1 : 0)) {
+    if (!l10_filters::restoration_pick::restorationDriveFrame(
+        recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
+        srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
+        restPreY, restPreU, restPreV, monochrome, chroma444 ? 1 : 0, chroma422 ? 1 : 0)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1394,8 +1395,8 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         cm.frameHeight = static_cast<std::uint16_t>(H);
         cm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         cm.superresDenominator = 0;
-        cm.subsamplingX = chroma444 ? 0 : 1;
-        cm.subsamplingY = chroma444 ? 0 : 1;
+    cm.subsamplingX = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
         cm.bitDepth = 8;
         cm.useHighbd = 0;
         std::vector<entropy::RestorationRunningRefs> refs((std::size_t)tileCount);
@@ -1649,14 +1650,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // multi-tile keyframes at width/height multiples of 64 (PROFESSIONAL
         // profile, subsampling 1/0), plus 8-bit and 10-bit lossy keyframes at
         // 64-multiple dimensions (32x64 chroma block coded as two TX_32X32
-        // TUs). Low-delay P and in-loop filters are later slices.
+        // TUs), with deblock, CDEF and restoration wired there. Low-delay P is
+        // a later slice.
         if (cfg->qp != 0) {
             if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
                 createError() = "4:2:2 lossy keyframes require width/height multiples of 64 (lossless covers the partial-edge grid)";
-                return nullptr;
-            }
-            if (cfg->restoration != 0) {
-                createError() = "4:2:2 restoration is not wired yet (lossy 4:2:2 keyframes: deblock and CDEF only)";
                 return nullptr;
             }
         }

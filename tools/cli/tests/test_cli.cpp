@@ -4852,8 +4852,8 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
 // Checkpoint 1: 8-bit 4:2:2 lossless keyframes: C422 y4m input, 64-multiple
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 8-bit lossy keyframes at 64-multiple
-// dimensions, with deblock wired (subsampling 1/0). Lossy low-delay P, CDEF
-// and restoration, lossy partial-edge and grid-invalid 4:2:2 remain refused.
+// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0).
+// Lossy low-delay P, lossy partial-edge and grid-invalid 4:2:2 remain refused.
 TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -4948,8 +4948,8 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
         CHECK(got != raw128);
     }
     // 8-bit 4:2:2 deblock is wired: qp 200 gives a non-zero chroma filter
-    // level; the deblocked recon differs from the unfiltered lossy recon and
-// from the source. Restoration remains refused.
+// level; the deblocked recon differs from the unfiltered lossy recon and
+// from the source.
     {
         std::vector<std::uint8_t> plain;
         std::filesystem::remove(out);
@@ -4999,7 +4999,6 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     }
 // 8-bit 4:2:2 CDEF is wired: qp 100 gives a non-zero strength; the CDEF
 // recon differs from the unfiltered lossy recon and from the source.
-// Restoration remains refused.
 {
     std::vector<std::uint8_t> plain;
     std::filesystem::remove(out);
@@ -5016,13 +5015,28 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     CHECK(got != raw64);
     CHECK(got != plain);
 }
-// Refusals: 4:2:2 lossy low-delay P and restoration; lossy partial-edge
-// and grid-invalid dimensions are not wired.
+// 8-bit 4:2:2 restoration is wired: qp 100 on 128x128 gives a filtered recon
+// that differs from the unfiltered lossy recon and from the source.
+{
+    std::vector<std::uint8_t> plain;
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &plain));
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
+    CHECK(got != plain);
+}
+// Refusals: 4:2:2 lossy low-delay P and lossy partial-edge / grid-invalid
+// dimensions are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
-             4);
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                 "--restoration"}),
              4);
     {
         const std::filesystem::path inLossyPe = dir / "y422_176x144_lossy.y4m";
@@ -5052,8 +5066,8 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
 // Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input, 64-multiple
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 10-bit lossy keyframes at 64-multiple
-// dimensions, with deblock wired (subsampling 1/0). 10-bit lossy low-delay P,
-// CDEF and restoration, lossy partial-edge and grid-invalid 4:2:2 remain
+// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0).
+// 10-bit lossy low-delay P, lossy partial-edge and grid-invalid 4:2:2 remain
 // refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
@@ -5178,8 +5192,8 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
         CHECK(got != raw128);
     }
     // 10-bit 4:2:2 deblock is wired: qp 200 gives a non-zero chroma filter
-    // level; the deblocked recon differs from the unfiltered lossy recon and
-// from the source. Restoration remains refused.
+// level; the deblocked recon differs from the unfiltered lossy recon and
+// from the source.
     {
         std::vector<std::uint8_t> plain;
         std::filesystem::remove(out);
@@ -5198,7 +5212,6 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     }
 // 10-bit 4:2:2 CDEF is wired: qp 100 gives a non-zero strength; the CDEF
 // recon differs from the unfiltered lossy recon and from the source.
-// Restoration remains refused.
 {
     std::vector<std::uint8_t> plain;
     std::filesystem::remove(out);
@@ -5215,13 +5228,28 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     CHECK(got != raw64);
     CHECK(got != plain);
 }
-// Refusals: 10-bit lossy low-delay P, restoration and lossy partial-edge
-// 4:2:2 are not wired; grid-invalid dimensions stay refused.
+// 10-bit 4:2:2 restoration is wired: qp 100 on 128x128 gives a filtered recon
+// that differs from the unfiltered lossy recon and from the source.
+{
+    std::vector<std::uint8_t> plain;
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &plain));
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
+    CHECK(got != plain);
+}
+// Refusals: 10-bit lossy low-delay P and lossy partial-edge / grid-invalid
+// 4:2:2 are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
-             4);
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                 "--restoration"}),
              4);
     {
         const std::filesystem::path inLossyPe = dir / "y422p10_176x144_lossy.y4m";

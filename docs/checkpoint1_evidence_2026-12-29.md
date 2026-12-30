@@ -36,7 +36,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit 4:2:2 lossy keyframes are supported at 64-multiple dimensions (single-tile, multi-tile and all-intra multi-frame) via two TX_32X32 DCT_DCT chroma TUs per 32x64 chroma block; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le to the exact encoder recon. Lossy partial-edge 4:2:2, 4:2:2 in-loop filters, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: deblocking is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the deblock glue now takes a trailing chroma422 flag and sets chromaSubsamplingY=0 with full-height chroma planes. FFmpeg/libdav1d and libaom-av1 decode to the exact deblocked encoder recon. 4:2:2 CDEF/restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the CDEF glue now takes a trailing chroma422 flag, filters full-height half-width chroma planes and drives the CDEF driver with chroma subsampling 1/0. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon. 4:2:2 restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 235.33 s; full Debug ASan CTest 25/25 in 901.84 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,139 assertions.
+2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims), including the combined deblock -> CDEF -> restoration chain; the restoration drive takes a trailing chroma422 flag, uses half-width/full-height chroma planes (subsamplingX=1, subsamplingY=0) and passes the flag through the 8-bit-downshifted HBD search. FFmpeg/libdav1d and libaom-av1 decode to the exact restored encoder recon. Lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 235.65 s; full Debug ASan CTest 25/25 in 905.74 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,153 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -389,9 +390,9 @@ This record lists the measured state at HEAD
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
    8-bit and 10-bit 4:2:2 lossy keyframes (single/multi-tile,
    single/all-intra multi-frame) are supported at 64-multiple dimensions via
-   two TX_32X32 chroma TUs per 32x64 chroma block, with deblock and CDEF
-   wired at subsampling 1/0 (4:2:2 slices 1-8, 2026-12-30); lossy partial-
-   edge, 4:2:2 restoration, lossy/low-delay P 4:2:2, partial-edge multi-tile
+   two TX_32X32 chroma TUs per 32x64 chroma block, with deblock, CDEF and
+   restoration wired at subsampling 1/0 (4:2:2 slices 1-9, 2026-12-30);
+   lossy partial-edge, lossy/low-delay P 4:2:2, partial-edge multi-tile
    4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
@@ -795,3 +796,60 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_422_cdef.log`
   - `build/n2_ref_probe/ctest_asan_422_cdef.log`
   - `build/n2_ref_probe/fate_422_cdef.log`
+
+### 8-bit and 10-bit 4:2:2 restoration on lossy keyframes
+
+- 64x64 1f q200, 128x128 2f q100, 128x128 2f q200 2x1, 192x128 1f q100 and
+  256x128 2f q200 2x2 for both bit depths; single-tile and multi-tile lossy
+  4:2:2 keyframes at 64-multiple dims. A second probe runs the combined
+  --deblock --cdef --restoration chain on 8 cases.
+- `restorationDriveFrame` and `restorationDriveFrameHighbd` gained a trailing
+  `chroma422` flag. For 4:2:2, `cw = width/2`, `ch = height`, and the
+  restoration driver is configured with `cm.subsamplingX = 1`,
+  `cm.subsamplingY = 0` (SaverCm too); the HBD drive forwards the flag to its
+  8-bit downshifted search. The restoration core and pick driver already
+  parameterize stripe/unit geometry and plane rectangles by independent
+  ss_x/ss_y, so no l10 core change was needed.
+- Encoder call sites (single-tile 8-bit, single-tile HBD, multi-tile HBD,
+  multi-tile 8-bit) pass the 4:2:2 flag and set their emission SaverCm
+  subsamplingY to 0. The header chroma unit-size bit remains gated on
+  min(subsamplingX, subsamplingY) != 0, which is 0 for 4:2:2 (decoder derives
+  chroma unit size from luma, matching the equal 64-unit output).
+- Create now accepts all three loop filters for lossy 4:2:2 keyframes at
+  64-multiple dims; low-delay P and lossy partial-edge refusals are unchanged.
+- RED evidence:
+  - `build/n2_ref_probe/red_422_restoration.log`: the extended 8-bit 4:2:2
+    test failed at `tools/cli/tests/test_cli.cpp:5030` and the 10-bit test at
+    `tools/cli/tests/test_cli.cpp:5244`, REQUIRE_EQ(runCli({... "--qp", "100",
+    "--restoration", "--recon" ...}), 0) values 4, 0 with CLI error `4:2:2
+    restoration is not wired yet (lossy 4:2:2 keyframes: deblock and CDEF
+    only)`.
+- GREEN measured:
+  - Focused 4:2:2 tests: 2 cases / 150 assertions (qp 100 128x128 restored
+    recon differs from the unfiltered recon and from the source for both bit
+    depths).
+  - Full `av1_cli_tests`: 67/67 cases, 950,153 assertions.
+  - External probe `build/n2_ref_probe/probe_422_restoration.py` over 10 cases
+    (8/10-bit for 64x64 1f q200, 128x128 2f q100, 128x128 2f q200 2x1,
+    192x128 1f q100, 256x128 2f q200 2x2): enc=0 dec=0 aom=0 on every case and
+    FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le equal to the
+    restored encoder recon.
+  - External probe `build/n2_ref_probe/probe_422_filters.py` over 8 combined
+    --deblock --cdef --restoration cases (8/10-bit for 64x64 1f q100, 128x128
+    2f q100, 128x128 2f q200 2x1, 256x128 2f q200 2x2): all OK with decoded
+    raw equal to the fully filtered encoder recon.
+  - FFmpeg acceptance adds `y422_restoration_128_2f.obu`,
+    `y422_filters_128_2f.obu`, `y422p10_restoration_128_2f.obu` and
+    `y422p10_filters_128_2f.obu`.
+  - Full Release CTest 25/25 in 235.65 s; full Debug ASan CTest 25/25 in
+    905.74 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_422_restoration.log`
+  - `build/n2_ref_probe/probe_422_restoration.py`
+  - `build/n2_ref_probe/probe_422_restoration.log`
+  - `build/n2_ref_probe/probe_422_filters.py`
+  - `build/n2_ref_probe/probe_422_filters.log`
+  - `build/n2_ref_probe/cli_after_422_restoration.log`
+  - `build/n2_ref_probe/ctest_release_422_restoration.log`
+  - `build/n2_ref_probe/ctest_asan_422_restoration.log`
+  - `build/n2_ref_probe/fate_422_restoration.log`

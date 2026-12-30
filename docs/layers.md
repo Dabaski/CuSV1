@@ -7724,6 +7724,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   libaom-av1 decode raw yuv422p/yuv422p10le equal to CDEF-filtered
   encoder recon. FFmpeg acceptance includes `y422_cdef_128_2f.obu` and
   `y422p10_cdef_128_2f.obu`.
+- 8-bit and 10-bit 4:2:2 restoration on lossy keyframes (4:2:2 slice 9,
+  2026-12-30) (`src/l10_filters/restoration_pick.h`,
+  `src/l10_filters/restoration_pick.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `restorationDriveFrame` and `restorationDriveFrameHighbd` gained a
+  trailing `chroma422` flag (half-width/full-height chroma, subsampling
+  1/0 on the drive and SaverCm; HBD forwards the flag to its 8-bit-
+  downshifted search); the restoration core and pick driver already
+  parameterize stripe/unit geometry by independent ss_x/ss_y. The four
+  encoder call sites pass the flag and set emission SaverCm
+  subsamplingY to 0. Create accepts all three in-loop filters for lossy
+  4:2:2 at 64-multiple dims. External probe over 10 restoration cases
+  and 8 combined --deblock --cdef --restoration cases (8/10-bit):
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le equal
+  to encoder recon. FFmpeg acceptance includes
+  `y422_restoration_128_2f.obu`, `y422_filters_128_2f.obu`,
+  `y422p10_restoration_128_2f.obu` and `y422p10_filters_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
