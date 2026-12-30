@@ -4518,6 +4518,78 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     std::filesystem::remove(rec);
 }
 
+// Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes (non-64-multiple dims):
+// 176x144 exercises partial-edge 16x16 leaves; 40x48 exercises a clipped 64x64
+// leaf. Lossless recon equals the source; lossy recon differs. In-loop filters
+// remain restricted to 64-multiple dimensions.
+TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
+    const std::filesystem::path dir = testDir();
+    auto makeY4m = [](int w, int h, std::vector<std::uint8_t>* raw) {
+        std::vector<std::uint8_t> y((std::size_t)w * h), u((std::size_t)w * h),
+            v((std::size_t)w * h);
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c) {
+                y[(std::size_t)r * w + c] =
+                    static_cast<std::uint8_t>((c * 5 + r * 3 + 7) & 0xff);
+                u[(std::size_t)r * w + c] =
+                    static_cast<std::uint8_t>((c * 3 + r * 7 + 29) & 0xff);
+                v[(std::size_t)r * w + c] =
+                    static_cast<std::uint8_t>(255 - u[(std::size_t)r * w + c]);
+            }
+        raw->insert(raw->end(), y.begin(), y.end());
+        raw->insert(raw->end(), u.begin(), u.end());
+        raw->insert(raw->end(), v.begin(), v.end());
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C444",
+                          {y}, {u}, {v});
+    };
+    const int dims[2][2] = {{176, 144}, {40, 48}};
+    for (int d = 0; d < 2; ++d) {
+        const int w = dims[d][0], h = dims[d][1];
+        CAPTURE(w);
+        CAPTURE(h);
+        const std::filesystem::path in =
+            dir / ("y444_pe_" + std::to_string(w) + "x" + std::to_string(h) + ".y4m");
+        const std::filesystem::path out =
+            dir / ("y444_pe_" + std::to_string(w) + "x" + std::to_string(h) + ".obu");
+        const std::filesystem::path rec =
+            dir / ("y444_pe_" + std::to_string(w) + "x" + std::to_string(h) + ".raw");
+        std::vector<std::uint8_t> raw;
+        writeFile(in.string(), makeY4m(w, h, &raw));
+        std::vector<std::uint8_t> got;
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw);
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        CHECK(got != raw);
+        std::filesystem::remove(in);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+    }
+    // In-loop filters still require 64-multiple dimensions for 4:4:4.
+    {
+        const std::filesystem::path in = dir / "y444_pe_filter.y4m";
+        const std::filesystem::path out = dir / "y444_pe_filter.obu";
+        std::vector<std::uint8_t> raw;
+        writeFile(in.string(), makeY4m(176, 144, &raw));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--deblock"}),
+                 4);
+        std::filesystem::remove(in);
+        std::filesystem::remove(out);
+    }
+}
+
 // Checkpoint 1: 10-bit 4:4:4 lossless keyframes: C444p10 y4m input at
 // 64-multiple dimensions, single-frame and all-intra multi-frame, single-tile
 // and multi-tile; lossy 10-bit 4:4:4 is covered by the next test.

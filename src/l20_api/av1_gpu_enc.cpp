@@ -1619,17 +1619,24 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (chroma444) {
-        // Checkpoint 1: 8-bit 4:4:4 lossless and lossy keyframes (64-multiple
-        // frames, single-tile and multi-tile) plus 10-bit 4:4:4 lossless and
-        // lossy keyframes (single-tile and multi-tile). Deblock, CDEF and
+        // Checkpoint 1: 8-bit 4:4:4 lossless and lossy keyframes (generic
+        // keyframe-grid geometry, single-tile; 64-multiple dims for multi-tile
+        // and in-loop filters) plus 10-bit 4:4:4 lossless and lossy keyframes
+        // (64-multiple dims, single-tile and multi-tile). Deblock, CDEF and
         // restoration are wired for lossy 4:4:4 keyframes; 4:4:4 low-delay P is
         // a later slice.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
             return nullptr;
         }
-        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
-            createError() = "4:4:4 keyframes require width/height multiples of 64";
+        if (hbd10 && ((cfg->width % 64) != 0 || (cfg->height % 64) != 0)) {
+            createError() = "10-bit 4:4:4 keyframes require width/height multiples of 64";
+            return nullptr;
+        }
+        if (cfg->qp != 0 && cfg->deblock != 0 &&
+            ((cfg->width % 64) != 0 || (cfg->height % 64) != 0)) {
+            createError() =
+                "4:4:4 deblock requires width/height multiples of 64 (partial-edge 4:4:4 is unfiltered for now)";
             return nullptr;
         }
     }
