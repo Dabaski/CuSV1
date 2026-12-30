@@ -1034,12 +1034,10 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
                                 int ysB, int usB, int vsB,
                                 std::vector<std::vector<std::uint8_t>>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
-    // 10-bit 4:2:2 multi-tile keyframes are not wired (create refuses); keep the
-    // half-height chroma tile-copy path off full-height 4:2:2 planes.
-    if (enc->cfg.chroma == AV1_GPU_CHROMA_422) return false;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     if ((W % 64) != 0 || (H % 64) != 0) return false;
     auto load10 = [](const std::uint8_t* p, int strideBytes, int w, int h,
                      std::vector<std::uint16_t>* out) {
@@ -1082,7 +1080,7 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
                 const int tw = ce[tc] - x0, th = re[tr] - y0;
                 if (tw <= 0 || th <= 0 || (tw % 64) != 0 || (th % 64) != 0) return false;
                 const int tcw = chroma444 ? tw : tw / 2;
-                const int tch = chroma444 ? th : th / 2;
+                const int tch = (chroma444 || chroma422) ? th : th / 2;
                 std::vector<std::uint16_t> ty((std::size_t)tw * th);
                 std::vector<std::uint16_t> tu((std::size_t)tcw * tch);
                 std::vector<std::uint16_t> tv((std::size_t)tcw * tch);
@@ -1093,10 +1091,10 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
                     for (int r = 0; r < tch; ++r)
                         for (int c = 0; c < tcw; ++c) {
                             tu[(std::size_t)r * tcw + c] =
-                                srcU[(std::size_t)((chroma444 ? y0 : y0 / 2) + r) * cw +
+                                srcU[(std::size_t)(((chroma444 || chroma422) ? y0 : y0 / 2) + r) * cw +
                                      (chroma444 ? x0 : x0 / 2) + c];
                             tv[(std::size_t)r * tcw + c] =
-                                srcV[(std::size_t)((chroma444 ? y0 : y0 / 2) + r) * cw +
+                                srcV[(std::size_t)(((chroma444 || chroma422) ? y0 : y0 / 2) + r) * cw +
                                      (chroma444 ? x0 : x0 / 2) + c];
                         }
                 }
@@ -1129,7 +1127,7 @@ nullptr : tryU.data(),
                     monochrome ?
 nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
                     &naY, &naU, &naV, monochrome ?
-1 : 0, passRst, chroma444 ? 1 : 0);
+1 : 0, passRst, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
                 if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
                 if (writeRecon) {
                     for (int r = 0; r < th; ++r)
@@ -1139,10 +1137,10 @@ nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
                     if (!monochrome) {
                         for (int r = 0; r < tch; ++r)
                             for (int c = 0; c < tcw; ++c) {
-                                recU[(std::size_t)((chroma444 ? y0 : y0 / 2) + r) * cw +
+                                recU[(std::size_t)(((chroma444 || chroma422) ? y0 : y0 / 2) + r) * cw +
                                      (chroma444 ? x0 : x0 / 2) + c] =
                                     tryU[(std::size_t)r * tcw + c];
-                                recV[(std::size_t)((chroma444 ? y0 : y0 / 2) + r) * cw +
+                                recV[(std::size_t)(((chroma444 || chroma422) ? y0 : y0 / 2) + r) * cw +
                                      (chroma444 ? x0 : x0 / 2) + c] =
                                     tryV[(std::size_t)r * tcw + c];
                             }
@@ -1249,8 +1247,9 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
                              std::vector<std::vector<std::uint8_t>>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     int cols = 0, rows = 0;
     int cs[65], ce[65], rs[65], re[65];
     const int tileCount = pipeline::keyframeUniformTiles(W, H, enc->cfg.tile_cols_log2,
@@ -1300,7 +1299,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
         eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
-        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0);
+        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
     if (leaves != leafCount) return false;
     const bool preRestorationFilters =
         !losslessFlag && (enc->cfg.deblock != 0 || enc->cfg.cdef != 0);
@@ -1419,7 +1418,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             coeffsV.data(), eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ,
             writers.data(), cdfs.data(), &naY, &naU, &naV, monochrome,
             enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2, losslessFlag, &rstBase,
-            refsPerTile.data(), chroma444 ? 1 : 0);
+            refsPerTile.data(), chroma444 ? 1 : 0, chroma422 ? 1 : 0);
         if (leaves != leafCount) return false;
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col)
@@ -1640,19 +1639,15 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
-        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile keyframes
-        // at width/height multiples of 64 (PROFESSIONAL profile, subsampling
-        // 1/0). Lossy, multi-tile and low-delay P are later slices.
+        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile and
+        // multi-tile keyframes at width/height multiples of 64 (PROFESSIONAL
+        // profile, subsampling 1/0). Lossy and low-delay P are later slices.
         if (cfg->qp != 0) {
             createError() = "4:2:2 lossy keyframes are not wired yet (lossless only)";
             return nullptr;
         }
         if (cfg->gop_size > 1) {
             createError() = "4:2:2 low-delay P is not wired (keyframes only)";
-            return nullptr;
-        }
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "4:2:2 multi-tile is not wired yet (single-tile keyframes only)";
             return nullptr;
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {

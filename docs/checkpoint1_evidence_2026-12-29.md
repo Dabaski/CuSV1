@@ -30,7 +30,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: deblocking is also wired for lossy 8-bit and 10-bit 4:4:4 keyframes on the generic partial-edge keyframe grid (176x144, 40x48; 16x16 has no deblockable edge) (Checkpoint 1 4:4:4 slice 12); the explicit partial-edge 4:4:4 deblock refusal was removed and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. CDEF and restoration remain restricted to 64-multiple dimensions; 4:4:4 low-delay P and all 4:2:2 remain open.
 2026-12-30 update: 8-bit 4:2:2 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 1) via C422 y4m input, PROFESSIONAL profile (2) with subsampling 1/0 and BLOCK_32X64 lossless chroma blocks; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p to the exact source/recon. 10-bit, lossy, multi-tile and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
 2026-12-30 update: 10-bit 4:2:2 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 2) via C422p10 y4m input, PROFESSIONAL profile (2) 10-bit with subsampling 1/0 and BLOCK_32X64 lossless chroma blocks; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le to the exact source/recon. Lossy, multi-tile and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
-2026-12-30 latest measured: full Release CTest 25/25 in 232.23 s; full Debug ASan CTest 25/25 in 893.33 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,039 assertions.
+2026-12-30 update: 8-bit and 10-bit 4:2:2 lossless multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 3); the multi-tile keyframe walk carries chroma422 with full-height chroma tiles and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le to the exact source/recon. Lossy and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
+2026-12-30 latest measured: full Release CTest 25/25 in 233.54 s; full Debug ASan CTest 25/25 in 895.69 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,045 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -348,6 +349,24 @@ This record lists the measured state at HEAD
   192x128 1f): recon_diff=0 and FFmpeg/libdav1d and libaom-av1 decode raw
   yuv422p10le equal to recon/source.
 
+### 8-bit and 10-bit 4:2:2 lossless multi-tile keyframes
+
+- 128x128 2f 2x1, 192x128 1f 2x1 and 256x128 2f 2x2 for both bit depths;
+  explicit-tile lossless keyframes at width/height multiples of 64
+  (single-frame and all-intra multi-frame).
+- `encodeFrameKeyframeTilesQ` gained a trailing `chroma422` flag: guard
+  requires non-monochrome lossless 64-multiple frames; cw=W/2, ch=H; the
+  per-tile 64x64 leaf lossless chroma branch from slices 1-2 runs with
+  g.chroma422 set. The 8-bit `encodeKeyframeTilesGrid` derives cw/ch and
+  passes the flag; the 10-bit `encodeKeyframeTilesGrid10` derives cw/ch and
+  per-tile tcw/tch, copies full-height chroma tiles and writes full-height
+  chroma recon, and passes the flag to every per-tile HBD walk.
+- Create no longer refuses multi-tile 4:2:2; lossy and low-delay P 4:2:2
+  remain refused.
+- External probe over 6 multi-tile cases (8-bit and 10-bit for 128x128 2f 2x1,
+  192x128 1f 2x1, 256x128 2f 2x2): recon_diff=0 and FFmpeg/libdav1d and
+  libaom-av1 decode raw yuv422p/yuv422p10le equal to recon/source.
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -361,8 +380,8 @@ This record lists the measured state at HEAD
    depths additionally cover the generic partial-edge keyframe grid, with
    deblock wired there and CDEF/restoration still 64-multiple only (Checkpoint 1
    4:4:4 slices 1-12, 2026-12-30). 8-bit and 10-bit 4:2:2 lossless single-tile
-   keyframes at 64-multiple dimensions are supported (4:2:2 slices 1-2,
-   2026-12-30); lossy/multi-tile/low-delay P 4:2:2, 4:4:4 low-delay P and the
+   and multi-tile keyframes at 64-multiple dimensions are supported (4:2:2
+   slices 1-3, 2026-12-30); lossy/low-delay P 4:2:2, 4:4:4 low-delay P and the
    full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
@@ -525,3 +544,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_422p10_lossless.log`
 - `build/n2_ref_probe/ctest_asan_422p10_lossless.log`
 - `build/n2_ref_probe/fate_422p10_lossless.log`
+- `build/n2_ref_probe/red_422_mt.log`
+- `build/n2_ref_probe/probe_422_mt.py`
+- `build/n2_ref_probe/probe_422_mt.log`
+- `build/n2_ref_probe/cli_after_422_mt.log`
+- `build/n2_ref_probe/ctest_release_422_mt.log`
+- `build/n2_ref_probe/ctest_asan_422_mt.log`
+- `build/n2_ref_probe/fate_422_mt.log`

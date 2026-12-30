@@ -7628,6 +7628,21 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   External probe over 4 lossless cases (64x64 1f, 128x128 1f/2f, 192x128 1f):
   FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le equal to
   recon/source. FFmpeg acceptance includes `y422p10_lossless_128_2f.obu`.
+- 8-bit and 10-bit 4:2:2 lossless multi-tile keyframes (4:2:2 slice 3,
+  2026-12-30) (`src/l6_pipeline/pipeline.h`, `src/l6_pipeline/pipeline.cpp`,
+  `src/l20_api/av1_gpu_enc.cpp`): `encodeFrameKeyframeTilesQ` gained a trailing
+  `chroma422` flag (guard: non-monochrome lossless 64-multiple; cw=W/2, ch=H;
+  g.chroma422 set per tile so the lossless leaf64 full-height BLOCK_32X64
+  chroma path runs per tile). The 8-bit `encodeKeyframeTilesGrid` derives
+  cw/ch and passes the flag; the 10-bit `encodeKeyframeTilesGrid10` derives
+  cw/ch and per-tile tcw/tch, copies full-height chroma tiles and writes
+  full-height chroma recon, and passes the flag to every per-tile HBD walk.
+  Create no longer refuses multi-tile 4:2:2; lossy and low-delay P 4:2:2
+  remain refused. External probe over 6 multi-tile cases (8-bit and 10-bit
+  for 128x128 2f 2x1, 192x128 1f 2x1, 256x128 2f 2x2): recon_diff=0 and
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le equal to
+  recon/source. FFmpeg acceptance includes `y422_mt_lossless_128_2f.obu` and
+  `y422p10_mt_lossless_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

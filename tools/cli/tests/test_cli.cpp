@@ -4909,11 +4909,18 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw128);
     }
-    // Refusals: 4:2:2 lossy, multi-tile and non-64-multiple are not wired.
+    // Multi-tile lossless 4:2:2 (2x1 on 128x128 2-frame): recon equals source.
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                           "--tiles", "2x1", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw128);
+    }
+    // Refusals: 4:2:2 lossy and non-64-multiple are not wired.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
-                     "--tiles", "2x1"}),
-             4);
     {
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
@@ -4987,11 +4994,18 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw128);
     }
-    // Refusals: 4:2:2 lossy, multi-tile and non-64-multiple are not wired.
+    // Multi-tile lossless 4:2:2 (2x1 on 128x128 2-frame): recon equals source.
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                           "--tiles", "2x1", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw128);
+    }
+    // Refusals: 4:2:2 lossy and non-64-multiple are not wired.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
-                     "--tiles", "2x1"}),
-             4);
     {
         const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
         std::vector<std::uint8_t> rawBad;

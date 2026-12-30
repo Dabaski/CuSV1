@@ -4149,9 +4149,9 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                               int tileColsLog2, int tileRowsLog2, int lossless,
-                              const KeyframeRestorationState* rstBase,
-                              entropy::RestorationRunningRefs* const* rstRefs,
-                              int chroma444) {
+    const KeyframeRestorationState* rstBase,
+    entropy::RestorationRunningRefs* const* rstRefs,
+    int chroma444, int chroma422) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -4165,8 +4165,9 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     // 4:4:4 chroma at full size; mono allows null chroma like the single-tile
     // walk).
     if (chroma444 && (monochrome || (W % 64) != 0 || (H % 64) != 0)) return 0;
+    if (chroma422 && (monochrome || !lossless || (W % 64) != 0 || (H % 64) != 0)) return 0;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     if (reconY.width() != W || reconY.height() != H) return 0;
     if (!monochrome) {
         if (srcU.width() != cw || srcU.height() != ch || srcV.width() != cw ||
@@ -4186,7 +4187,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.chromaMiRows = ch / 4;
     g.monochrome = monochrome;
     g.chroma444 = chroma444 ? 1 : 0;
-    g.chroma422 = 0;
+    g.chroma422 = chroma422 ? 1 : 0;
     g.emit = true;
     g.w = nullptr;
     g.fc = nullptr;
