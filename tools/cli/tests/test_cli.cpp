@@ -646,7 +646,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
     static const BadCfg bad[] = {
         {"bit_depth 9", [](Av1GpuCfg* c) { c->bit_depth = 9; }},
         {"bit_depth 12", [](Av1GpuCfg* c) { c->bit_depth = 12; }},
-        {"chroma 2", [](Av1GpuCfg* c) { c->chroma = 2; }},
+    {"chroma 3 (invalid)", [](Av1GpuCfg* c) { c->chroma = 3; }},
         // qp 0 is handled by the P4-9 lossless keyframe path for this 64x64
         // single-frame config; only out-of-range qp values are create errors.
         {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
@@ -4315,7 +4315,7 @@ TEST_CASE("CDEF-4d R4b-11: lossless bypasses deblock/CDEF/restoration flags") {
     std::filesystem::remove(recGot);
 }
 
-TEST_CASE("Checkpoint 1: 8-bit 4:4:4 lossless keyframes") {
+TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeFrames = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
         std::vector<std::vector<std::uint8_t>> ys, us, vs;
@@ -4377,13 +4377,46 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 lossless keyframes") {
     CHECK(std::filesystem::file_size(out) > 0);
     REQUIRE(readFile(rec.string(), &got));
     CHECK(got == raw128);
-    // Surface refusals: lossy, low-delay P and multi-tile 4:4:4 are not wired.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    // Lossy 4:4:4 keyframes (64-multiple single-tile): recon must differ from
+    // the lossless source, and decoders verify it in the external probe.
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw64.size());
+    CHECK(got != raw64);
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
+    // Surface refusals: low-delay P, multi-tile and 4:4:4 in-loop filters are
+    // not wired.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--gop", "4"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
                      "--gop", "4"}),
              4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
                      "--tiles", "2x1"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                     "--tiles", "2x1"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--cdef"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration"}),
              4);
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);

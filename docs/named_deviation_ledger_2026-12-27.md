@@ -185,7 +185,7 @@ this inventory:
 10-bit restoration searches on 8-bit downshifted planes and applies the selected coefficients to the 10-bit recon through production highbd restoration filtering.
 For monochrome, `encodeRestorationMode` writes one plane (`av1_num_planes(cm) == 1`), matching AV1 spec section 5.9.20 and the dav1d/libaom decoders; the pinned SVT reference hardcodes 3 because its restoration path does not support monochrome.
 - Deblock and CDEF support 8-bit and 10-bit 4:2:0 or monochrome single-frame keyframes, all-intra multi-frame and low-delay P (low-delay P uses its 64x64 tile grid), single-tile and explicit multi-tile, including the full deblock -> CDEF -> restoration chain (2026-12-30; 10-bit low-delay P wired by CDEF-4d R4b-10); lossless frames accept the flags and bypass deblock/CDEF/restoration (CDEF-4d R4b-11).
-- 8-bit 4:4:4 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (4:4:4 slice 1, 2026-12-30); 4:4:4 lossy, 10-bit 4:4:4, 4:4:4 low-delay P/multi-tile and all 4:2:2 formats remain open.
+- 8-bit 4:4:4 lossless and lossy single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (4:4:4 slices 1-2, 2026-12-30); 4:4:4 in-loop filters, 10-bit 4:4:4, 4:4:4 low-delay P/multi-tile and all 4:2:2 formats remain open.
 - `AV_PIX_FMT_CUDA` frames are copied to host with `av_hwframe_transfer_data`
   in `tools/ffmpeg_plugin/av1_gpuenc.c`; zero-copy device-buffer ABI does not
   exist.

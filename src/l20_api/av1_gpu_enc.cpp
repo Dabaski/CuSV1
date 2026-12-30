@@ -578,8 +578,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
             }
     }
     std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
-    std::vector<std::int32_t> coeffsU((std::size_t)leafCount * 1024, 0);
-    std::vector<std::int32_t> coeffsV((std::size_t)leafCount * 1024, 0);
+    const std::size_t chromaCoeffs =
+        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : 1u);
+    std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
+    std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
     // Generous tile buffer (the walk is residual-coded at qindex; W*H*8 + 64K
     // covers the worst measured cell by a wide margin; odEcStopEncode + w.pos
@@ -1604,12 +1606,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "10-bit 4:4:4 is not wired yet (8-bit lossless only)";
             return nullptr;
         }
-        if (cfg->qp != 0) {
-            createError() = "4:4:4 lossy keyframes are not wired yet (lossless only)";
+        if (cfg->qp != 0 && (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0)) {
+            createError() =
+                "4:4:4 in-loop filters are not wired yet (lossless frames bypass the flags)";
             return nullptr;
         }
         if (cfg->gop_size > 1) {
-            createError() = "4:4:4 low-delay P is not wired (lossless keyframes only)";
+            createError() = "4:4:4 low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
@@ -2015,7 +2018,8 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     // (multi-tile), so a restoration frame takes the generic-grid path even at
     // 64x64 (the pinned decision walk has no restoration hook yet). The
     // restorationDriveFrame surface covers all 64x64 units of the frame.
-    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10 && enc->cfg.restoration == 0;
+    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10 &&
+                        enc->cfg.restoration == 0 && enc->cfg.chroma != AV1_GPU_CHROMA_444;
     const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;
