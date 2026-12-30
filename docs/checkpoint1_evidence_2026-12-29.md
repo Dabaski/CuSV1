@@ -7,9 +7,9 @@ multi-frame streams, CLI app produces valid .ivf/.obu from y4m".
 Status: **PARTIAL**.
 The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes.
+2026-12-30 update: restoration is supported on explicit multi-tile keyframes and all-intra multi-frame grids (not only single-tile keyframes); see the CDEF-4d R4b-3 evidence below.
 The snapshot below records HEAD 1b80bc0.
-Multi-tile low-delay P restoration is now wired on the
-64x64 tile grid.
+Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
 `1b80bc0f53f95527df07392a910746e8c9586986` (2026-12-29).
 
@@ -45,7 +45,7 @@ This record lists the measured state at HEAD
   - 64x64 tile grids up to 128 tiles, including non-power-of-two SB counts such as 192x128,
   - 4:2:0 and monochrome,
   - lossless low-delay P,
-  - restoration only at 64x64.
+  - restoration, including multi-tile 64x64 grids (2026-12-30).
 
 ### 10-bit keyframes
 
@@ -58,9 +58,10 @@ This record lists the measured state at HEAD
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
-2. **Restoration coverage**: multi-tile low-delay P and all-intra multi-frame restoration are wired;
-   restoration remains 8-bit 4:2:0 only, and mono/lossless/10-bit or explicit multi-tile keyframes
-   with restoration are refused.
+2. **Restoration coverage**: multi-tile keyframes (single-frame and all-intra), all-intra
+   multi-frame and low-delay P restoration are wired, including explicit multi-tile keyframes
+   (CDEF-4d R4b-3, 2026-12-30); restoration remains 8-bit 4:2:0 only, and mono/lossless/10-bit
+   restoration are refused.
 3. **Non-4:2:0 / 4:4:4 / 4:2:2 encoding**: not supported by the current 4:2:0/mono
 stream surface.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
@@ -78,6 +79,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_asan_nonpow2.log`
 - `build/n2_ref_probe/fate_b5_full_2026_12_29.log`
 - `build/n2_ref_probe/td0_ladder_final_2026_12_29.log`
+- `build/n2_ref_probe/ctest_release_kf_mt_rest.log`
+- `build/n2_ref_probe/cli_after_kf_mt_rest.log`
+- `build/n2_ref_probe/probe_kf_mt_rest.py`
+- `build/n2_ref_probe/probe_kf_mt_rest_multiframe.py`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`
 - `build/n2_ref_probe/cli_full_after_10b_mt.log`

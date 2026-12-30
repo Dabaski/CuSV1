@@ -455,6 +455,11 @@ $rstF0Out = & $CliPath -i $mtF0Y4m -o $rstF0Obu --qp 100 --restoration 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("restoration all-intra multi-frame encode exit " + $LASTEXITCODE + ": " + ($rstF0Out -join " "))
 }
+$rstMtF0Obu = Join-Path $scratch 'rst_mt_f0_2f.obu'
+$rstMtF0Out = & $CliPath -i $mtF0Y4m -o $rstMtF0Obu --tiles 2x1 --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("multi-tile restoration all-intra multi-frame encode exit " + $LASTEXITCODE + ": " + ($rstMtF0Out -join " "))
+}
 $llMtF0Obu = Join-Path $scratch 'll_mt_f0_2f.obu'
 $llMtF0Out = & $CliPath -i $mtF0Y4m -o $llMtF0Obu --tiles 2x1 --lossless 2>&1
 if ($LASTEXITCODE -ne 0) {
@@ -483,7 +488,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

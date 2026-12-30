@@ -3841,9 +3841,11 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::AomWriter* tileWriters,
                               entropy::EcFrameContext* tileCdfs,
                               entropy::DcSignLevelCoeffNaWide* naY,
-                              entropy::DcSignLevelCoeffNaWide* naU,
+                             entropy::DcSignLevelCoeffNaWide* naU,
                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                              int tileColsLog2, int tileRowsLog2, int lossless) {
+                             int tileColsLog2, int tileRowsLog2, int lossless,
+                             const KeyframeRestorationState* rstBase,
+                             entropy::RestorationRunningRefs* const* rstRefs) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -3864,7 +3866,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
             return 0;
     }
     KeyframeGridCtx g;
-    g.rst = nullptr;  // CDEF-4c-4c: TilesQ has no restoration wiring yet; keep the walk's rst gate false.
+    g.rst = nullptr;  // Set per tile when restoration state is supplied.
     g.W = W;
     g.H = H;
     g.cw = cw;
@@ -3908,6 +3910,13 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
         for (int tc = 0; tc < cols; ++tc, ++t) {
             g.w = &tileWriters[t];
             g.fc = &tileCdfs[t];
+            g.rst = nullptr;
+            KeyframeRestorationState tileRst{};
+            if (rstBase != nullptr && rstRefs != nullptr) {
+                tileRst = *rstBase;
+                tileRst.refs = rstRefs[t];
+                g.rst = &tileRst;
+            }
             // Fresh default CDFs per tile (keyframe primary_ref = NONE;
             // reference reset_entropy_coding_picture resets each tile's
             // frame context).

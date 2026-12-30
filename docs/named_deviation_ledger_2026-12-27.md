@@ -178,9 +178,10 @@ this inventory:
 
 ## Known open behavior limits still relevant to checkpoint 4
 
-- 10-bit low-delay P is supported at 64x64 (2026-12-29) through the HBD inter leaf path with an 8-bit downshifted decision; larger 10-bit low-delay P sizes are refused.
+- 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (2026-12-30) through the HBD inter leaf path with an 8-bit downshifted decision; full HBD full-RD decision remains open.
 - Low-delay P supports grids of 64x64 tiles up to 128 tiles (8-bit 4:2:0 or monochrome; e.g.
 128x128, 128x64, 64x128), level 0..63, SPS max within single-tile limits; as of 2026-12-29 qp 0..255 and any positive fps are accepted (P-frame lambda derives from qp; at q100 it remains 33,847).
+- Loop restoration is supported on single-frame keyframes, all-intra multi-frame, explicit multi-tile keyframes/all-intra grids and low-delay P (2026-12-30); it remains 8-bit 4:2:0 only and refuses mono, lossless and 10-bit.
 - `AV_PIX_FMT_CUDA` frames are copied to host with `av_hwframe_transfer_data`
   in `tools/ffmpeg_plugin/av1_gpuenc.c`; zero-copy device-buffer ABI does not
   exist.

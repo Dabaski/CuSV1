@@ -2699,6 +2699,132 @@ TEST_CASE("P4-6 F0: all-intra multi-frame restoration encodes") {
     av1_gpu_enc_destroy(enc);
 }
 
+TEST_CASE("CDEF-4d R4b-3: C ABI multi-tile keyframe restoration encodes") {
+    const int W = 128, H = 128;
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(W) * H);
+    std::vector<std::uint8_t> u(static_cast<std::size_t>(W / 2) * (H / 2));
+    std::vector<std::uint8_t> v(u.size());
+    std::uint32_t s = 123456789u;
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c) {
+            s = s * 1664525u + 1013904223u;
+            y[static_cast<std::size_t>(r) * W + c] = static_cast<std::uint8_t>(
+                (((s >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < H / 2; ++r)
+        for (int c = 0; c < W / 2; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (W / 2) + c;
+            u[i] = static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            v[i] = static_cast<std::uint8_t>(255 - u[i]);
+        }
+    auto encodeKey = [&](int restoration, std::vector<std::uint8_t>* packet,
+                          std::vector<std::uint8_t>* recon) {
+        Av1GpuCfg cfg{};
+        cfg.width = W;
+        cfg.height = H;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 1;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        cfg.tile_cols_log2 = 1;
+        cfg.restoration = restoration;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        if (enc == nullptr) return false;
+        const int strides[3] = {W, W / 2, W / 2};
+        bool ok = av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, 0) ==
+                  AV1_GPU_ENC_OK;
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        if (ok) ok = av1_gpu_enc_receive_packet(enc, &buf, &size, &pts) == AV1_GPU_ENC_OK;
+        if (ok && (pts != 0 || size == 0)) ok = false;
+        if (ok) packet->assign(buf, buf + size);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        if (ok) ok = av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh) == AV1_GPU_ENC_OK;
+        if (ok && (rw != W || rh != H)) ok = false;
+        if (ok) {
+            recon->assign(ry, ry + static_cast<std::size_t>(W) * H);
+            recon->insert(recon->end(), ru, ru + static_cast<std::size_t>(W / 2) * (H / 2));
+            recon->insert(recon->end(), rv, rv + static_cast<std::size_t>(W / 2) * (H / 2));
+        }
+        av1_gpu_enc_destroy(enc);
+        return ok;
+    };
+    std::vector<std::uint8_t> basePkt, baseRec, restPkt, restRec;
+    REQUIRE(encodeKey(0, &basePkt, &baseRec));
+    REQUIRE(encodeKey(1, &restPkt, &restRec));
+    CHECK(basePkt != restPkt);
+    REQUIRE(baseRec.size() == restRec.size());
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < baseRec.size(); ++i)
+        if (baseRec[i] != restRec[i]) ++diff;
+    CHECK(diff > 0);
+
+    // All-intra multi-frame + explicit 2x1 tiles + restoration.
+    {
+        Av1GpuCfg cfg{};
+        cfg.width = W;
+        cfg.height = H;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 0;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        cfg.tile_cols_log2 = 1;
+        cfg.restoration = 1;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const int strides[3] = {W, W / 2, W / 2};
+        for (int f = 0; f < 2; ++f) {
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = -1;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK(size > 0);
+            CHECK_EQ(pts, static_cast<int64_t>(f));
+        }
+        av1_gpu_enc_destroy(enc);
+    }
+    // Low-delay P + explicit 2x2 tile grid (its internal 64x64 grid) + restoration.
+    {
+        Av1GpuCfg cfg{};
+        cfg.width = W;
+        cfg.height = H;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 4;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        cfg.tile_cols_log2 = 1;
+        cfg.tile_rows_log2 = 1;
+        cfg.restoration = 1;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const int strides[3] = {W, W / 2, W / 2};
+        for (int f = 0; f < 2; ++f) {
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, f),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = -1;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK(size > 0);
+            CHECK_EQ(pts, static_cast<int64_t>(f));
+        }
+        av1_gpu_enc_destroy(enc);
+    }
+}
+
 TEST_CASE("P4-9: lossless multi-tile all-intra multi-frame reconstructs exactly") {
     Av1GpuCfg cfg{};
     cfg.width = 128;
@@ -3523,8 +3649,79 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
         if (ra[i] != rb[i]) ++diff;
     CHECK(diff > 0);
 
-    // Refusals (create errors, exit 4): same unsupported surface as --cdef.
+    // CDEF-4d R4b-3: explicit multi-tile restoration (128x128 noisy, 2x1 tiles).
+    // The noisy fixture makes the luma restoration search active, so both the
+    // stream and the recon must differ from the same-tiles baseline.
+    const int mw = 128, mh = 128;
+    std::vector<std::uint8_t> my(static_cast<std::size_t>(mw) * mh);
+    std::vector<std::uint8_t> mu(static_cast<std::size_t>(mw / 2) * (mh / 2));
+    std::vector<std::uint8_t> mv(mu.size());
+    std::uint32_t ms = 123456789u;
+    for (int r = 0; r < mh; ++r)
+        for (int c = 0; c < mw; ++c) {
+            ms = ms * 1664525u + 1013904223u;
+            my[static_cast<std::size_t>(r) * mw + c] = static_cast<std::uint8_t>(
+                (((ms >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < mh / 2; ++r)
+        for (int c = 0; c < mw / 2; ++c) {
+            ms = ms * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (mw / 2) + c;
+            mu[i] = static_cast<std::uint8_t>((((ms >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            mv[i] = static_cast<std::uint8_t>(255 - mu[i]);
+        }
+    const std::filesystem::path inMt = dir / "rest_128_mt.y4m";
+    writeFile(inMt.string(), makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {my}, {mu}, {mv}));
+    const std::filesystem::path outMtRes = dir / "rest_128_mt.obu";
+    const std::filesystem::path outMtNo = dir / "noRest_128_mt.obu";
+    const std::filesystem::path recMtRes = dir / "rest_128_mt_recon.raw";
+    const std::filesystem::path recMtNo = dir / "noRest_128_mt_recon.raw";
     const std::filesystem::path out = dir / "rest_rc.obu";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", outMtRes.string(), "--qp", "100",
+                       "--restoration", "--tiles", "2x1", "--recon", recMtRes.string()}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", outMtNo.string(), "--qp", "100",
+                       "--tiles", "2x1", "--recon", recMtNo.string()}),
+               0);
+    std::vector<std::uint8_t> mra, mrb;
+    REQUIRE(readFile(outMtRes.string(), &mra));
+    REQUIRE(readFile(outMtNo.string(), &mrb));
+    CHECK(mra != mrb);
+    REQUIRE(readFile(recMtRes.string(), &mra));
+    REQUIRE(readFile(recMtNo.string(), &mrb));
+    REQUIRE(mra.size() == mrb.size());
+    std::size_t mdiff = 0;
+    for (std::size_t i = 0; i < mra.size(); ++i)
+        if (mra[i] != mrb[i]) ++mdiff;
+    CHECK(mdiff > 0);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMt.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration", "--tiles", "2x2"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
+    // All-intra multi-frame + explicit tiles + restoration.
+    const std::filesystem::path inMt2 = dir / "rest_128_mt_2f.y4m";
+    writeFile(inMt2.string(),
+              makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {my, my}, {mu, mu}, {mv, mv}));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMt2.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration", "--tiles", "2x1"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
+    // Low-delay P + explicit 2x2 tile grid (its internal 64x64 grid) + restoration.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMt2.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration", "--gop", "4", "--tiles", "2x2"}),
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
+    std::filesystem::remove(inMt);
+    std::filesystem::remove(inMt2);
+    std::filesystem::remove(outMtRes);
+    std::filesystem::remove(outMtNo);
+    std::filesystem::remove(recMtRes);
+    std::filesystem::remove(recMtNo);
+
+    // Refusals (create errors, exit 4): same unsupported surface as --cdef.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 4);
     {
         const std::filesystem::path in2 = dir / "rest_2f.y4m";
@@ -3541,6 +3738,7 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--restoration"}), 4);
         std::filesystem::remove(inBad);
     }
+    // 64x64 cannot form a 2x1 tile grid (independent of restoration).
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--tiles",
                      "2x1"}),
              4);
