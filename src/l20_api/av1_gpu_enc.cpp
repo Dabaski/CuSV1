@@ -1648,16 +1648,12 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->deblock != 0) {
-        // P5-3b: deblock is the 8-bit keyframe and low-delay P surface
-        // (4:2:0 or monochrome), width/height multiples of 64, single-tile and
-        // multi-tile, not lossless.
-        // 10-bit low-delay P and lossless are refused (named).
+        // P5-3b: deblock is the 8-bit and 10-bit keyframe and low-delay P
+        // surface (4:2:0 or monochrome), width/height multiples of 64,
+        // single-tile and multi-tile, not lossless (CDEF-4d R4b-10 wires
+        // 10-bit low-delay P).
         if (cfg->deblock != 1) {
             createError() = "deblock must be 0 or 1";
-            return nullptr;
-        }
-        if (hbd10 && cfg->gop_size > 1) {
-            createError() = "10-bit deblock low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {
@@ -1672,18 +1668,14 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->cdef != 0) {
-        // P5 CDEF-1b: CDEF is the 64-aligned 8-bit keyframe and low-delay P
-        // surface (4:2:0 or monochrome; applyCdefToRecon8's uniform dlist is
-        // exact for full 64x64 filter blocks with no skip), single-tile and
-        // multi-tile.
-        // Lossless and 10-bit low-delay P are refused.
+        // P5 CDEF-1b: CDEF is the 64-aligned 8-bit and 10-bit keyframe and
+        // low-delay P surface (4:2:0 or monochrome; the uniform dlist is exact
+        // for full 64x64 filter blocks with no skip), single-tile and
+        // multi-tile. CDEF-4d R4b-10 wires 10-bit low-delay P; lossless is
+        // refused.
         // The RDO search is CDEF-2.
         if (cfg->cdef != 1) {
             createError() = "cdef must be 0 or 1";
-            return nullptr;
-        }
-        if (hbd10 && cfg->gop_size > 1) {
-            createError() = "10-bit CDEF low-delay P is not wired (keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {

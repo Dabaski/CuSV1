@@ -312,6 +312,11 @@ $tenLdp128RestOut = & $CliPath -i $tenY4m -o $tenLdp128RestObu --gop 4 --tiles 2
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit multi-tile low-delay P restoration encode exit " + $LASTEXITCODE + ": " + ($tenLdp128RestOut -join " "))
 }
+$tenLdp128FullObu = Join-Path $scratch 'ten10_ldp128_2f_full.obu'
+$tenLdp128FullOut = & $CliPath -i $tenY4m -o $tenLdp128FullObu --gop 4 --tiles 2x2 --qp 100 --deblock --cdef --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit multi-tile low-delay P full filter chain encode exit " + $LASTEXITCODE + ": " + ($tenLdp128FullOut -join " "))
+}
 $tenExtraObus = New-Object System.Collections.Generic.List[string]
 $tenCases = @(
     @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2),
@@ -537,7 +542,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

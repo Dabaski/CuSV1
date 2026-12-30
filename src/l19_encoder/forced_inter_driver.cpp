@@ -2949,6 +2949,9 @@ std::uint32_t lowDelayPEncodeFrame10(
     l10_filters::restoration::SaverCm frameCm{};
     std::vector<entropy::RestorationUnitInfo> entUnits[3];
     const entropy::RestorationUnitInfo* entUnitPtrs[3] = {nullptr, nullptr, nullptr};
+    int frameDeblockLevels[4] = {0, 0, 0, 0};
+    int frameCdefStrength[2] = {0, 0};
+    std::vector<std::uint16_t> preFilteredY, preFilteredU, preFilteredV;
     std::vector<pipeline::cl::ClBlk> tileDecisions((std::size_t)tileCount);
     std::vector<std::vector<std::uint8_t>> tileData;
     tileData.reserve((std::size_t)tileCount);
@@ -3128,6 +3131,88 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             }
         }
     }
+    if (enc->deblock || enc->cdef) {
+        // CDEF-4d R4b-10: the 10-bit low-delay P in-loop filter chain. Deblock
+        // runs before CDEF; the pre-CDEF (deblocked) recon is snapshotted for
+        // restoration's internal stripe boundaries, matching the 8-bit
+        // low-delay and 10-bit keyframe paths.
+        std::vector<pipeline::DeblockBlockInfo> deblockBlocks;
+        const pipeline::DeblockBlockInfo* deblockBlocksPtr = nullptr;
+        if (enc->deblock && !keyframe) {
+            deblockBlocks.resize((std::size_t)tileCount);
+            for (int t = 0; t < tileCount; ++t) {
+                const auto& mi = tileDecisions[(std::size_t)t].block_mi;
+                deblockBlocks[(std::size_t)t].mode = static_cast<int>(mi.mode);
+                // encodeHbd10InterLeaf emits every 64x64 leaf as single-ref
+                // LAST with skip=0 and tx_depth=0 (the HBD leaf codes one
+                // TX_64X64 residual regardless of the 8-bit decision), so
+                // the deblock mi-grid must carry the signalled state, not
+                // the downshifted search's txDepth/skip.
+                deblockBlocks[(std::size_t)t].refFrame0 = 1;  // LAST_FRAME
+                deblockBlocks[(std::size_t)t].txDepth = 0;
+                deblockBlocks[(std::size_t)t].skip = false;
+            }
+            deblockBlocksPtr = deblockBlocks.data();
+        }
+        if (enc->deblock) {
+            constexpr int kBorder = 16;
+            const int yStrideS = W + 2 * kBorder;
+            const int cStrideS = cw + 2 * kBorder;
+            std::vector<std::uint16_t> sY((std::size_t)(H + 2 * kBorder) * yStrideS, 0);
+            std::vector<std::uint16_t> sU((std::size_t)(ch + 2 * kBorder) * cStrideS, 0);
+            std::vector<std::uint16_t> sV((std::size_t)(ch + 2 * kBorder) * cStrideS, 0);
+            for (int row = 0; row < H; ++row)
+                for (int col = 0; col < W; ++col)
+                    sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder] =
+                        reconY[(std::size_t)row * W + col];
+            if (!mono) {
+                for (int row = 0; row < ch; ++row)
+                    for (int col = 0; col < cw; ++col) {
+                        sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                            reconU[(std::size_t)row * cw + col];
+                        sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                            reconV[(std::size_t)row * cw + col];
+                    }
+            }
+            std::int32_t levels[4] = {0, 0, 0, 0};
+            if (!pipeline::applyDeblockToRecon10(
+                    sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
+                    sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
+                    sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
+                    cStrideS, baseQIdx, levels, deblockBlocksPtr, sbCols, sbRows))
+                return 0;
+            for (int row = 0; row < H; ++row)
+                for (int col = 0; col < W; ++col)
+                    reconY[(std::size_t)row * W + col] =
+                        sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder];
+            if (!mono) {
+                for (int row = 0; row < ch; ++row)
+                    for (int col = 0; col < cw; ++col) {
+                        reconU[(std::size_t)row * cw + col] =
+                            sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+                        reconV[(std::size_t)row * cw + col] =
+                            sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+                    }
+            }
+            for (int i = 0; i < 4; ++i) frameDeblockLevels[i] = levels[i];
+        }
+        if (enc->cdef) {
+            if (enc->restoration) {
+                preFilteredY.assign(reconY, reconY + (std::size_t)W * H);
+                if (!mono) {
+                    preFilteredU.assign(reconU, reconU + (std::size_t)cw * ch);
+                    preFilteredV.assign(reconV, reconV + (std::size_t)cw * ch);
+                }
+            }
+            std::int32_t strength[2] = {0, 0};
+            if (!pipeline::applyCdefToRecon10(reconY, mono ? nullptr : reconU,
+                                              mono ? nullptr : reconV, W, H, W, cw, baseQIdx,
+                                              strength, mono))
+                return 0;
+            frameCdefStrength[0] = strength[0];
+            frameCdefStrength[1] = strength[1];
+        }
+    }
     if (enc->restoration) {
         const int units = tileCount;
         std::vector<std::uint16_t> recF((std::size_t)W * H);
@@ -3163,7 +3248,10 @@ nullptr : srcUF.data(), mono ?
 nullptr : srcVF.data(),
                 W, cw, cw, W, H, &restPc, restype, frameRsi, srcUnitInfo.data(),
                 mono ?
-1 : 0)) {
+1 : 0,
+                preFilteredY.empty() ? nullptr : preFilteredY.data(),
+                preFilteredU.empty() ? nullptr : preFilteredU.data(),
+                preFilteredV.empty() ? nullptr : preFilteredV.data())) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -3326,6 +3414,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
     sc.frameRate = frameRate;
     sc.enableRestoration = 0;
     if (enc->restoration) sc.enableRestoration = 1;
+    if (enc->cdef) sc.cdefLevel = 1;
     sc.encoderBitDepth = 10;
     sc.tileColsLog2 = tileColsLog2;
     sc.tileRowsLog2 = tileRowsLog2;
@@ -3335,6 +3424,19 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
     frame.baseQIdx = baseQIdx;
     frame.refreshFrameMask = hs.refresh_frame_mask;
     frame.refreshFrameContextBackward = hs.refresh_frame_context;
+    if (enc->deblock) {
+        frame.loopFilterLevel[0] = frameDeblockLevels[0];
+        frame.loopFilterLevel[1] = frameDeblockLevels[1];
+        frame.loopFilterLevelU = frameDeblockLevels[2];
+        frame.loopFilterLevelV = frameDeblockLevels[3];
+    }
+    if (enc->cdef) {
+        frame.cdefDamping = pipeline::cdefDampingForQp(baseQIdx);
+        frame.cdefBits = 0;
+        frame.nbCdefStrengths = 1;
+        frame.cdefYStrength[0] = frameCdefStrength[0];
+        frame.cdefUVStrength[0] = frameCdefStrength[1];
+    }
     if (enc->restoration) {
         for (int p = 0; p < 3; ++p) {
             frame.restorationType[p] = frameRestType[p];

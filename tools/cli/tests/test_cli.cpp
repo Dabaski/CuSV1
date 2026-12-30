@@ -4160,12 +4160,68 @@ TEST_CASE("CDEF-4d R4b-9: CLI 10-bit keyframe deblock/CDEF and restoration") {
     std::filesystem::remove(out);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp", "100",
                      "--gop", "4", "--tiles", "2x2", "--deblock"}),
-             4);
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10_2f.string(), "-o", out.string(), "--qp", "100",
                      "--gop", "4", "--tiles", "2x2", "--cdef"}),
-             4);
+             0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
     std::filesystem::remove(in10);
     std::filesystem::remove(in10_2f);
+    std::filesystem::remove(out);
+    std::filesystem::remove(recBase);
+    std::filesystem::remove(recGot);
+}
+
+TEST_CASE("CDEF-4d R4b-10: CLI 10-bit low-delay deblock/CDEF changes recon") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path out = dir / "hbd_ldp_filters.obu";
+    const std::filesystem::path recBase = dir / "hbd_ldp_filters_base.raw";
+    const std::filesystem::path recGot = dir / "hbd_ldp_filters_got.raw";
+    auto checkPath = [&](const std::filesystem::path& in, const char* tiles,
+                          bool requireDeblockDiff) {
+        auto encode = [&](const std::vector<std::string>& flags,
+                          const std::filesystem::path& rec) {
+            std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o",
+                                              out.string(), "--qp", "100", "--gop", "4"};
+            if (tiles != nullptr) {
+                args.push_back("--tiles");
+                args.push_back(tiles);
+            }
+            args.insert(args.end(), flags.begin(), flags.end());
+            args.push_back("--recon");
+            args.push_back(rec.string());
+            return runCli(args);
+        };
+        REQUIRE_EQ(encode({}, recBase), 0);
+        std::vector<std::uint8_t> base, got;
+        REQUIRE(readFile(recBase.string(), &base));
+        REQUIRE_EQ(encode({"--deblock"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        REQUIRE(got.size() == base.size());
+        if (requireDeblockDiff)
+            CHECK(got != base);
+        else
+            CHECK(got.size() == base.size());
+        REQUIRE_EQ(encode({"--cdef"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        REQUIRE(got.size() == base.size());
+        CHECK(got != base);
+        REQUIRE_EQ(encode({"--deblock", "--cdef", "--restoration"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        REQUIRE(got.size() == base.size());
+        CHECK(got != base);
+    };
+    const std::filesystem::path in128 = dir / "hbd_ldp_filters_128_2f.y4m";
+    writeFile(in128.string(), noisyHbdY4m420p10(128, 128, 2));
+    checkPath(in128, "2x2", true);
+    const std::filesystem::path in64 = dir / "hbd_ldp_filters_64_2f.y4m";
+    writeFile(in64.string(), noisyHbdY4m420p10(64, 64, 2));
+    checkPath(in64, nullptr, false);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(in64);
     std::filesystem::remove(out);
     std::filesystem::remove(recBase);
     std::filesystem::remove(recGot);

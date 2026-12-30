@@ -127,10 +127,9 @@ typedef struct Av1GpuCfg {
      * pre-P5-3b stream byte-identical); 1 = pick the filter levels by Q
      * (pickFilterLevelByQ over the frame qindex), deblock the recon in place
      * and declare the picked levels in the frame header.
-     * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and 8-bit
-     * low-delay P (gop_size > 1), single-tile or explicit multi-tile, with
-     * width/height multiples of 64; lossless and 10-bit low-delay P are refused
-     * at create.
+     * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and low-delay P
+     * (gop_size > 1), single-tile or explicit multi-tile, with width/height
+     * multiples of 64; lossless is refused at create.
      */
     int deblock;
     /* P5 CDEF-1b additive: CDEF application on the keyframe recon. 0 = off
@@ -138,10 +137,9 @@ typedef struct Av1GpuCfg {
      * (pickCdefFromQp over the frame qindex, the reference use_qp_strength
      * path), filter the recon in place and declare the picked strength in the
      * frame header (SPS enable_cdef = 1).
-     * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and 8-bit
-     * low-delay P (gop_size > 1), single-tile or explicit multi-tile, with
-     * width/height multiples of 64; lossless and 10-bit low-delay P are refused
-     * at create.
+     * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and low-delay P
+     * (gop_size > 1), single-tile or explicit multi-tile, with width/height
+     * multiples of 64; lossless is refused at create.
      */
     int cdef;
     /* CDEF-4d R4b-2 additive: loop restoration of the keyframe recon. 0 = off

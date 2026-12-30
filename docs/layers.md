@@ -7348,7 +7348,8 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `applyDeblockToRecon8` takes optional per-64x64-tile `DeblockBlockInfo`
   (mode, refFrame0, txDepth, skip) so P-frame deblocking uses the decided
   transform depth.
-  8-bit 4:2:0 and monochrome low-delay P are supported; 10-bit remains refused.
+  8-bit 4:2:0 and monochrome low-delay P are supported; 10-bit low-delay P is
+  wired below (CDEF-4d R4b-10).
 - 10-bit keyframe deblock/CDEF (`src/l6_pipeline/deblock_apply.cpp`,
   `src/l6_pipeline/cdef_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
   `applyDeblockToRecon10` and `applyCdefToRecon10` take uint16 planes and
@@ -7357,7 +7358,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   snapshot pre-CDEF context through `restorationDriveFrameHighbd`.
   Both 10-bit keyframe encoders run deblock, CDEF and restoration in
   reference order for single/multi-tile, all-intra and monochrome frames.
-  10-bit low-delay deblock/CDEF remains refused.
+  10-bit low-delay P deblock/CDEF is wired by CDEF-4d R4b-10 (below).
+- 10-bit low-delay P deblock/CDEF (`src/l19_encoder/forced_inter_driver.cpp`,
+  `src/l6_pipeline/deblock_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `lowDelayPEncodeFrame10` runs deblock then CDEF after pass 1, snapshots the
+  deblocked recon before CDEF for restoration boundaries, feeds the filtered
+  recon into the highbd two-pass restoration drive, and writes the picked
+  deblock levels and CDEF strength into the frame header.
+  `applyDeblockToRecon10` gained the optional per-64x64-tile `DeblockBlockInfo`
+  override; the 10-bit P deblock grid uses the signalled single-ref LAST,
+  skip=0, tx_depth=0 HBD leaf state with the decided prediction mode.
+  The create refusals for 10-bit low-delay P deblock/CDEF were removed.
+  External probe over 12 cases (4:2:0 and monochrome, 64x64 single-tile through
+  192x128 3x2, 2 to 8 frames, deblock/CDEF/full chain): all enc/dec exit 0,
+  streams and recons differ from baseline, and FFmpeg/libdav1d decoded raw
+  equals encoder recon; libaom-av1 also matched recon on the 2-frame 4:2:0/mono
+  and 64x64 mono cases.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -59,9 +59,14 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
                           const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
                           int blockRows = 0);
 
-// 10-bit keyframe deblock (uint16_t planes, strides in samples).
+// 10-bit twin of applyDeblockToRecon8 (uint16_t planes, strides in samples).
+// The optional per-64x64-tile DeblockBlockInfo override supplies the decided
+// P-frame mode/ref/txDepth/skip on the low-delay P surface; nullptr keeps the
+// keyframe tree mi-grid.
 bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
-                          int height, int yStride, int cStride, int qindex,
-                          std::int32_t levelsOut[4]);
+                           int height, int yStride, int cStride, int qindex,
+                           std::int32_t levelsOut[4],
+                           const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
+                           int blockRows = 0);
 
 }  // namespace pipeline
