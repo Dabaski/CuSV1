@@ -3629,8 +3629,11 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
         std::filesystem::remove(out);
         std::filesystem::remove(in2);
     }
-    // Refusals (create errors, exit 4): lossless, non-64-aligned, 10-bit, mono.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 4);
+    // Refusals (create errors, exit 4): non-64-aligned geometry. Lossless
+    // accepts the flag and bypasses CDEF (CDEF-4d R4b-11).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
     {
         const std::filesystem::path inBad = dir / "cdef_176.y4m";
         writeFile(inBad.string(), fixtureGridY4m420(176, 144));
@@ -3869,8 +3872,11 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(outMtFull);
     std::filesystem::remove(recMtFull);
 
-    // Refusals (create errors, exit 4): same unsupported surface as --cdef.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 4);
+    // Refusals (create errors, exit 4): non-64-aligned geometry. Lossless
+    // accepts the flag and bypasses restoration (CDEF-4d R4b-11).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 0);
+    CHECK(std::filesystem::exists(out));
+    std::filesystem::remove(out);
     {
         const std::filesystem::path in2 = dir / "rest_2f.y4m";
         writeFile(in2.string(),
@@ -4223,6 +4229,71 @@ TEST_CASE("CDEF-4d R4b-10: CLI 10-bit low-delay deblock/CDEF changes recon") {
     std::filesystem::remove(in128);
     std::filesystem::remove(in64);
     std::filesystem::remove(out);
+    std::filesystem::remove(recBase);
+    std::filesystem::remove(recGot);
+}
+
+TEST_CASE("CDEF-4d R4b-11: lossless bypasses deblock/CDEF/restoration flags") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path outBase = dir / "ll_filters_base.obu";
+    const std::filesystem::path outGot = dir / "ll_filters_got.obu";
+    const std::filesystem::path recBase = dir / "ll_filters_base.raw";
+    const std::filesystem::path recGot = dir / "ll_filters_got.raw";
+    auto check = [&](const std::filesystem::path& in, const std::vector<std::string>& extra) {
+        auto encode = [&](const std::vector<std::string>& flags,
+                          const std::filesystem::path& out,
+                          const std::filesystem::path& rec) {
+            std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                                              "--lossless"};
+            args.insert(args.end(), extra.begin(), extra.end());
+            args.insert(args.end(), flags.begin(), flags.end());
+            args.push_back("--recon");
+            args.push_back(rec.string());
+            return runCli(args);
+        };
+        REQUIRE_EQ(encode({}, outBase, recBase), 0);
+        REQUIRE_EQ(encode({"--deblock", "--cdef", "--restoration"}, outGot, recGot), 0);
+        std::vector<std::uint8_t> base, got, baseOut, gotOut;
+        REQUIRE(readFile(recBase.string(), &base));
+        REQUIRE(readFile(recGot.string(), &got));
+        CHECK(got == base);
+        CHECK(!base.empty());
+        REQUIRE(readFile(outBase.string(), &baseOut));
+        REQUIRE(readFile(outGot.string(), &gotOut));
+        CHECK(!baseOut.empty());
+        CHECK(!gotOut.empty());
+    };
+    const std::filesystem::path inKf = dir / "ll_filters_kf_128.y4m";
+    writeFile(inKf.string(), fixtureGridY4m420(128, 128));
+    check(inKf, {});
+    check(inKf, {"--tiles", "2x1"});
+    const std::filesystem::path inHbd = dir / "ll_filters_hbd_128.y4m";
+    writeFile(inHbd.string(), noisyHbdY4m420p10(128, 128));
+    check(inHbd, {});
+    const std::filesystem::path in176 = dir / "ll_filters_176x144.y4m";
+    writeFile(in176.string(), fixtureGridY4m420(176, 144));
+    check(in176, {});
+    const std::filesystem::path inHbd176 = dir / "ll_filters_hbd_176x144.y4m";
+    writeFile(inHbd176.string(), noisyHbdY4m420p10(176, 144));
+    check(inHbd176, {});
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    const std::filesystem::path inLdp = dir / "ll_filters_ldp_64.y4m";
+    writeFile(inLdp.string(),
+              makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {ys[0], ys[1]},
+                         {us[0], us[1]}, {vs[0], vs[1]}));
+    check(inLdp, {"--gop", "4"});
+    const std::filesystem::path inHbdLdp = dir / "ll_filters_hbd_ldp_64.y4m";
+    writeFile(inHbdLdp.string(), noisyHbdY4m420p10(64, 64, 2));
+    check(inHbdLdp, {"--gop", "4"});
+    std::filesystem::remove(inKf);
+    std::filesystem::remove(inHbd);
+    std::filesystem::remove(in176);
+    std::filesystem::remove(inHbd176);
+    std::filesystem::remove(inLdp);
+    std::filesystem::remove(inHbdLdp);
+    std::filesystem::remove(outBase);
+    std::filesystem::remove(outGot);
     std::filesystem::remove(recBase);
     std::filesystem::remove(recGot);
 }

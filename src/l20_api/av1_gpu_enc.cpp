@@ -593,7 +593,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     // the restoration coefficients are emitted. The final recon is the
     // restoration-FILTERED recon (the decoder applies the same filter to its
     // decode of the unfiltered recon, so encoder recon == decoder recon).
-    if (enc->cfg.restoration) {
+    if (!lossless && enc->cfg.restoration) {
         // Pass 1: build the recon, no emission (a scratch writer is unused).
         {
             std::vector<std::uint8_t> scratch((std::size_t)W * H * 8 + 65536, 0);
@@ -773,8 +773,8 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     }
     // P5-3b: deblock the generic-grid recon when requested (the uniform
     // 64x64 NONE-leaf grid holds for every multiple-of-64 geometry).
-    if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
-    if (enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
+    if (!lossless && enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+    if (!lossless && enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
     return true;
 }
 
@@ -898,9 +898,11 @@ nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
         monochrome ?
 1 : 0);
     std::vector<std::uint16_t> preFilteredY, preFilteredU, preFilteredV;
-    if (enc->cfg.deblock && !keyframeDeblock10(enc, recY.data(), recU.data(), recV.data()))
+    const bool lossless10 = enc->effQ == 0;
+    if (!lossless10 && enc->cfg.deblock &&
+        !keyframeDeblock10(enc, recY.data(), recU.data(), recV.data()))
         return false;
-    if (enc->cfg.cdef) {
+    if (!lossless10 && enc->cfg.cdef) {
         if (enc->cfg.restoration) {
             preFilteredY = recY;
             preFilteredU = recU;
@@ -908,7 +910,7 @@ nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
         }
         if (!keyframeCdef10(enc, recY.data(), recU.data(), recV.data())) return false;
     }
-    if (enc->cfg.restoration) {
+    if (!lossless10 && enc->cfg.restoration) {
         const int restUnits = (W / 64) * (H / 64);
         l10_filters::restoration_pick::RestSegPcs restPc{};
         std::int32_t restype[3] = {0, 0, 0};
@@ -1119,9 +1121,11 @@ nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
     };
 
     if (!encodeTiles(nullptr, nullptr, true)) return false;
-    if (enc->cfg.deblock && !keyframeDeblock10(enc, recY.data(), recU.data(), recV.data()))
+    const bool lossless10 = enc->effQ == 0;
+    if (!lossless10 && enc->cfg.deblock &&
+        !keyframeDeblock10(enc, recY.data(), recU.data(), recV.data()))
         return false;
-    if (enc->cfg.cdef) {
+    if (!lossless10 && enc->cfg.cdef) {
         if (enc->cfg.restoration) {
             preFilteredY = recY;
             preFilteredU = recU;
@@ -1129,7 +1133,7 @@ nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
         }
         if (!keyframeCdef10(enc, recY.data(), recU.data(), recV.data())) return false;
     }
-    if (enc->cfg.restoration) {
+    if (!lossless10 && enc->cfg.restoration) {
         const int restUnits = (W / 64) * (H / 64);
         l10_filters::restoration_pick::RestSegPcs restPc{};
         std::int32_t restype[3] = {0, 0, 0};
@@ -1260,7 +1264,8 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
         losslessFlag);
     if (leaves != leafCount) return false;
-    const bool preRestorationFilters = enc->cfg.deblock != 0 || enc->cfg.cdef != 0;
+    const bool preRestorationFilters =
+        !losslessFlag && (enc->cfg.deblock != 0 || enc->cfg.cdef != 0);
     std::vector<std::uint8_t> preFilteredY, preFilteredU, preFilteredV;
     if (preRestorationFilters) {
         enc->reconY.resize((std::size_t)W * H);
@@ -1282,7 +1287,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             if (!cdefApplyEnc(enc)) return false;
         }
     }
-    if (enc->cfg.restoration) {
+    if (!losslessFlag && enc->cfg.restoration) {
         const int restUnits = (W / 64) * (H / 64);
         std::vector<std::uint8_t> recBuf((std::size_t)W * H);
         std::vector<std::uint8_t> recUBuf((std::size_t)cw * ch);
@@ -1650,14 +1655,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->deblock != 0) {
         // P5-3b: deblock is the 8-bit and 10-bit keyframe and low-delay P
         // surface (4:2:0 or monochrome), width/height multiples of 64,
-        // single-tile and multi-tile, not lossless (CDEF-4d R4b-10 wires
-        // 10-bit low-delay P).
+        // single-tile and multi-tile (CDEF-4d R4b-10 wires 10-bit low-delay
+        // P). Lossless frames accept the flag but bypass deblock: the
+        // reference disables dlf_ctrls when coded_lossless
+        // (md_config_process.c:1035-1044) and the header writer omits the
+        // loop-filter params.
         if (cfg->deblock != 1) {
             createError() = "deblock must be 0 or 1";
-            return nullptr;
-        }
-        if (cfg->qp == 0) {
-            createError() = "deblock lossless is not wired (P5-3b qindex 1..255)";
             return nullptr;
         }
         if (!pipeline::keyframeGridGeometryValid(cfg->width, cfg->height, nullptr)) {
@@ -1671,18 +1675,16 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // P5 CDEF-1b: CDEF is the 64-aligned 8-bit and 10-bit keyframe and
         // low-delay P surface (4:2:0 or monochrome; the uniform dlist is exact
         // for full 64x64 filter blocks with no skip), single-tile and
-        // multi-tile. CDEF-4d R4b-10 wires 10-bit low-delay P; lossless is
-        // refused.
+        // multi-tile. CDEF-4d R4b-10 wires 10-bit low-delay P. Lossless frames
+        // accept the flag but bypass CDEF: the reference clears cdef_level
+        // when coded_lossless (md_config_process.c:1035-1044), so the
+        // 64-alignment check applies only to lossy frames (R4b-11).
         // The RDO search is CDEF-2.
         if (cfg->cdef != 1) {
             createError() = "cdef must be 0 or 1";
             return nullptr;
         }
-        if (cfg->qp == 0) {
-            createError() = "CDEF lossless is not wired (P5 CDEF-1b qindex 1..255)";
-            return nullptr;
-        }
-        if ((cfg->width & 63) != 0 || (cfg->height & 63) != 0) {
+        if (cfg->qp != 0 && ((cfg->width & 63) != 0 || (cfg->height & 63) != 0)) {
             createError() =
                 "CDEF requires width/height multiples of 64 (the uniform-dlist apply is exact "
                 "for full 64x64 filter blocks; partial-edge geometries are a named follow-up)";
@@ -1694,16 +1696,16 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
         // low-delay P surface (R8/R9, keyframe + P frames). Multi-tile
         // keyframes, all-intra frames and low-delay P frames are supported.
-        // Lossless / non-64-multiples remain refused (named).
+        // Lossless frames accept the flag but bypass restoration: the reference
+        // clears the frame-level enable_restoration when all_lossless
+        // (md_config_process.c:1046-1048) and the header writer omits the
+        // restoration mode. The 64-alignment check applies only to lossy
+        // frames (R4b-11); non-64-multiples remain refused there (named).
         if (cfg->restoration != 1) {
             createError() = "restoration must be 0 or 1";
             return nullptr;
         }
-        if (cfg->qp == 0) {
-            createError() = "restoration lossless is not wired (CDEF-4d R4b-2 qindex 1..255)";
-            return nullptr;
-        }
-        if ((cfg->width & 63) != 0 || (cfg->height & 63) != 0) {
+        if (cfg->qp != 0 && ((cfg->width & 63) != 0 || (cfg->height & 63) != 0)) {
             createError() =
                 "restoration requires width/height multiples of 64 (the 64x64 restoration unit "
                 "grid is exact for the uniform NONE-leaf grid; partial-edge geometries are a "

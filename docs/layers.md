@@ -7374,6 +7374,21 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   streams and recons differ from baseline, and FFmpeg/libdav1d decoded raw
   equals encoder recon; libaom-av1 also matched recon on the 2-frame 4:2:0/mono
   and 64x64 mono cases.
+- Lossless filter combinations (CDEF-4d R4b-11, 2026-12-30)
+  (`src/l20_api/av1_gpu_enc.cpp`, `src/l19_encoder/forced_inter_driver.cpp`):
+  lossless frames accept the `--deblock`, `--cdef` and `--restoration` flags and
+  bypass the filters, matching the reference's `coded_lossless`/`all_lossless`
+  gates (`md_config_process.c:1035-1048`); the frame header writer omits the
+  loop-filter/CDEF/restoration syntax in those cases. Every keyframe and
+  low-delay encode path guards filter application with `qp != 0`. The create
+  refusals for lossless filter flags were removed, and the cdef/restoration
+  64-alignment check now applies only to lossy frames (qp != 0). External probe over 17
+  lossless cases (8/10-bit keyframe and low-delay P, 4:2:0 and monochrome,
+  single/multi-tile, partial-edge 176x144, full chain and
+  single-flag/restoration-only arms): all
+  enc/dec exit 0, recon equals source, and FFmpeg/libdav1d and libaom-av1
+  decoded raw equals recon/source. FFmpeg acceptance includes
+  `ldp128_lossless_filters.obu` and `ten10_ldp128_2f_lossless_filters.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

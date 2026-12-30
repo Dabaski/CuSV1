@@ -2167,7 +2167,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             tileData.emplace_back(enc->tileBuf.begin(), enc->tileBuf.begin() + wTile.pos);
         }
     }
-    if (enc->deblock || enc->cdef) {
+    if ((enc->deblock || enc->cdef) && baseQIdx != 0) {
         std::vector<std::uint8_t> fltY((std::size_t)W * H);
         std::vector<std::uint8_t> fltU((std::size_t)cw * ch);
         std::vector<std::uint8_t> fltV((std::size_t)cw * ch);
@@ -2214,7 +2214,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 reconV->at(c, r) = fltV[(std::size_t)r * cw + c];
             }
     }
-    if (enc->restoration) {
+    if (enc->restoration && baseQIdx != 0) {
         const int units = tileCount;
         std::vector<std::uint8_t> recF((std::size_t)W * H), recUF((std::size_t)cw * ch),
             recVF((std::size_t)cw * ch);
@@ -2569,7 +2569,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                 &naWV, 1, baseQIdx == 0 ?
 1
                                                                    : 0);
-        } else if (enc->restoration) {
+        } else if (baseQIdx != 0 && enc->restoration) {
             // CDEF-4d R8: two-pass restoration (mirrors the single-frame path's
             // orchestration): pass 1 builds the unfiltered recon via the pinned
             // walk (emission scratch, discarded), the restoration drive filters
@@ -2708,7 +2708,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
             result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
             result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
         }
-        if (enc->restoration) {
+        if (baseQIdx != 0 && enc->restoration) {
             // CDEF-4d R9b: two-pass restoration for the P frame (mirrors the
             // keyframe arm). Pass 1 emits the unfiltered recon into scratch and
             // resets inter CDFs to default; only its reconstructed pixels feed
@@ -3131,7 +3131,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             }
         }
     }
-    if (enc->deblock || enc->cdef) {
+    if ((enc->deblock || enc->cdef) && baseQIdx != 0) {
         // CDEF-4d R4b-10: the 10-bit low-delay P in-loop filter chain. Deblock
         // runs before CDEF; the pre-CDEF (deblocked) recon is snapshotted for
         // restoration's internal stripe boundaries, matching the 8-bit
@@ -3213,7 +3213,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             frameCdefStrength[1] = strength[1];
         }
     }
-    if (enc->restoration) {
+    if (enc->restoration && baseQIdx != 0) {
         const int units = tileCount;
         std::vector<std::uint16_t> recF((std::size_t)W * H);
         std::vector<std::uint16_t> recUF((std::size_t)cw * ch);

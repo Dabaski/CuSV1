@@ -129,7 +129,8 @@ typedef struct Av1GpuCfg {
      * and declare the picked levels in the frame header.
      * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and low-delay P
      * (gop_size > 1), single-tile or explicit multi-tile, with width/height
-     * multiples of 64; lossless is refused at create.
+     * multiples of 64. Lossless frames accept the flag and bypass deblock
+     * (coded_lossless disables DLF in the reference).
      */
     int deblock;
     /* P5 CDEF-1b additive: CDEF application on the keyframe recon. 0 = off
@@ -139,7 +140,8 @@ typedef struct Av1GpuCfg {
      * frame header (SPS enable_cdef = 1).
      * 8/10-bit 4:2:0 or monochrome keyframes (gop_size 1 or 0) and low-delay P
      * (gop_size > 1), single-tile or explicit multi-tile, with width/height
-     * multiples of 64; lossless is refused at create.
+     * multiples of 64. Lossless frames accept the flag and bypass CDEF
+     * (coded_lossless disables CDEF in the reference).
      */
     int cdef;
     /* CDEF-4d R4b-2 additive: loop restoration of the keyframe recon. 0 = off
@@ -154,7 +156,8 @@ typedef struct Av1GpuCfg {
      * low-delay P grids), with width/height multiples of 64.
      * The 10-bit search uses 8-bit downshifted planes and applies the selected
      * coefficients to the 10-bit recon.
-     * Lossless restoration is refused at create.
+     * Lossless frames accept the flag and bypass restoration (all_lossless
+     * disables frame-level restoration in the reference).
      */
     int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's
