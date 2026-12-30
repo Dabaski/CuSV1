@@ -50,6 +50,7 @@ pointer. Nothing here is required reading except the first two files.
 | [fate_validation_matrix_2026-12-27.md](fate_validation_matrix_2026-12-27.md) | Proposed official FATE sample regression matrix for native `av1_gpu`; separate from AV1 specification conformance, with provenance/hashes and feasibility smoke results. |
 | [ffmpeg_benchmarks_2026-12-27.md](ffmpeg_benchmarks_2026-12-27.md) | `-benchmark` fps/runtime measurements for the native FFmpeg `av1_gpu` adapter on complete multi-frame FATE clips. |
 | [ffmpeg_b5_b6_2026-12-29.md](ffmpeg_b5_b6_2026-12-29.md) | B5/B6 closure evidence: full FATE run and no-GPU-CI finding, ptxas -v resource report for all 16 kernel sources, and 33 real-clip FFmpeg benchmark rows. |
+| [checkpoint1_evidence_2026-12-29.md](checkpoint1_evidence_2026-12-29.md) | Consolidated Checkpoint 1 evidence summary for 8-bit and 10-bit keyframes, lossless/lossy, multi-tile, multi-frame and generalized low-delay P, plus the remaining gaps (10-bit low-delay P, multi-tile restoration). |
 | [cuport_design_2026-12-22.md](cuport_design_2026-12-22.md) | Design for CuPort, the automated source-to-source porting generator for CuSV1; see the expansion record for what exists now. |
 | [cuport_m1_2026-12-22.md](cuport_m1_2026-12-22.md) | M1 record: the CuPort reference-function inventory + classification engine as implemented. |
 | [cuport_expansion_2026-12-25.md](cuport_expansion_2026-12-25.md) | Record: M4 CUDA candidates, M5 hybrid candidates, M6 ledger audit, parity pipeline (working-tree slice, not committed). |
