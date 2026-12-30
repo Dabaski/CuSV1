@@ -1988,7 +1988,8 @@ TEST_CASE("P4-6 F1: low-delay P supports multi-tile 64x64 grids") {
         int tileRows;
     };
     static const Cell cells[] = {{128, 128, 0, 0}, {128, 128, 1, 1}, {128, 64, 0, 0},
-                                  {64, 128, 0, 0}, {256, 128, 0, 0}, {192, 128, 0, 0}};
+                                  {64, 128, 0, 0}, {256, 128, 0, 0}, {192, 128, 0, 0},
+                                  {192, 128, 2, 1}};
     for (const Cell& c : cells) {
         CAPTURE(c.W);
         CAPTURE(c.H);
