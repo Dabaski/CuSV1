@@ -51,15 +51,16 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 // surface does not carry them yet).
 // levelsOut receives filterLevel[4] = {Y0, Y1, U, V} for the frame header.
 // Returns false on a null/out-of-range argument. 4:2:0, 4:4:4 (trailing
-// chroma444 = 1: full-size U/V planes, chroma subsampling 0/0) or monochrome
-// (dummy chroma scratch may be supplied for monochrome, whose output is
-// ignored).
+// chroma444 = 1: full-size U/V planes, chroma subsampling 0/0), 4:2:2
+// (trailing chroma422 = 1: half-width/full-height U/V planes, subsampling
+// 1/0) or monochrome (dummy chroma scratch may be supplied for monochrome,
+// whose output is ignored).
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],
                           const l10_filters::deblock::DlfWalls* meSkipWalls = nullptr,
                           const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
-                          int blockRows = 0, int chroma444 = 0);
+                          int blockRows = 0, int chroma444 = 0, int chroma422 = 0);
 
 // 10-bit twin of applyDeblockToRecon8 (uint16_t planes, strides in samples).
 // The optional per-64x64-tile DeblockBlockInfo override supplies the decided
@@ -69,6 +70,6 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
                            int height, int yStride, int cStride, int qindex,
                            std::int32_t levelsOut[4],
                            const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
-                           int blockRows = 0, int chroma444 = 0);
+                           int blockRows = 0, int chroma444 = 0, int chroma422 = 0);
 
 }  // namespace pipeline

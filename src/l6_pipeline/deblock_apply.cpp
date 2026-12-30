@@ -64,7 +64,7 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
                           std::int32_t levelsOut[4],
                           const l10_filters::deblock::DlfWalls* meSkipWalls,
                           const DeblockBlockInfo* blocks, int blockCols, int blockRows,
-                          int chroma444) {
+                          int chroma444, int chroma422) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
@@ -160,7 +160,7 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     ctx.frameHeight = height;
     ctx.encoderBitDepth = 8;
     ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
-    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1;
 
     std::uint8_t* bufs[3] = {y, u, v};
     int strides[3] = {yStride, cStride, cStride};
@@ -172,7 +172,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
                            int height, int yStride, int cStride, int qindex,
                            std::int32_t levelsOut[4],
                            const DeblockBlockInfo* blocks, int blockCols, int blockRows,
-                           int chroma444) {
+                           int chroma444, int chroma422) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
@@ -251,7 +251,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
     ctx.frameHeight = height;
     ctx.encoderBitDepth = 10;
     ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
-    ctx.chromaSubsamplingY = chroma444 ? 0 : 1;
+    ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1;
 
     std::uint8_t* bufs[3] = {reinterpret_cast<std::uint8_t*>(y),
                               reinterpret_cast<std::uint8_t*>(u),

@@ -412,8 +412,9 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
 static bool deblockEncRecon(Av1GpuEnc* enc) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     constexpr int kBorder = 16;
     const int yStrideS = W + 2 * kBorder;
@@ -439,7 +440,8 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
             sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS, cStrideS,
-            enc->cfg.qp, levels, nullptr, nullptr, 0, 0, chroma444 ? 1 : 0))
+        enc->cfg.qp, levels, nullptr, nullptr, 0, 0, chroma444 ? 1 : 0,
+        chroma422 ? 1 : 0))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -804,8 +806,9 @@ static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u
                               std::uint16_t* v) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
-    const int ch = chroma444 ? H : H / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
     const bool monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
     constexpr int kBorder = 16;
     const int yStrideS = W + 2 * kBorder;
@@ -831,7 +834,8 @@ static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u
             sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
-            cStrideS, enc->cfg.qp, levels, nullptr, 0, 0, chroma444 ? 1 : 0))
+        cStrideS, enc->cfg.qp, levels, nullptr, 0, 0, chroma444 ? 1 : 0,
+        chroma422 ? 1 : 0))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -1649,8 +1653,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 createError() = "4:2:2 lossy keyframes require width/height multiples of 64 (lossless covers the partial-edge grid)";
                 return nullptr;
             }
-            if (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0) {
-                createError() = "4:2:2 in-loop filters are not wired yet (lossy 4:2:2 keyframes only)";
+            if (cfg->cdef != 0 || cfg->restoration != 0) {
+                createError() = "4:2:2 CDEF/restoration are not wired yet (lossy 4:2:2 keyframes: deblock only)";
                 return nullptr;
             }
         }

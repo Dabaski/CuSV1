@@ -7693,6 +7693,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   2x2; 128x128 2f q200 2x1): FFmpeg/libdav1d and libaom-av1 decode raw
   yuv422p10le equal to encoder recon. FFmpeg acceptance includes
   `y422p10_lossy_128_2f.obu` and `y422p10_mt_lossy_128_2f.obu`.
+- 8-bit and 10-bit 4:2:2 deblock on lossy keyframes (4:2:2 slice 7,
+  2026-12-30) (`src/l6_pipeline/deblock_apply.h`,
+  `src/l6_pipeline/deblock_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `applyDeblockToRecon8`/`applyDeblockToRecon10` gained a trailing
+  `chroma422` flag and set `ctx.chromaSubsamplingY` to 0 for 4:2:2 (the
+  driver already parameterized chroma planes through its subsampling
+  fields). `deblockEncRecon` and `keyframeDeblock10` derive full-height
+  chroma for 4:2:2 and pass the flag. Create allows `--deblock` for
+  lossy 4:2:2 at 64-multiple dims and refuses only CDEF/restoration
+  ("4:2:2 CDEF/restoration are not wired yet (lossy 4:2:2 keyframes:
+  deblock only)"). External probe over 10 deblock cases (8/10-bit for
+  64x64 1f q200, 128x128 2f q100, 128x128 2f q200 2x1, 192x128 1f q100,
+  256x128 2f q200 2x2): FFmpeg/libdav1d and libaom-av1 decode raw
+  yuv422p/yuv422p10le equal to deblocked encoder recon. FFmpeg
+  acceptance includes `y422_deblock_128_2f.obu` and
+  `y422p10_deblock_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
