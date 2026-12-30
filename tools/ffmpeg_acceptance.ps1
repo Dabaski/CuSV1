@@ -270,6 +270,18 @@ $tenTilesLosslessOut = & $CliPath -i $tenY4m -o $tenTilesLosslessObu --tiles 2x1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit lossless multi-tile encode exit " + $LASTEXITCODE + ": " + ($tenTilesLosslessOut -join " "))
 }
+$tenLdpY4m = Join-Path $scratch 'ten10_ldp64_4f.y4m'
+Write-TenBitY4m $tenLdpY4m 64 64 4
+$tenLdpObu = Join-Path $scratch 'ten10_ldp64_4f.obu'
+$tenLdpOut = & $CliPath -i $tenLdpY4m -o $tenLdpObu --gop 4 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit low-delay P encode exit " + $LASTEXITCODE + ": " + ($tenLdpOut -join " "))
+}
+$tenLdpLlObu = Join-Path $scratch 'ten10_ldp64_4f_lossless.obu'
+$tenLdpLlOut = & $CliPath -i $tenLdpY4m -o $tenLdpLlObu --gop 4 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit lossless low-delay P encode exit " + $LASTEXITCODE + ": " + ($tenLdpLlOut -join " "))
+}
 $tenExtraObus = New-Object System.Collections.Generic.List[string]
 $tenCases = @(
     @(64, 64, 1), @(64, 64, 2), @(128, 64, 1), @(256, 128, 1), @(256, 128, 2),
@@ -466,7 +478,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBigRestObu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

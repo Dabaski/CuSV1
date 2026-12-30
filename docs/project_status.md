@@ -81,6 +81,11 @@ The multi-tile test includes a 128x128 restoration cell; CLI 128x128 4-frame `--
 - Checkpoint 1 all-intra multi-frame restoration (2026-12-29): `emitAllIntraFrame` now copies the restoration type/unit-size header fields, the generic keyframe restoration path converts all `3*units` unit infos from the multi-unit `restorationDriveFrame` and constructs `KeyframeRestorationState` directly, and the gop_size==0 restoration create refusal was removed.
 This also fixes single-frame restoration frames larger than 64x64.
 New test `P4-6 F0: all-intra multi-frame restoration encodes` passes 1 case / 9 assertions; CLI 128x128 single-frame restoration decoded raw equals recon (24,576 bytes) and 4-frame all-intra restoration decoded raw equals recon (98,304 bytes); full av1_cli_tests 54/54 cases, 949,198 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,880 assertions; full av1_l10_filters_tests 533/533 cases, 144,604 assertions; full Release CTest 25/25 in 208.61 s; full Debug ASan CTest 25/25 in 811.20 s.
+- Checkpoint 1 10-bit low-delay P (2026-12-29): added `lowDelayPEncodeFrame10` and `pipeline::encodeFrameInterHbd10Q`.
+The HBD path performs inter prediction through the existing `interPredictAdapter` with `is_16bit=1`/bit depth 10, HBD TX_64X64 luma and TX_32X32 chroma residual coding, and a lossless HBD 4x4 WHT branch; 16-bit reference planes carry the prior reconstruction.
+`av1_gpu_enc_create` accepts 10-bit low-delay P at 64x64, and `emitLowDelayFrame` loads LE 10-bit input and returns 16-bit recon.
+P mode/MV selection currently runs the existing 8-bit decision on downshifted planes (named limitation; HBD full-RD decision remains open).
+New test `P4-10: C ABI 10-bit low-delay P session encodes` passes 1 case / 95 assertions for qp0 and qp100; CLI 64x64 4-frame qp100 and lossless streams decode byte-identically to encoder recon/source; FFmpeg acceptance includes `ten10_ldp64_4f.obu` and `ten10_ldp64_4f_lossless.obu`; full av1_cli_tests 55/55 cases, 949,293 assertions; full av1_l6_pipeline_tests 573/573 cases, 1,236,880 assertions; full Release CTest 25/25 in 210.80 s; full Debug ASan CTest 25/25 in 811.35 s.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-4:2:0 low-delay P formats remain unsupported; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 

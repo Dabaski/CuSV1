@@ -449,6 +449,17 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
 // (non-null required). Emits nothing when w/fc are null (recon still
 // produced). Does not refactor encodeFrameChromaQ.
 struct InterSearchedMultiRefPlan;
+void encodeFrameInterHbd10Q(
+    const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
+    const std::uint16_t* refY, std::uint32_t refStrideY,
+    const std::uint16_t* refU, std::uint32_t refStrideU,
+    const std::uint16_t* refV, std::uint32_t refStrideV,
+    std::uint16_t* reconY, std::uint16_t* reconU, std::uint16_t* reconV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome);
+
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
                        const pixels::Plane& refU, const pixels::Plane& refV,

@@ -249,7 +249,7 @@ Native CuSV1 `av1_gpu` software inputs, as implemented in
 | CuSV1 native input | Status |
 |---|---|
 | `yuv420p` | supported (8-bit software frames) |
-| `yuv420p10le` | supported for single-frame keyframes and all-intra multi-frame (`-g 0`); 10-bit low-delay P refused |
+| `yuv420p10le` | supported for single-frame keyframes, all-intra multi-frame (`-g 0`) and 64x64 low-delay P (2026-12-29); larger 10-bit low-delay P refused |
 | `gray` | supported (8-bit monochrome software frames) |
 | `AV_PIX_FMT_CUDA` | accepted by the adapter via FFmpeg `hwupload_cuda`; current adapter transfers to host with `av_hwframe_transfer_data` (not zero-copy) |
 

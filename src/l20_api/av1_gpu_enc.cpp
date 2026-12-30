@@ -316,6 +316,52 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         }
         enc->rcLastQIdx = frameQIdx;
     }
+    if (enc->cfg.bit_depth == 10) {
+        const bool mono = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
+        std::vector<std::uint16_t> srcY16((std::size_t)W * H);
+        std::vector<std::uint16_t> srcU16((std::size_t)(W / 2) * (H / 2));
+        std::vector<std::uint16_t> srcV16((std::size_t)(W / 2) * (H / 2));
+        for (int row = 0; row < H; ++row)
+            for (int col = 0; col < W; ++col) {
+                const std::size_t off = (std::size_t)row * ys + (std::size_t)col * 2;
+                srcY16[(std::size_t)row * W + col] =
+                    (std::uint16_t)(y[off] | ((std::uint16_t)y[off + 1] << 8));
+            }
+        if (!mono) {
+            for (int row = 0; row < H / 2; ++row)
+                for (int col = 0; col < W / 2; ++col) {
+                    const std::size_t offU = (std::size_t)row * us + (std::size_t)col * 2;
+                    const std::size_t offV = (std::size_t)row * vs + (std::size_t)col * 2;
+                    srcU16[(std::size_t)row * (W / 2) + col] =
+                        (std::uint16_t)(u[offU] | ((std::uint16_t)u[offU + 1] << 8));
+                    srcV16[(std::size_t)row * (W / 2) + col] =
+                        (std::uint16_t)(v[offV] | ((std::uint16_t)v[offV + 1] << 8));
+                }
+        }
+        std::vector<std::uint16_t> recY16((std::size_t)W * H, 0);
+        std::vector<std::uint16_t> recU16((std::size_t)(W / 2) * (H / 2), 0);
+        std::vector<std::uint16_t> recV16((std::size_t)(W / 2) * (H / 2), 0);
+        const std::uint32_t n10 = l19_encoder::lowDelayPEncodeFrame10(
+            enc->lowDelay, srcY16.data(), mono ?
+nullptr : srcU16.data(),
+            mono ?
+nullptr : srcV16.data(), out.data(), static_cast<std::uint32_t>(out.size()),
+            recY16.data(), mono ?
+nullptr : recU16.data(), mono ?
+nullptr : recV16.data(), &dec,
+            frameQIdx, frameLambda, fps,
+            enc->cfg.max_width > 0 ?
+enc->cfg.max_width : enc->cfg.width,
+            enc->cfg.max_height > 0 ?
+enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
+        if (n10 == 0 || n10 > out.size()) return false;
+        out.resize(n10);
+        enc->reconY16 = std::move(recY16);
+        enc->reconU16 = std::move(recU16);
+        enc->reconV16 = std::move(recV16);
+        enc->pending.push_back({std::move(out), pts});
+        return true;
+    }
     const std::uint32_t n = l19_encoder::lowDelayPEncodeFrame(
         enc->lowDelay, srcY, srcU, srcV, out.data(), static_cast<std::uint32_t>(out.size()),
         &recY, &recU, &recV, &dec, frameQIdx, frameLambda, fps,
@@ -1046,7 +1092,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (hbd10) {
         // P4-10a: 10-bit MAIN 4:2:0 or monochrome keyframe walk (HBD
         // prediction/transform/quant/emission/recon) on the generic grid
-        // (64x64 and 16x16 leaves); low-delay P is not wired; all-intra
+        // (64x64 and 16x16 leaves); 10-bit low-delay P is 64x64 only; all-intra
         // multi-frame (gop_size == 0)
         // reuses the generic multi-frame TU assembly.
         if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
@@ -1054,8 +1100,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "10-bit keyframe walk requires a valid generic keyframe grid geometry";
             return nullptr;
         }
-        if (cfg->gop_size > 1) {
-            createError() = "10-bit low-delay P is not wired (P4-10a: single keyframe or all-intra)";
+        if (cfg->gop_size > 1 && (cfg->width != 64 || cfg->height != 64)) {
+            createError() = "10-bit low-delay P supports the 64x64 fixture only";
             return nullptr;
         }
         if ((cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) &&
@@ -1411,7 +1457,8 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
                                                      enc->cfg.restoration != 0,
                                                      enc->cfg.width, enc->cfg.height,
-                                                     enc->cfg.chroma == AV1_GPU_CHROMA_MONO);
+                                                     enc->cfg.chroma == AV1_GPU_CHROMA_MONO,
+                                                     enc->cfg.bit_depth == 10);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

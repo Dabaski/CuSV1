@@ -3939,6 +3939,268 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
 // the committed color artifacts). The skeleton mirrors encodeFrameChromaQ;
 // the intra predictor/decision is replaced by the cl::InterPredictionFn call
 // and the intra symbol block by the forced inter symbol block (inter_emission.h).
+// Lossless 4x4 HBD inter TU emission (inter prediction already in recon).
+static void emitHbdLosslessInter4x4TU(const std::uint16_t* src, int srcStride,
+                                       std::uint16_t* recon, int reconStride, int sx, int sy,
+                                       int miRow, int miCol, entropy::BlockSize bsize,
+                                       entropy::ComponentType comp,
+                                       entropy::DcSignLevelCoeffNa* na, int planeMiCols,
+                                       int planeMiRows, entropy::AomWriter* w,
+                                       entropy::EcFrameContext* fc,
+                                       const std::int16_t scan4[16]) {
+    std::uint16_t pred[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) pred[y * 4 + x] = recon[(sy + y) * reconStride + sx + x];
+    std::int16_t res[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            const int i = y * 4 + x;
+            res[i] = static_cast<std::int16_t>(
+                src[(sy + y) * srcStride + sx + x] - pred[i]);
+        }
+    std::int32_t levels[16];
+    const int eob = losslessTx4x4(res, levels);
+    if (w && fc) {
+        entropy::writeBlockCoeffs(w, fc, na, levels, scan4, entropy::TX_4X4, bsize, eob, miRow,
+                                    miCol, 1, entropy::DC_PRED, comp, entropy::DCT_DCT, 0, 0,
+                                    planeMiCols, planeMiRows);
+    }
+    if (eob <= 0) {
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                recon[(sy + y) * reconStride + sx + x] = pred[y * 4 + x];
+        return;
+    }
+    std::int32_t dq[16];
+    for (int k = 0; k < 16; ++k) dq[k] = levels[k] * 4;
+    std::uint16_t dstR[16], dstW[16];
+    for (int k = 0; k < 16; ++k) dstR[k] = pred[k];
+    if (eob > 1)
+        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, 10);
+    else
+        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, 10);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            recon[(sy + y) * reconStride + sx + x] = dstW[y * 4 + x];
+}
+
+// 10-bit single-64x64 inter leaf: HBD prediction, searched inter symbols,
+// TX_64X64 luma and TX_32X32 chroma HBD residual/recon.
+static bool encodeHbd10InterLeaf(
+    const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
+    const std::uint16_t* refY, std::uint32_t refStrideY,
+    const std::uint16_t* refU, std::uint32_t refStrideU,
+    const std::uint16_t* refV, std::uint32_t refStrideV,
+    std::uint16_t* reconY, std::uint16_t* reconU, std::uint16_t* reconV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome) {
+    if (srcY == nullptr || refY == nullptr || reconY == nullptr ||
+        interPredictionFn == nullptr || searchedDecision == nullptr || w == nullptr ||
+        fc == nullptr) {
+        return false;
+    }
+    if (!monochrome && (srcU == nullptr || srcV == nullptr || reconU == nullptr ||
+                         reconV == nullptr)) {
+        return false;
+    }
+    if (!keepCdfState) entropy::initDefaultEcFrameContext(fc, qindex);
+    interCdfBeginFrame(keepCdfState ?
+1 : 0);
+    entropy::odEcEncReset(&w->ec);
+    w->allow_update_cdf = 1;
+    w->pos = 0;
+
+    cl::ClPcs pcs{};
+    pcs.aligned_width = 64;
+    pcs.aligned_height = 64;
+    pcs.sb_size = 64;
+    cl::ClEdCtx ed{};
+    ed.bsize = entropy::BLOCK_64X64;
+    ed.bwidth = 64;
+    ed.bheight = 64;
+    ed.bwidth_uv = 32;
+    ed.bheight_uv = 32;
+    ed.sq_size = 64;
+    ed.blk_org_x = 0;
+    ed.blk_org_y = 0;
+    cl::ClBlk blk = *searchedDecision;
+    blk.block_mi.skip = 0;
+    blk.block_mi.tx_depth = 0;
+
+    cl::InterCodingLoopCarrier carrier{};
+    carrier.pcs = &pcs;
+    carrier.ed = &ed;
+    carrier.blk = &blk;
+    carrier.bsize = entropy::BLOCK_64X64;
+    carrier.blk_org_x = 0;
+    carrier.blk_org_y = 0;
+    carrier.bwidth = 64;
+    carrier.bheight = 64;
+    carrier.bwidth_uv = 32;
+    carrier.bheight_uv = 32;
+    carrier.shape = 0;
+    carrier.txb_itr = 0;
+    carrier.coded_area_sb = 64;
+    carrier.coded_area_sb_uv = 16;
+    carrier.is_16bit = 1;
+    carrier.bit_depth = 10;
+    carrier.encoder_bit_depth = 10;
+    carrier.has_uv = monochrome ?
+0 : 1;
+    carrier.sb_size = 64;
+    carrier.ref_pic_l0 = reinterpret_cast<const std::uint8_t*>(refY);
+    carrier.ref_l0_stride = refStrideY;
+    carrier.ref_pic_l1 = nullptr;
+    carrier.ref_l1_stride = 0;
+    carrier.ref_pic_u1 = nullptr;
+    carrier.ref_u1_stride = 0;
+    carrier.ref_pic_v1 = nullptr;
+    carrier.ref_v1_stride = 0;
+    carrier.ref_pic_u = reinterpret_cast<const std::uint8_t*>(refU);
+    carrier.ref_u_stride = refStrideU;
+    carrier.ref_pic_v = reinterpret_cast<const std::uint8_t*>(refV);
+    carrier.ref_v_stride = refStrideV;
+    carrier.recon_y = reinterpret_cast<std::uint8_t*>(reconY);
+    carrier.recon_y_stride = 64;
+    carrier.recon_u = reinterpret_cast<std::uint8_t*>(reconU);
+    carrier.recon_u_stride = 32;
+    carrier.recon_v = reinterpret_cast<std::uint8_t*>(reconV);
+    carrier.recon_v_stride = 32;
+    carrier.interPredictionFn = interPredictionFn;
+    cl::InterPredictionArgs ia{};
+    cl::buildInterPredictionArgs(carrier, ia);
+    interPredictionFn(ed, ia, nullptr, nullptr, nullptr,
+                       reinterpret_cast<std::uint8_t*>(reconY), 64,
+                       reinterpret_cast<std::uint8_t*>(reconU), 32,
+                       reinterpret_cast<std::uint8_t*>(reconV), 32);
+
+    writeSearchedInterLeafSymbols(
+        w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
+        (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1, 0);
+    if (qindex == 0) {
+        std::int16_t scan4[16];
+        transforms::defaultScan4x4(scan4);
+        for (int ty = 0; ty < 64; ty += 4)
+            for (int tx = 0; tx < 64; tx += 4)
+                emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
+                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA,
+                                           naY, 16, 16, w, fc, scan4);
+        if (!monochrome) {
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ?
+srcV : srcU;
+                std::uint16_t* crecon = comp ?
+reconV : reconU;
+                entropy::DcSignLevelCoeffNa* cna = comp ?
+naV : naU;
+                for (int ty = 0; ty < 32; ty += 4)
+                    for (int tx = 0; tx < 32; tx += 4)
+                        emitHbdLosslessInter4x4TU(csrc, 32, crecon, 32, tx, ty, ty / 4,
+                                                   tx / 4, entropy::BLOCK_32X32,
+                                                   entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
+                                                   scan4);
+            }
+        }
+        entropy::odEcStopEncode(w);
+        if (keepCdfState) interCdfEndCarryFrame();
+        return true;
+    }
+    writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
+
+    transforms::QuantTables qt;
+    transforms::buildQuantTablesBd(qindex, 10, qt);
+    std::int16_t scan32[1024];
+    transforms::defaultScan32x32(scan32);
+
+    std::int16_t lres[4096];
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            lres[y * 64 + x] = static_cast<std::int16_t>(
+                srcY[y * 64 + x] - reconY[y * 64 + x]);
+    transforms::TxfmParamHb tp{};
+    tp.txType = transforms::TxType::DCT_DCT;
+    tp.txSize = transforms::TxSize::TX_64X64;
+    tp.lossless = 0;
+    tp.bd = 10;
+    tp.isHbd = 1;
+    tp.eob = 0;
+    std::int32_t coeff64[4096] = {0};
+    transforms::highbdFwdTxfmHb(lres, coeff64, 64, tp);
+    std::int32_t coeffTok[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) coeffTok[r * 32 + c] = coeff64[r * 64 + c];
+    std::uint16_t eob = 0;
+    transforms::quantizeFpHb(coeffTok, qt, scan32, 1024, 2, qc, dq, &eob);
+    entropy::writeBlockCoeffs(w, fc, naY, qc, scan32, entropy::TX_64X64,
+                               entropy::BLOCK_64X64, eob, 0, 0, 1, entropy::DC_PRED,
+                               entropy::COMPONENT_LUMA, entropy::DCT_DCT, qindex, 0, 16, 16);
+    std::uint16_t blkOut[4096];
+    std::memcpy(blkOut, reconY, sizeof(blkOut));
+    std::int32_t dq64[4096] = {0};
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
+    transforms::invTxfm2dAddHb64x64(dq64, blkOut, 64, blkOut, 64,
+                                     transforms::TxType::DCT_DCT, 10);
+    std::memcpy(reconY, blkOut, sizeof(blkOut));
+
+    if (!monochrome) {
+        for (int comp = 0; comp < 2; ++comp) {
+            const std::uint16_t* csrc = comp ?
+srcV : srcU;
+            std::uint16_t* crecon = comp ?
+reconV : reconU;
+            entropy::DcSignLevelCoeffNa* cna = comp ?
+naV : naU;
+            std::int16_t cres[1024];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    cres[y * 32 + x] = static_cast<std::int16_t>(
+                        csrc[y * 32 + x] - crecon[y * 32 + x]);
+            transforms::TxfmParamHb ctp{};
+            ctp.txType = transforms::TxType::DCT_DCT;
+            ctp.txSize = transforms::TxSize::TX_32X32;
+            ctp.lossless = 0;
+            ctp.bd = 10;
+            ctp.isHbd = 1;
+            ctp.eob = 0;
+            std::int32_t ccoeff[1024] = {0}, cqc[1024] = {0}, cdq[1024] = {0};
+            transforms::highbdFwdTxfmHb(cres, ccoeff, 32, ctp);
+            std::uint16_t ceob = 0;
+            transforms::quantizeFpHb(ccoeff, qt, scan32, 1024, 1, cqc, cdq, &ceob);
+            entropy::writeBlockCoeffs(w, fc, cna, cqc, scan32, entropy::TX_32X32,
+                                       entropy::BLOCK_32X32, ceob, 0, 0, 1, entropy::DC_PRED,
+                                       entropy::COMPONENT_CHROMA, entropy::DCT_DCT, qindex, 0,
+                                       8, 8);
+            std::uint16_t cblk[1024];
+            std::memcpy(cblk, crecon, sizeof(cblk));
+            transforms::invTxfm2dAddHb32x32(cdq, cblk, 32, cblk, 32,
+                                            transforms::TxType::DCT_DCT, 10);
+            std::memcpy(crecon, cblk, sizeof(cblk));
+        }
+    }
+    entropy::odEcStopEncode(w);
+    if (keepCdfState) interCdfEndCarryFrame();
+    return true;
+}
+
+void encodeFrameInterHbd10Q(
+    const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
+    const std::uint16_t* refY, std::uint32_t refStrideY,
+    const std::uint16_t* refU, std::uint32_t refStrideU,
+    const std::uint16_t* refV, std::uint32_t refStrideV,
+    std::uint16_t* reconY, std::uint16_t* reconU, std::uint16_t* reconV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
+    const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome) {
+    (void)encodeHbd10InterLeaf(srcY, srcU, srcV, refY, refStrideY, refU, refStrideU,
+                                refV, refStrideV, reconY, reconU, reconV, qindex, w, fc,
+                                naY, naU, naV, interPredictionFn, searchedDecision,
+                                keepCdfState, monochrome);
+}
+
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
                        const pixels::Plane& refU, const pixels::Plane& refV,

@@ -1306,7 +1306,7 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(g);
     }
     {
-        // 10-bit all-intra multi-frame is accepted; low-delay P is still refused.
+        // 10-bit all-intra multi-frame is accepted; 128x128 low-delay P is refused (64x64 supported).
         std::vector<std::uint8_t> two = hbdY4m420p10(128, 128);
         const std::string fr = "FRAME\n";
         two.insert(two.end(), fr.begin(), fr.end());
@@ -1650,6 +1650,53 @@ TEST_CASE("P4-10: C ABI 10-bit multi-tile keyframes encode") {
         REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
         CHECK_EQ(rw, 128);
         CHECK_EQ(rh, 128);
+        av1_gpu_enc_destroy(enc);
+    }
+}
+
+TEST_CASE("P4-10: C ABI 10-bit low-delay P session encodes") {
+    const std::vector<std::uint8_t> raw = hbdRaw420p10(64, 64);
+    REQUIRE(raw.size() == 12288u);
+    for (int qp : {0, 100}) {
+        CAPTURE(qp);
+        Av1GpuCfg cfg{};
+        cfg.width = 64;
+        cfg.height = 64;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = qp;
+        cfg.gop_size = 4;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 10;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const int strides[3] = {128, 64, 64};
+        for (int f = 0; f < 4; ++f) {
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, raw.data(), raw.data() + 8192,
+                                              raw.data() + 10240, strides, f),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = -1;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK(size > 0);
+            CHECK_EQ(pts, (int64_t)f);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int rw = 0, rh = 0;
+            REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+            CHECK_EQ(rw, 64);
+            CHECK_EQ(rh, 64);
+            REQUIRE(ry != nullptr);
+            REQUIRE(ru != nullptr);
+            REQUIRE(rv != nullptr);
+            if (qp == 0) {
+                CHECK(std::memcmp(ry, raw.data(), 8192) == 0);
+                CHECK(std::memcmp(ru, raw.data() + 8192, 2048) == 0);
+                CHECK(std::memcmp(rv, raw.data() + 10240, 2048) == 0);
+            }
+        }
         av1_gpu_enc_destroy(enc);
     }
 }

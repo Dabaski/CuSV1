@@ -409,7 +409,8 @@ struct LowDelayPEncoder;
 // is never set by an accepted CLI session today. It is the anchor for the
 // later search/emission slices.
 LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false, int width = 64,
-                                   int height = 64, bool monochrome = false);
+                                   int height = 64, bool monochrome = false,
+                                   bool hbd10 = false);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =
@@ -426,6 +427,16 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                                    std::uint32_t fullLambda = 33847u,
                                    double frameRate = 30.0, int maxWidth = 64,
                                    int maxHeight = 64, int level = 0);
+
+// 10-bit low-delay P (64x64 first slice): HBD keyframe at gop boundaries and
+// HBD inter residual coding for P frames, using an 8-bit downshifted decision.
+std::uint32_t lowDelayPEncodeFrame10(
+    LowDelayPEncoder* enc, const std::uint16_t* srcY, const std::uint16_t* srcU,
+    const std::uint16_t* srcV, std::uint8_t* dst, std::uint32_t dstBytes,
+    std::uint16_t* reconY, std::uint16_t* reconU, std::uint16_t* reconV,
+    F1FrameDecision* result, std::uint8_t baseQIdx = 100,
+    std::uint32_t fullLambda = 33847u, double frameRate = 30.0, int maxWidth = 64,
+    int maxHeight = 64, int level = 0);
 
 // P4-6 F1: the committed 4-frame low-delay P fixture/artifact producer: the
 // same four CS4-derived frames as F0 (base, down 4, right 4, down+right),

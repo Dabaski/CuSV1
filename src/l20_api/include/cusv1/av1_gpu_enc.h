@@ -107,7 +107,7 @@ typedef struct Av1GpuCfg {
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
     int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */
-    int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1 or all-intra multi-frame gop_size==0; 10-bit low-delay P refused) */
+    int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1 or all-intra multi-frame gop_size==0; 10-bit low-delay P is 64x64 only) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or
@@ -149,7 +149,6 @@ Supported for 8-bit 4:2:0 single-frame
      * low-delay P grids) with width/height multiples of 64; mono / lossless /
      * 10-bit and explicit multi-tile keyframes with restoration are refused.
 */
-     * 10-bit and explicit multi-tile keyframes with restoration are refused. */
     int restoration;
     /* P4-12d-1 additive: rate-control QP bounds (the reference's
      * min_qp_allowed / max_qp_allowed, EbSvtAv1Enc.h:417/420). 0 = unset
