@@ -338,15 +338,17 @@ int losslessTx4x4(const std::int16_t residual[16], std::int32_t levels[16]);
 // prediction only), clipped and added to pred[16] (raster) -> recon[16].
 void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t pred[16],
                       std::uint8_t recon[16]);
-// P4-10a: 10-bit 4:2:0 keyframe surface on the generic keyframe grid
-// (64x64 and 16x16 leaves; luma DC_PRED, chroma UV_DC_PRED; HBD intra
-// prediction/transform/quant/emission/recon).
+// P4-10a: 10-bit keyframe surface on the generic keyframe grid (64x64 and
+// 16x16 leaves; luma DC_PRED, chroma DC_PRED; HBD intra prediction/transform/
+// quant/emission/recon). 4:2:0 and monochrome (P4-10a/P4-10b); Checkpoint 1
+// adds 4:4:4 lossless and lossy keyframes at 64-multiple dimensions via the
+// trailing chroma444 flag (full-size chroma planes).
 bool keyframeHbdGeometryValid(int w, int h);
-// Planar 16-bit source/recon (stride = width / width/2). qindex 1..255
-// (10-bit lossless is not wired); single-frame keyframe walk; 4:2:0 only.
-// Recon is the decoder-conformant HBD reconstruction (prediction + inverse
-// HBD transform of the dequantized qcoeff); the artifact gate compares the
-// decoder's yuv420p10le output against this recon raw.
+// Planar 16-bit source/recon (stride = width, or width/2 for 4:2:0 chroma).
+// qindex 0..255 (0 = lossless); single-frame keyframe walk; 4:2:0, monochrome
+// or 4:4:4. Recon is the decoder-conformant HBD reconstruction (prediction +
+// inverse HBD transform of the dequantized qcoeff); the artifact gate compares
+// the decoder's yuv420p10le output against this recon raw.
 void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* reconY,
                                    const std::uint16_t* srcU, const std::uint16_t* srcV,
                                    std::uint16_t* reconU, std::uint16_t* reconV, int width,

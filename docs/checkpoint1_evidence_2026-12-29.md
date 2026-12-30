@@ -20,7 +20,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit 4:4:4 lossy single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are also supported (Checkpoint 1 4:4:4 slice 2); each 64x64 chroma block is coded as four TX_32X32 DCT_DCT TUs with per-TU DC prediction (AV1 caps chroma transforms at 32x32), and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 in-loop filters, low-delay P, multi-tile, 10-bit 4:4:4 and 4:2:2 remain open.
 2026-12-30 update: 8-bit 4:4:4 multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported for lossless and lossy (Checkpoint 1 4:4:4 slice 3); the multi-tile keyframe walk now carries chroma444 and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 in-loop filters, low-delay P, 10-bit 4:4:4 and 4:2:2 remain open.
 2026-12-30 update: 10-bit 4:4:4 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:4:4 slice 4) via C444p10 y4m input, HIGH-profile 10-bit SPS and full-size 4x4 WHT chroma TUs; FFmpeg/libdav1d and libaom-av1 decode to the exact 4:4:4 10-bit source. 10-bit 4:4:4 lossy/multi-tile, 4:4:4 in-loop filters/low-delay P and all 4:2:2 remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 252.98 s; full Debug ASan CTest 25/25 in 886.77 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 62/62 cases, 949,835 assertions.
+2026-12-30 update: 10-bit 4:4:4 lossy single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:4:4 slice 5); each 64x64 chroma block is coded as four TX_32X32 DCT_DCT TUs per plane with per-TU DC prediction from the current reconstruction, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le to encoder recon. 10-bit 4:4:4 multi-tile, 4:4:4 in-loop filters/low-delay P and all 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 252.24 s; full Debug ASan CTest 25/25 in 886.48 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 63/63 cases, 949,853 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -120,6 +121,22 @@ This record lists the measured state at HEAD
   192x128 1f, 256x128 1f): FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le
   equal to encoder recon, and recon equals the source.
 
+### 10-bit 4:4:4 lossy keyframes
+
+- 64x64, 128x128 (1 and 2 frames, q100 and q50), 192x128 and 256x128
+  single-frame; single-tile lossy keyframes at width/height multiples of 64;
+  all-intra multi-frame reuses the same single-tile HBD walk.
+- Each 64x64 chroma block is a DC_PRED block at luma coordinates coded as four
+  TX_32X32 DCT_DCT TUs per plane with per-TU DC prediction from the current
+  reconstruction in raster order (Checkpoint 1 4:4:4 slice 5, 2026-12-30); the
+  HBD walk writes BLOCK_64X64 chroma blocks and full-size U/V recon.
+- Refused for now: 10-bit 4:4:4 multi-tile keyframes, all 4:4:4 low-delay P and
+  4:4:4 in-loop filters on lossy frames (8-bit and 10-bit).
+- External probe over 6 lossy cases (64x64 1f q100, 128x128 1f q100/q50,
+  128x128 2f q100, 192x128 1f q100, 256x128 1f q100; recon_diff 10,922 / 44,677 /
+  43,830 / 89,455 / 67,892 / 90,479 bytes): recon differs from source and
+  FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le equal to encoder recon.
+
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile), with deblock, CDEF and restoration (CDEF-4d R4b-10); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
@@ -129,9 +146,9 @@ This record lists the measured state at HEAD
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
 3. **Non-4:2:0 formats**: 8-bit 4:4:4 lossless and lossy keyframes at
    64-multiple dimensions are supported, single-tile and multi-tile, plus
-   10-bit 4:4:4 lossless single-tile keyframes (Checkpoint 1 4:4:4 slices 1-4,
-   2026-12-30); 4:4:4 in-loop filters, low-delay P, 10-bit 4:4:4 lossy/multi-tile
-   and all 4:2:2 remain open.
+   10-bit 4:4:4 lossless and lossy single-tile keyframes (Checkpoint 1 4:4:4
+   slices 1-5, 2026-12-30); 4:4:4 in-loop filters, low-delay P, 10-bit 4:4:4
+   multi-tile and all 4:2:2 remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -223,3 +240,10 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_444p10.log`
 - `build/n2_ref_probe/ctest_asan_444p10.log`
 - `build/n2_ref_probe/fate_444p10.log`
+- `build/n2_ref_probe/red_444p10_lossy.log`
+- `build/n2_ref_probe/probe_444p10_lossy.py`
+- `build/n2_ref_probe/probe_444p10_lossy.log`
+- `build/n2_ref_probe/cli_after_444p10_lossy.log`
+- `build/n2_ref_probe/ctest_release_444p10_lossy.log`
+- `build/n2_ref_probe/ctest_asan_444p10_lossy.log`
+- `build/n2_ref_probe/fate_444p10_lossy.log`

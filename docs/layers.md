@@ -7450,6 +7450,19 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   192x128 1f, 256x128 1f): recon == source and FFmpeg/libdav1d and libaom-av1
   decode raw yuv444p10le equal to recon/source. FFmpeg acceptance includes
   `y444p10_lossless_64_2f.obu`.
+- 10-bit 4:4:4 lossy keyframes (4:4:4 slice 5, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`): the
+  HBD leaf64 walk gained a 4:4:4 lossy chroma branch coding each 64x64
+  DC_PRED chroma block at luma coordinates as four TX_32X32 DCT_DCT TUs per
+  plane with per-TU DC prediction from the current reconstruction in raster
+  order (HBD forward/inverse transform, quantizeFpHb, BLOCK_64X64 emission,
+  full-size recomposed U/V). The create path accepts 10-bit 4:4:4 lossy
+  single-tile keyframes and keeps refusing 10-bit 4:4:4 multi-tile; 4:4:4
+  in-loop filters remain refused for all lossy frames. External probe over 6
+  lossy cases (64x64 1f q100, 128x128 1f q100/q50, 128x128 2f q100, 192x128
+  1f q100, 256x128 1f q100): recon differs from source and FFmpeg/libdav1d and
+  libaom-av1 decode raw yuv444p10le equal to encoder recon. FFmpeg acceptance
+  includes `y444p10_lossy_64_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

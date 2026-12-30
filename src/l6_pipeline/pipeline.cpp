@@ -3441,9 +3441,10 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         return;
     if (!keyframeHbdGeometryValid(width, height) || qindex < 0 || qindex > 255) return;
     const bool lossless = (qindex == 0);
-    // Checkpoint 1: 10-bit 4:4:4 lossless keyframes use full-size chroma
-    // planes at 64-multiple dimensions; 10-bit 4:4:4 lossy is a later slice.
-    if (chroma444 && (monochrome || !lossless || (width % 64) != 0 || (height % 64) != 0))
+    // Checkpoint 1: 10-bit 4:4:4 keyframes use full-size chroma planes at
+    // 64-multiple dimensions (lossless leaf64 x4 WHT on the chroma planes;
+    // lossy four TX_32X32 DCT_DCT TUs per plane).
+    if (chroma444 && (monochrome || (width % 64) != 0 || (height % 64) != 0))
         return;
     constexpr int bd = 10;
     const int cw = chroma444 ? width : width / 2;
@@ -3566,6 +3567,75 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                 reconY[(py + y) * width + px + x] = blk[y * 64 + x];
 
         if (!monochrome) {
+        if (chroma444) {
+            // 10-bit 4:4:4 lossy chroma: a 64x64 DC_PRED block at luma
+            // coordinates coded as four TX_32X32 DCT_DCT TUs per plane. The
+            // decoder predicts each 32x32 chroma TU from the current
+            // reconstruction, so every TU builds its own DC predictor from
+            // the recon neighbours already written in raster order.
+            const int uvX = px, uvY = py;
+            const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+            const int uvw = ((cw - uvX) < 64) ? (cw - uvX) : 64;
+            const int uvh = ((ch - uvY) < 64) ? (ch - uvY) : 64;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                for (int ty = 0; ty < uvh; ty += 32)
+                    for (int tx = 0; tx < uvw; tx += 32) {
+                        const int tuW = (uvw - tx) < 32 ? (uvw - tx) : 32;
+                        const int tuH = (uvh - ty) < 32 ? (uvh - ty) : 32;
+                        const int txX = uvX + tx, txY = uvY + ty;
+                        const bool tTop = txY > 0;
+                        const bool tLeft = txX > 0;
+                        const int nTop =
+                            tTop ? ((cw - txX) < 32 ? (cw - txX) : 32) : 0;
+                        const int nLeft =
+                            tLeft ? ((ch - txY) < 32 ? (ch - txY) : 32) : 0;
+                        std::uint16_t cabove[32] = {0}, cleft[32] = {0}, cpred[1024] = {0};
+                        if (tTop)
+                            for (int i = 0; i < nTop; ++i)
+                                cabove[i] = crecon[(txY - 1) * cw + txX + i];
+                        if (tLeft)
+                            for (int i = 0; i < nLeft; ++i)
+                                cleft[i] = crecon[(txY + i) * cw + txX - 1];
+                        const std::uint16_t cAl =
+                            (tTop && tLeft) ? crecon[(txY - 1) * cw + txX - 1] : 0;
+                        intra::buildIntraPredictorsHigh(cpred, 32, intra::DC_PRED, 0, 32, 32,
+                                                        cAl, cabove, nTop, 0, cleft, nLeft, 0,
+                                                        nctx, -1, false, bd);
+                        std::int16_t cres[1024] = {0};
+                        for (int y = 0; y < tuH; ++y)
+                            for (int x = 0; x < tuW; ++x)
+                                cres[y * 32 + x] = static_cast<std::int16_t>(
+                                    csrc[(txY + y) * cw + txX + x] - cpred[y * 32 + x]);
+                        transforms::TxfmParamHb ctp{};
+                        ctp.txType = transforms::TxType::DCT_DCT;
+                        ctp.txSize = transforms::TxSize::TX_32X32;
+                        ctp.lossless = 0;
+                        ctp.bd = bd;
+                        ctp.isHbd = 1;
+                        ctp.eob = 0;
+                        std::int32_t ccoeff[1024] = {0}, cqc[1024] = {0}, cdq[1024] = {0};
+                        transforms::highbdFwdTxfmHb(cres, ccoeff, 32, ctp);
+                        std::uint16_t ceob = 0;
+                        transforms::quantizeFpHb(ccoeff, qt, scan32, 1024, 1, cqc, cdq, &ceob);
+                        entropy::writeBlockCoeffs(
+                            writer, fc, cna, cqc, scan32, entropy::TX_32X32,
+                            entropy::BLOCK_64X64, ceob, uvmiRow + ty / 4, uvmiCol + tx / 4,
+                            1, entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                            entropy::DCT_DCT, qindex, 0, chromaMiCols, chromaMiRows);
+                        std::uint16_t cblk[1024];
+                        std::memcpy(cblk, cpred, sizeof(cpred));
+                        transforms::invTxfm2dAddHb32x32(cdq, cblk, 32, cblk, 32,
+                                                        transforms::TxType::DCT_DCT, bd);
+                        for (int y = 0; y < tuH; ++y)
+                            for (int x = 0; x < tuW; ++x)
+                                crecon[(txY + y) * cw + txX + x] = cblk[y * 32 + x];
+                    }
+            }
+            return;
+        }
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
         const int uvw = ((cw - uvX) < 32) ? (cw - uvX) : 32;

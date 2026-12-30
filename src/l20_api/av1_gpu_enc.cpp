@@ -1609,9 +1609,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (chroma444) {
         // Checkpoint 1: 8-bit 4:4:4 lossless and lossy keyframes (64-multiple
-        // frames, single-tile and multi-tile) plus 10-bit 4:4:4 lossless
-        // single-tile keyframes. 10-bit 4:4:4 lossy/multi-tile and low-delay P
-        // are later slices.
+        // frames, single-tile and multi-tile) plus 10-bit 4:4:4 lossless and
+        // lossy single-tile keyframes. 10-bit 4:4:4 multi-tile, 4:4:4 in-loop
+        // filters and low-delay P are later slices.
         if (cfg->gop_size > 1) {
             createError() = "4:4:4 low-delay P is not wired (keyframes only)";
             return nullptr;
@@ -1620,18 +1620,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "4:4:4 keyframes require width/height multiples of 64";
             return nullptr;
         }
-        if (hbd10) {
-            if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-                createError() =
-                    "10-bit 4:4:4 multi-tile is not wired yet (single-tile lossless only)";
-                return nullptr;
-            }
-            if (cfg->qp != 0) {
-                createError() = "10-bit 4:4:4 lossy keyframes are not wired yet (lossless only)";
-                return nullptr;
-            }
-        } else if (cfg->qp != 0 &&
-                   (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0)) {
+        if (hbd10 && (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0)) {
+            createError() =
+                "10-bit 4:4:4 multi-tile is not wired yet (single-tile keyframes only)";
+            return nullptr;
+        }
+        if (cfg->qp != 0 &&
+            (cfg->deblock != 0 || cfg->cdef != 0 || cfg->restoration != 0)) {
             createError() =
                 "4:4:4 in-loop filters are not wired yet (lossless frames bypass the flags)";
             return nullptr;

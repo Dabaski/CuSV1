@@ -828,7 +828,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
             void (*mutate)(Av1GpuCfg*);
         };
         static const Bad10 bad10[] = {
-            {"10-bit chroma 2 (4:2:2)", [](Av1GpuCfg* c) { c->chroma = 2; }},
+            {"10-bit chroma 3 (invalid)", [](Av1GpuCfg* c) { c->chroma = 3; }},
             {"10-bit 72x128 (invalid grid residue)",
              [](Av1GpuCfg* c) { c->width = 72; }},
             {"10-bit 128x24 (invalid grid residue)",
@@ -4500,10 +4500,65 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == want);
     }
-    // Lossy and multi-tile 10-bit 4:4:4 keyframes are not wired yet.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    // 10-bit 4:4:4 multi-tile keyframes are not wired yet.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
                      "--tiles", "2x1"}),
+             4);
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
+// Checkpoint 1: 10-bit 4:4:4 lossy keyframes: C444p10 y4m input at
+// 64-multiple dimensions, single-tile keyframes, single-frame and all-intra
+// multi-frame. Recon differs from the source; decoders verify it in the
+// external probe. 10-bit 4:4:4 multi-tile and lossy in-loop filters remain
+// refused.
+TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossy keyframes") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in64 = dir / "y444p10_lossy_64.y4m";
+    const std::filesystem::path in128 = dir / "y444p10_lossy_128_2f.y4m";
+    const std::filesystem::path out = dir / "y444p10_lossy.obu";
+    const std::filesystem::path rec = dir / "y444p10_lossy.raw";
+    writeFile(in64.string(), hbdY4m444p10(64, 64, 1));
+    writeFile(in128.string(), hbdY4m444p10(128, 128, 2));
+    const std::vector<std::uint8_t> raw64 = hbdRaw444p10(64, 64);
+    const std::vector<std::uint8_t> raw128 = hbdRaw444p10(128, 128);
+    std::vector<std::uint8_t> got;
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    CHECK(std::filesystem::file_size(out) > 0);
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw64.size());
+    CHECK(got != raw64);
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size() * 2);
+    {
+        std::vector<std::uint8_t> want = raw128;
+        want.insert(want.end(), raw128.begin(), raw128.end());
+        CHECK(got != want);
+    }
+    // Refusals: 10-bit 4:4:4 multi-tile and lossy in-loop filters are not
+    // wired yet.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                     "--tiles", "2x1"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--cdef"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration"}),
              4);
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
