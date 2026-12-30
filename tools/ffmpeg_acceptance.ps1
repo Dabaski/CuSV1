@@ -403,6 +403,44 @@ $y444p10LossyOut = & $CliPath -i $y444p10Y4m -o $y444p10LossyObu --qp 100 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit 4:4:4 lossy keyframe encode exit " + $LASTEXITCODE + ": " + ($y444p10LossyOut -join " "))
 }
+$y444p10MtY4m = Join-Path $scratch 'y444p10_128_2f.y4m'
+$y444p10MtBytes = New-Object System.Collections.Generic.List[byte]
+$y444p10MtBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C444p10`n"))
+for ($f = 0; $f -lt 2; $f++) {
+    $y444p10MtBytes.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $v = ($c * 7 + $r * 11 + $f * 13 + 64) -band 1023
+            $y444p10MtBytes.Add([byte]($v -band 255))
+            $y444p10MtBytes.Add([byte](($v -shr 8) -band 255))
+        }
+    }
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $v = ($c * 13 + $r * 5 + $f * 7 + 200) -band 1023
+            $y444p10MtBytes.Add([byte]($v -band 255))
+            $y444p10MtBytes.Add([byte](($v -shr 8) -band 255))
+        }
+    }
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 128; $c++) {
+            $v = 1023 - (($c * 13 + $r * 5 + $f * 7 + 200) -band 1023)
+            $y444p10MtBytes.Add([byte]($v -band 255))
+            $y444p10MtBytes.Add([byte](($v -shr 8) -band 255))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($y444p10MtY4m, $y444p10MtBytes.ToArray())
+$y444p10MtLlObu = Join-Path $scratch 'y444p10_mt_lossless_128_2f.obu'
+$y444p10MtLlOut = & $CliPath -i $y444p10MtY4m -o $y444p10MtLlObu --tiles 2x1 --lossless 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 multi-tile lossless encode exit " + $LASTEXITCODE + ": " + ($y444p10MtLlOut -join " "))
+}
+$y444p10MtLossyObu = Join-Path $scratch 'y444p10_mt_lossy_128_2f.obu'
+$y444p10MtLossyOut = & $CliPath -i $y444p10MtY4m -o $y444p10MtLossyObu --tiles 2x1 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 multi-tile lossy encode exit " + $LASTEXITCODE + ": " + ($y444p10MtLossyOut -join " "))
+}
 $tenLdp128FullObu = Join-Path $scratch 'ten10_ldp128_2f_full.obu'
 $tenLdp128FullOut = & $CliPath -i $tenY4m -o $tenLdp128FullObu --gop 4 --tiles 2x2 --qp 100 --deblock --cdef --restoration 2>&1
 if ($LASTEXITCODE -ne 0) {
@@ -633,7 +671,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444p10LlObu, $y444p10LossyObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

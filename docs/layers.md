@@ -7463,6 +7463,21 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   1f q100, 256x128 1f q100): recon differs from source and FFmpeg/libdav1d and
   libaom-av1 decode raw yuv444p10le equal to encoder recon. FFmpeg acceptance
   includes `y444p10_lossy_64_2f.obu`.
+- 10-bit 4:4:4 multi-tile keyframes (4:4:4 slice 6, 2026-12-30)
+  (`src/l20_api/av1_gpu_enc.cpp`): removed the 10-bit 4:4:4 multi-tile create
+  refusal. `encodeKeyframeTilesGrid10` derives full-size 4:4:4 chroma geometry
+  (cw/ch = W/H, per-tile chroma = tile dims), copies full-size source tiles and
+  writes full-size recon tiles, and passes the trailing `chroma444` flag to
+  every per-tile HBD walk; the leaf64 HBD 4:4:4 lossless/lossy branches from
+  slices 4-5 run per tile. Supported: 10-bit 4:4:4 lossless and lossy
+  explicit-tile keyframes at 64-multiple dimensions (2x1/2x2; single-frame and
+  all-intra multi-frame). 4:4:4 in-loop filters remain refused for lossy
+  frames, so filtered 4:4:4 multi-tile remains open. External probe over 8
+  multi-tile cases (lossless and qp100 for 128x128 1f 2x1, 128x128 2f 2x2,
+  192x128 1f 2x1, 256x128 2f 2x2): lossless recon == source, lossy recon differs
+  from source, and FFmpeg/libdav1d and libaom-av1 decode raw yuv444p10le equal
+  to encoder recon. FFmpeg acceptance includes
+  `y444p10_mt_lossless_128_2f.obu` and `y444p10_mt_lossy_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
