@@ -3736,9 +3736,8 @@ int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* 
     if (rowsLog2 < minRows) rowsLog2 = minRows;
     if (rowsLog2 > maxRows) rowsLog2 = maxRows;
     if (rowsLog2 != tileRowsLog2) return 0;
-    if ((1 << colsLog2) * (1 << rowsLog2) > 128) return 0;
     // calculate_tile_cols/rows (:2469-2535): uniform spacing, exact power of
-    // two tile count.
+    // two up to the last tile; actual count follows from the frame size.
     const int sizeSbCols = alignPow2(sbCols, colsLog2) >> colsLog2;
     const int sizeSbRows = alignPow2(sbRows, rowsLog2) >> rowsLog2;
     if (sizeSbCols <= 0 || sizeSbRows <= 0) return 0;
@@ -3750,7 +3749,6 @@ int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* 
         colEndPx[cols] = e * 64 < W ? e * 64 : W;
         ++cols;
     }
-    if (cols != (1 << colsLog2)) return 0;
     int rows = 0;
     for (int s = 0; s < sbRows; s += sizeSbRows) {
         rowStartPx[rows] = s * 64;
@@ -3759,7 +3757,7 @@ int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* 
         rowEndPx[rows] = e * 64 < H ? e * 64 : H;
         ++rows;
     }
-    if (rows != (1 << rowsLog2)) return 0;
+    if (cols * rows > 128) return 0;
     if (tileCols) *tileCols = cols;
     if (tileRows) *tileRows = rows;
     return cols * rows;

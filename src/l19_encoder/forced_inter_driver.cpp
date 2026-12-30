@@ -1895,7 +1895,6 @@ LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int 
     if ((width % 64) != 0 || (height % 64) != 0) return nullptr;
     const int tileCols = width / 64;
     const int tileRows = height / 64;
-    if ((tileCols & (tileCols - 1)) != 0 || (tileRows & (tileRows - 1)) != 0) return nullptr;
     if (tileCols * tileRows > 128) return nullptr;
     return new LowDelayPEncoder(gopSize, restoration, width, height, monochrome);
 }

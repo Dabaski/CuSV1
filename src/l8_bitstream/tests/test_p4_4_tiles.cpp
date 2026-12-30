@@ -91,10 +91,11 @@ TEST_CASE("P4-4: validateTileConfig enumerates the reference uniform-tile limits
         {128, 128, 1, 1, true},  {128, 128, 2, 0, false}, {128, 128, 0, 2, false},
         {128, 128, 2, 1, false}, {128, 128, 1, 2, false}, {128, 128, -1, 0, false},
         {128, 128, 0, -1, false}, {128, 128, 7, 0, false},
-        // 192x128 = 3x2 SBs: 2 cols = 128+64 px; 4 cols would need 3 tiles
-        // (not the 2^2=4 the header would signal) -> refused.
+        // 192x128 = 3x2 SBs: cols log2 1 gives tiles of 2 and 1 SBs; cols
+        // log2 2 yields three 1-SB tiles (actual tile count from uniform
+        // spacing, not necessarily 2^log2).
         {192, 128, 0, 0, true},  {192, 128, 1, 0, true},  {192, 128, 0, 1, true},
-        {192, 128, 1, 1, true},  {192, 128, 2, 0, false}, {192, 128, 2, 1, false},
+        {192, 128, 1, 1, true},  {192, 128, 2, 0, true},  {192, 128, 2, 1, true},
         // 256x128 = 4x2 SBs: up to 4 cols, 2 rows; 8 tiles (2x1 logs=2,0)
         // and 8 tiles (4x2: logs 2,1) valid.
         {256, 128, 0, 0, true},  {256, 128, 1, 0, true},  {256, 128, 2, 0, true},
@@ -103,16 +104,14 @@ TEST_CASE("P4-4: validateTileConfig enumerates the reference uniform-tile limits
         // 64x64 and 128x64: one SB row/col -> no tile split possible.
         {64, 64, 0, 0, true},    {64, 64, 1, 0, false},   {64, 64, 0, 1, false},
         {128, 64, 1, 0, true},   {128, 64, 0, 1, false},  {128, 64, 2, 0, false},
-        // 1280x720 = 20x12 SBs: max col log2 = 4 (16 <= 20; 16 cols would
-        // need 10 tiles), col log2 2 = 4 tiles of 5 SBs; row log2 2 = 4 rows
-        // of 3 SBs; 3/8 col or row logs give a non-power-of-two tile count.
+        // 1280x720 = 20x12 SBs: max col log2 = 4 gives 10 tiles of 2 SBs;
+        // col log2 3 gives 7 tiles; row log2 3 gives 6 rows of 2 SBs.
         {1280, 720, 0, 0, true}, {1280, 720, 1, 0, true}, {1280, 720, 2, 0, true},
-        {1280, 720, 4, 0, false}, {1280, 720, 3, 0, false}, {1280, 720, 2, 2, true},
-        {1280, 720, 0, 2, true}, {1280, 720, 0, 3, false}, {1280, 720, 3, 2, false},
-        // 4096x2304 = 64x36 SBs: 64 cols = 1-SB tiles; 36 rows is not a
-        // power of two (row log2 5 would signal 32 rows but uniform spacing
-        // yields 18) -> refused; row log2 2 = 4 rows of 9 SBs valid.
-        {4096, 2304, 0, 0, true}, {4096, 2304, 6, 0, true}, {4096, 2304, 0, 5, false},
+        {1280, 720, 4, 0, true}, {1280, 720, 3, 0, true}, {1280, 720, 2, 2, true},
+        {1280, 720, 0, 2, true}, {1280, 720, 0, 3, true}, {1280, 720, 3, 2, true},
+        // 4096x2304 = 64x36 SBs: 64 cols = 1-SB tiles; row log2 5 gives 18
+        // rows of 2 SBs; row log2 2 = 4 rows of 9 SBs.
+        {4096, 2304, 0, 0, true}, {4096, 2304, 6, 0, true}, {4096, 2304, 0, 5, true},
         {4096, 2304, 0, 2, true}, {4096, 2304, 6, 0, true},
     };
     for (const Case& c : cases) {

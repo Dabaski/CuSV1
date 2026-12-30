@@ -1988,7 +1988,7 @@ TEST_CASE("P4-6 F1: low-delay P supports multi-tile 64x64 grids") {
         int tileRows;
     };
     static const Cell cells[] = {{128, 128, 0, 0}, {128, 128, 1, 1}, {128, 64, 0, 0},
-                                  {64, 128, 0, 0}, {256, 128, 0, 0}};
+                                  {64, 128, 0, 0}, {256, 128, 0, 0}, {192, 128, 0, 0}};
     for (const Cell& c : cells) {
         CAPTURE(c.W);
         CAPTURE(c.H);
@@ -2441,8 +2441,8 @@ TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
     };
     static const BadCfg bad[] = {
         {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
-        {"gop_size 4 192x64 (non-power-of-two tile grid)",
-         [](Av1GpuCfg* c) { c->width = 192; }},
+        {"gop_size 4 96x64 (not a multiple of 64)",
+         [](Av1GpuCfg* c) { c->width = 96; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);

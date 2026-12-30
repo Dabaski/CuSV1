@@ -201,20 +201,18 @@ bool validateTileConfig(const StreamConfig& cfg, int tileColsLog2, int tileRowsL
     if (rowsLog2 < minLog2TileRows) rowsLog2 = minLog2TileRows;
     if (rowsLog2 > maxLog2TileRows) rowsLog2 = maxLog2TileRows;
     if (rowsLog2 != tileRowsLog2) return false;
-    if ((1 << colsLog2) * (1 << rowsLog2) > HD_MAX_TILE_CNTS) return false;
     // calculate_tile_cols/rows (:2469-2535) uniform spacing: the header
-    // signals 2^log2 tiles, so the spacing must produce exactly that count
-    // (size_sb = align(sb, log2) >> log2).
+    // signals log2 tile-count hints, but the actual count is derived from the
+    // frame size (size_sb = align(sb, log2) >> log2).
     const int sizeSbCols = alignPow2(sbCols, colsLog2) >> colsLog2;
     if (sizeSbCols <= 0) return false;
     int tileCols = 0;
     for (int s = 0; s < sbCols; s += sizeSbCols) ++tileCols;
-    if (tileCols != (1 << colsLog2)) return false;
     const int sizeSbRows = alignPow2(sbRows, rowsLog2) >> rowsLog2;
     if (sizeSbRows <= 0) return false;
     int tileRows = 0;
     for (int s = 0; s < sbRows; s += sizeSbRows) ++tileRows;
-    if (tileRows != (1 << rowsLog2)) return false;
+    if (tileCols * tileRows > HD_MAX_TILE_CNTS) return false;
     return true;
 }
 
@@ -230,7 +228,13 @@ int tileCountFor(const StreamConfig& cfg, const FrameConfig& frame) {
     int colsLog2 = 0, rowsLog2 = 0;
     effectiveTileLog2(cfg, frame, &colsLog2, &rowsLog2);
     if (!validateTileConfig(cfg, colsLog2, rowsLog2)) return 0;
-    return (1 << colsLog2) * (1 << rowsLog2);
+    const int sbCols = sbColsOf(codedWidth(cfg));
+    const int sbRows = sbColsOf(codedHeight(cfg));
+    const int sizeSbCols = ((sbCols + ((1 << colsLog2) - 1)) & ~((1 << colsLog2) - 1)) >> colsLog2;
+    const int sizeSbRows = ((sbRows + ((1 << rowsLog2) - 1)) & ~((1 << rowsLog2) - 1)) >> rowsLog2;
+    const int tileCols = (sbCols + sizeSbCols - 1) / sizeSbCols;
+    const int tileRows = (sbRows + sizeSbRows - 1) / sizeSbRows;
+    return tileCols * tileRows;
 }
 
 int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
@@ -435,10 +439,7 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     // rows + write_tile_info_max_tile preconditions) on the requested log2
     // pair; the layout must be the requested 2^cols x 2^rows uniform grid.
     entropy::setTileInfo(pcs);
-    if (cm->tiles_info.tile_cols != (1 << tileColsLog2) ||
-        cm->tiles_info.tile_rows != (1 << tileRowsLog2))
-        return 0;
-    const int totalTiles = (1 << tileColsLog2) * (1 << tileRowsLog2);
+    const int totalTiles = cm->tiles_info.tile_cols * cm->tiles_info.tile_rows;
     if (totalTiles > 1) {
         if (tileCount != totalTiles || tileSizes == nullptr) return 0;
     } else if (tileCount > 1) {

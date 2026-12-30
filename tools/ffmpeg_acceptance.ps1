@@ -189,6 +189,29 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $ldpMonoObu) -or (Get-Item $ldpMonoObu).Length -eq 0) {
     Write-Fail 'mono low-delay P .obu output missing or empty'
 }
+
+# Non-power-of-two tile-grid low-delay P: 192x128 (3x2 tiles of 64x64).
+$ldpNpY4m = Join-Path $scratch 'ldp192x128_4f.y4m'
+$ldpNp = New-Object System.Collections.Generic.List[byte]
+$ldpNp.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W192 H128 F30:1 Ip A1:1 C420`n"))
+for ($f = 0; $f -lt 4; $f++) {
+    $ldpNp.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+    for ($r = 0; $r -lt 128; $r++) {
+        for ($c = 0; $c -lt 192; $c++) { $ldpNp.Add([byte](($c * 3 + $r * 5 + $f * 7 + 11) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 96; $c++) { $ldpNp.Add([byte](($c * 7 + $r * 3 + $f * 5 + 29) -band 255)) }
+    }
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 96; $c++) { $ldpNp.Add([byte](255 - (($c * 7 + $r * 3 + $f * 5 + 29) -band 255))) }
+    }
+}
+[IO.File]::WriteAllBytes($ldpNpY4m, $ldpNp.ToArray())
+$ldpNpObu = Join-Path $scratch 'ldp192x128_4f.obu'
+$ldpNpOut = & $CliPath -i $ldpNpY4m -o $ldpNpObu --gop 4 --qp 100 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("non-power-of-two low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpNpOut -join " "))
+}
 $ldpMono0Obu = Join-Path $scratch 'ldp_mono_lossless.obu'
 $ldpMono0Out = & $CliPath -i $ldpMonoY4m -o $ldpMono0Obu --gop 4 --lossless 2>&1
 if ($LASTEXITCODE -ne 0) {
@@ -433,7 +456,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpMonoObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $llMtF0Obu, $tenObu, $tenTilesObu, $tenTilesLosslessObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

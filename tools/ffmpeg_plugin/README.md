@@ -173,7 +173,7 @@ the gitignored `build/ffmpeg_adapter_verify/` directory.
   on different threads.
 - 10-bit CuSV1 encoding supports single keyframes and all-intra multi-frame
   (`-g 0`); 10-bit low-delay P is refused.
-- Low-delay P supports power-of-two grids of 64x64 tiles up to 128 tiles
+- Low-delay P supports grids of 64x64 tiles up to 128 tiles
   (8-bit 4:2:0 or monochrome), level 0..63, SPS max within single-tile limits; qp 0..255 and any positive fps are accepted.
 - The optional 64x64 mono all-intra GPU path
   (`AV1_ENABLE_GPU_64X64`, `-gpu`) is bit-exact in tests but measured

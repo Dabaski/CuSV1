@@ -1245,18 +1245,17 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->gop_size > 1) {
-        // Low-delay P uses one 64x64 tile per grid cell; tile counts must be
-        // powers of two in each dimension for the uniform tile layout.
+        // Low-delay P uses one 64x64 tile per grid cell; the frame dimensions
+        // must be multiples of 64 and the grid at most 128 tiles.
         const int sbCols = cfg->width / 64;
         const int sbRows = cfg->height / 64;
         const bool sizeOk = cfg->width >= 64 && cfg->height >= 64 &&
             (cfg->width % 64) == 0 && (cfg->height % 64) == 0 &&
-            (sbCols & (sbCols - 1)) == 0 && (sbRows & (sbRows - 1)) == 0 &&
             sbCols * sbRows <= 128;
         if (!sizeOk) {
             createError() =
                 "gop_size > 1 (low-delay P) requires width/height multiples of 64 "
-                "with a power-of-two 64x64 tile grid (at most 128 tiles)";
+                "with a 64x64 tile grid (at most 128 tiles)";
             return nullptr;
         }
         if (cfg->restoration != 0 && (cfg->width != 64 || cfg->height != 64)) {

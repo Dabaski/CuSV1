@@ -161,14 +161,16 @@ TEST_CASE("P4-4: keyframeUniformTiles enumerates the uniform tile geometry") {
     CHECK(rows == 1);
     CHECK(ce[0] == 128);
     CHECK(ce[1] == 256);
-    // Refusals: tile count above the SB grid, non-power-of-two uniform
-    // layout (192x128 with 4 columns -> 3 tiles), a single SB with a split,
-    // and a non-full-SB frame height (720 px is not a multiple of 64).
+    // 192x128 with log2 2 gives three 1-SB columns via uniform spacing.
+    CHECK(pipeline::keyframeUniformTiles(192, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 3);
+    CHECK(cols == 3);
+    CHECK(ce[2] == 192);
+    // Refusals: log2 above the SB grid, a single SB with a split, and a
+    // non-full-SB frame height (720 px is not a multiple of 64).
     CHECK(pipeline::keyframeUniformTiles(128, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(128, 128, 0, 2, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(64, 64, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(128, 64, 0, 1, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(192, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(1280, 720, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(256, 176, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
     CHECK(pipeline::keyframeUniformTiles(128, 128, -1, 0, &cols, &rows, cs, ce, rs, re) == 0);
