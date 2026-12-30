@@ -2699,7 +2699,7 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "1x0"}),
              2);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "3x1"}),
-             2);
+             4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "2"}),
              2);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "abc"}),
@@ -2728,6 +2728,16 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
     writeFile(in176.string(), fixtureGridY4m420(176, 144));
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--tiles", "2x1"}),
              4);
+    {
+        // Explicit non-power-of-two counts: 192x128 has a uniform 3x2 grid of 64x64 tiles.
+        const std::filesystem::path in192 = dir / "tiles_192x128.y4m";
+        writeFile(in192.string(), fixtureGridY4m420(192, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in192.string(), "-o", out.string(), "--tiles", "3x2"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        std::filesystem::remove(in192);
+    }
 
     Av1GpuCfg base;
     std::memset(&base, 0, sizeof(base));

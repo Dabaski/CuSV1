@@ -208,7 +208,7 @@ for ($f = 0; $f -lt 4; $f++) {
 }
 [IO.File]::WriteAllBytes($ldpNpY4m, $ldpNp.ToArray())
 $ldpNpObu = Join-Path $scratch 'ldp192x128_4f.obu'
-$ldpNpOut = & $CliPath -i $ldpNpY4m -o $ldpNpObu --gop 4 --qp 100 2>&1
+$ldpNpOut = & $CliPath -i $ldpNpY4m -o $ldpNpObu --gop 4 --qp 100 --tiles 3x2 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("non-power-of-two low-delay P encode exit " + $LASTEXITCODE + ": " + ($ldpNpOut -join " "))
 }

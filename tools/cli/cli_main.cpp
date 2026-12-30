@@ -41,15 +41,17 @@
 //   lossless, multi-frame, low-delay P, tiles and 12-bit are refused at create
 //   (the y4m bit depth flows from the header, there is no --bit-depth flag).
 // - P4-4: --tiles CxR selects uniform multi-tile coding (C tile columns, R
-//   tile rows; powers of two, e.g. 2x1 = two tile columns, 2x2 = four tiles;
-//   default 1x1 = single tile, every pre-P4-4 output byte-identical). The
-//   session validates the tile layout against the reference get_tile_limits
-//   / uniform spacing; the multi-tile keyframe walk requires width/height
-//   multiples of 64 (full-SB tile surface) and single-frame keyframes only
-//   (gop_size == 1; multi-frame y4m and --gop with --tiles are refused).
-//   Each tile gets fresh default CDFs, tile-local partition/NA contexts and
-//   tile-relative prediction availability; the OBU_FRAME carries the tile
-//   group header and LE tile size-1 prefixes.
+//   tile rows; actual counts such as 2x1, 2x2 or 3x2; default 1x1 = single
+//   tile).
+// The session validates the tile layout against the reference
+//   get_tile_limits / uniform spacing; multi-tile keyframes require
+//   width/height multiples of 64 and are supported for single-frame and
+//   all-intra multi-frame sessions.
+// Low-delay P requires its internal
+//   matching tile grid.
+// Each tile gets fresh default CDFs, tile-local
+//   partition/NA contexts and tile-relative prediction availability; the
+//   OBU_FRAME carries the tile group header and LE tile size-1 prefixes.
 // - --bench prints one measured wall-clock line (no performance claim is
 //   made from a single run; AGENTS bench rule applies to perf changes).
 #include <chrono>
@@ -131,16 +133,17 @@ bool parseMaxDims(const std::string& s, int* w, int* h) {
     return true;
 }
 
-// --tiles CxR: uniform tile grid with power-of-two tile counts (P4-4).
-// Converts the counts to log2 (tileColsLog2/tileRowsLog2); a non-power-of-two
-// count is a usage error (the uniform header can only signal 2^log2 tiles).
-bool parseTiles(const std::string& s, int* colsLog2, int* rowsLog2) {
+// --tiles CxR: uniform tile grid with actual tile-column/row counts.
+// Converts each count to ceil(log2) for the AV1 uniform-spacing syntax; the
+// caller validates that the resulting grid has exactly the requested counts.
+bool parseTiles(const std::string& s, int* colsLog2, int* rowsLog2, int* colsReq,
+                 int* rowsReq) {
     const std::size_t x = s.find('x');
     if (x == std::string::npos || x == 0 || x + 1 >= s.size()) return false;
     int c = 0, r = 0;
     if (!parseQp(s.substr(0, x), &c) || !parseQp(s.substr(x + 1), &r)) return false;
     auto toLog2 = [](int n, int* out) {
-        if (n < 1 || n > 128 || (n & (n - 1)) != 0) return false;
+        if (n < 1 || n > 64) return false;
         int k = 0;
         while ((1 << k) < n) ++k;
         if (k > 6) return false;
@@ -149,9 +152,10 @@ bool parseTiles(const std::string& s, int* colsLog2, int* rowsLog2) {
     };
     int cl = 0, rl = 0;
     if (!toLog2(c, &cl) || !toLog2(r, &rl)) return false;
-    if ((1 << cl) * (1 << rl) > 128) return false;
     *colsLog2 = cl;
     *rowsLog2 = rl;
+    *colsReq = c;
+    *rowsReq = r;
     return true;
 }
 
@@ -202,11 +206,12 @@ void usage() {
         "                from the SPS max dims + fps (P4-2 default)\n"
         "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
         "                max keeps the coded frame size and sets frame_size_override_flag)\n"
-        "  --tiles CxR   uniform tile grid: C tile columns, R tile rows (P4-4; powers of\n"
-        "                two, e.g. 2x1 = 2 tile columns, 2x2 = 4 tiles; default 1x1 = one\n"
-        "                tile). Multi-tile keyframes require width/height multiples of 64\n"
-        "                and single-frame keyframes only (gop_size == 1; multi-frame y4m\n"
-        "                or --gop with --tiles is refused)\n"
+        "  --tiles CxR   uniform tile grid: C tile columns x R tile rows\n"
+        "                tile counts 2x1, 2x2, 3x2; default 1x1 = one tile\n"
+        "                Counts must match the uniform grid from frame dimensions\n"
+        "                Multi-tile requires width/height multiples of 64\n"
+        "                Keyframes single-frame or all-intra multi-frame supported\n"
+        "                Low-delay P requires its matching internal tile grid\n"
         "  --recon FILE  write the reconstructed frame(s) as raw video (per frame)\n"
         "  --bench       print a measured encode timing line\n"
         "  --version     print the CLI/ABI version and exit\n");
@@ -245,6 +250,7 @@ int cliMain(int argc, char** argv) {
     int level = 0;
     int spsMaxW = 0, spsMaxH = 0;
     int tileColsLog2 = 0, tileRowsLog2 = 0;
+    int tileColsReq = 1, tileRowsReq = 1;
     int bitrate = 0;
     bool sawBitrate = false;
     int minQpAllowed = 0;
@@ -307,10 +313,12 @@ int cliMain(int argc, char** argv) {
                 return kExitUsage;
             }
         } else if (arg == "--tiles") {
-            if (i + 1 >= argc || !parseTiles(argv[++i], &tileColsLog2, &tileRowsLog2)) {
+            if (i + 1 >= argc ||
+                !parseTiles(argv[++i], &tileColsLog2, &tileRowsLog2, &tileColsReq,
+                            &tileRowsReq)) {
                 std::fprintf(stderr,
-                             "av1_gpu_cli: --tiles needs CxR with power-of-two tile counts "
-                             "(e.g. 2x1, 2x2)\n");
+                             "av1_gpu_cli: --tiles needs CxR with tile counts 1..64 "
+                             "(e.g. 2x1, 2x2, 3x2)\n");
                 return kExitUsage;
             }
         } else if (arg == "--gop") {
@@ -387,6 +395,25 @@ int cliMain(int argc, char** argv) {
     if (y4m.frames.empty()) {
         std::fprintf(stderr, "av1_gpu_cli: input error: y4m has no frames\n");
         return kExitInput;
+    }
+    if (tileColsReq > 1 || tileRowsReq > 1) {
+        const int sbCols = (y4m.info.width + 63) / 64;
+        const int sbRows = (y4m.info.height + 63) / 64;
+        const int sizeCols =
+            ((sbCols + ((1 << tileColsLog2) - 1)) & ~((1 << tileColsLog2) - 1)) >>
+            tileColsLog2;
+        const int sizeRows =
+            ((sbRows + ((1 << tileRowsLog2) - 1)) & ~((1 << tileRowsLog2) - 1)) >>
+            tileRowsLog2;
+        const int actualCols = (sbCols + sizeCols - 1) / sizeCols;
+        const int actualRows = (sbRows + sizeRows - 1) / sizeRows;
+        if (actualCols != tileColsReq || actualRows != tileRowsReq) {
+            std::fprintf(stderr,
+                         "av1_gpu_cli: encode error: --tiles %dx%d does not match the "
+                         "frame's uniform %dx%d tile grid\n",
+                         tileColsReq, tileRowsReq, actualCols, actualRows);
+            return kExitEncode;
+        }
     }
     // P4-6 F0: a multi-frame y4m is encoded as an all-intra multi-frame stream
     // (gop_size = 0: every frame a KEY_FRAME, one TU per frame); a single-
