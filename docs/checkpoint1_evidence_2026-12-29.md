@@ -8,6 +8,7 @@ Status: **PARTIAL**.
 The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes.
 2026-12-30 update: restoration is supported on explicit multi-tile keyframes and all-intra multi-frame grids (not only single-tile keyframes); see the CDEF-4d R4b-3 evidence below.
+2026-12-30 update: restoration is also supported for monochrome input (single-frame, all-intra multi-frame, low-delay P, single-tile and multi-tile); see the CDEF-4d R4b-4 evidence below.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -59,8 +60,8 @@ This record lists the measured state at HEAD
 
 1. **10-bit low-delay P**: supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes, and full HBD full-RD decision remains open.
 2. **Restoration coverage**: multi-tile keyframes (single-frame and all-intra), all-intra
-   multi-frame and low-delay P restoration are wired, including explicit multi-tile keyframes
-   (CDEF-4d R4b-3, 2026-12-30); restoration remains 8-bit 4:2:0 only, and mono/lossless/10-bit
+   multi-frame, low-delay P and monochrome restoration are wired, including explicit multi-tile
+   keyframes (CDEF-4d R4b-3/R4b-4, 2026-12-30); restoration remains 8-bit only, and lossless/10-bit
    restoration are refused.
 3. **Non-4:2:0 / 4:4:4 / 4:2:2 encoding**: not supported by the current 4:2:0/mono
 stream surface.
@@ -83,6 +84,12 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/cli_after_kf_mt_rest.log`
 - `build/n2_ref_probe/probe_kf_mt_rest.py`
 - `build/n2_ref_probe/probe_kf_mt_rest_multiframe.py`
+- `build/n2_ref_probe/probe_mono_rest.py`
+- `build/n2_ref_probe/mono_rest_green2.log`
+- `build/n2_ref_probe/cli_after_mono_rest.log`
+- `build/n2_ref_probe/ctest_release_mono_rest.log`
+- `build/n2_ref_probe/ctest_asan_mono_rest.log`
+- `build/n2_ref_probe/probe_rest_long.py`
 - `build/n2_ref_probe/ctest_release_10b_mt.log`
 - `build/n2_ref_probe/ctest_asan_10b_mt.log`
 - `build/n2_ref_probe/cli_full_after_10b_mt.log`

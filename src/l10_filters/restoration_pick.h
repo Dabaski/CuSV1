@@ -679,6 +679,9 @@ void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const Re
 // (the drive's single-unit configuration), with each copied rsi's unit_info
 // pointer re-pointed at the caller's outUnitInfo storage. Both must be
 // non-null for the copy-out to run; existing callers keep the defaults.
+// When monochrome is non-zero, only plane 0 is searched and filtered; the
+// reconU/reconV/inputU/inputV/preFilteredU/preFilteredV arguments may be null
+// and planes 1/2 are reported as RESTORE_NONE (av1_num_planes == 1).
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,
@@ -686,7 +689,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     restoration::RestorationInfo* outRsi = nullptr,
     restoration::RestorationUnitInfo* outUnitInfo = nullptr,
     const std::uint8_t* preFilteredY = nullptr, const std::uint8_t* preFilteredU = nullptr,
-    const std::uint8_t* preFilteredV = nullptr);
+    const std::uint8_t* preFilteredV = nullptr, int monochrome = 0);
 
 // ---------------------------------------------------------------------------
 // A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The

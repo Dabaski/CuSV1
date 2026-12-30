@@ -3749,10 +3749,78 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
         std::filesystem::remove(in10);
     }
     {
+        // Mono restoration: noisy 128x128 monochrome fixture (the noisy luma
+        // makes restoration active), so both the stream and the recon must
+        // differ from the same fixture without --restoration; single-tile and
+        // explicit multi-tile 2x1 must encode.
         const std::filesystem::path inMono = dir / "rest_mono.y4m";
-        writeFile(inMono.string(), fixtureGridY4mMono(128, 128));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--restoration"}), 4);
+        std::vector<std::uint8_t> myMono(128 * 128);
+        std::uint32_t sMono = 123456789u;
+        for (int r = 0; r < 128; ++r)
+            for (int c = 0; c < 128; ++c) {
+                sMono = sMono * 1664525u + 1013904223u;
+                myMono[static_cast<std::size_t>(r) * 128 + c] = static_cast<std::uint8_t>(
+                    (((sMono >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+            }
+        writeFile(inMono.string(),
+                  makeY4mMono("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 Cmono", {myMono}));
+        const std::filesystem::path outMonoRes = dir / "rest_mono.obu";
+        const std::filesystem::path outMonoNo = dir / "noRest_mono.obu";
+        const std::filesystem::path recMonoRes = dir / "rest_mono_recon.raw";
+        const std::filesystem::path recMonoNo = dir / "noRest_mono_recon.raw";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", outMonoRes.string(), "--qp",
+                           "100", "--restoration", "--recon", recMonoRes.string()}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", outMonoNo.string(), "--qp",
+                           "100", "--recon", recMonoNo.string()}),
+                   0);
+        std::vector<std::uint8_t> moma, momb;
+        REQUIRE(readFile(outMonoRes.string(), &moma));
+        REQUIRE(readFile(outMonoNo.string(), &momb));
+        CHECK(moma != momb);
+        REQUIRE(readFile(recMonoRes.string(), &moma));
+        REQUIRE(readFile(recMonoNo.string(), &momb));
+        REQUIRE(moma.size() == momb.size());
+        std::size_t monodiff = 0;
+        for (std::size_t i = 0; i < moma.size(); ++i)
+            if (moma[i] != momb[i]) ++monodiff;
+        CHECK(monodiff > 0);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--qp", "100",
+                         "--restoration", "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        const std::filesystem::path inMono64 = dir / "rest_mono64.y4m";
+        std::vector<std::uint8_t> myMono64(64 * 64);
+        for (int i = 0; i < 64 * 64; ++i)
+            myMono64[(std::size_t)i] = static_cast<std::uint8_t>(((i * 37) ^ (i >> 3)) & 0xff);
+        writeFile(inMono64.string(),
+                  makeY4mMono("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono", {myMono64}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono64.string(), "-o", out.string(), "--qp",
+                         "100", "--restoration"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        std::filesystem::remove(inMono64);
+        const std::filesystem::path inMono2f = dir / "rest_mono_2f.y4m";
+        writeFile(inMono2f.string(),
+                  makeY4mMono("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 Cmono", {myMono, myMono}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono2f.string(), "-o", out.string(), "--qp",
+                         "100", "--restoration", "--tiles", "2x1"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono2f.string(), "-o", out.string(), "--qp",
+                         "100", "--restoration", "--gop", "4", "--tiles", "2x2"}),
+                 0);
+        CHECK(std::filesystem::exists(out));
+        std::filesystem::remove(out);
+        std::filesystem::remove(inMono2f);
         std::filesystem::remove(inMono);
+        std::filesystem::remove(outMonoRes);
+        std::filesystem::remove(outMonoNo);
+        std::filesystem::remove(recMonoRes);
+        std::filesystem::remove(recMonoNo);
     }
     std::filesystem::remove(in);
     std::filesystem::remove(outRes);

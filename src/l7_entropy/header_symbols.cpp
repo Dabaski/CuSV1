@@ -425,7 +425,13 @@ void encodeRestorationMode(HdrPcs* pcs, AomWriteBitBuffer* wb) {
         return;
     }
 
-    const std::int32_t num_planes = 3;  // av1_num_planes(cm)
+    // av1_num_planes(cm): a monochrome frame carries only plane 0. The pinned
+    // SVT reference hardcodes 3 because its restoration path is 4:2:0-only;
+    // CuSV1 supports monochrome restoration, and decoders read one plane for
+    // monochrome frames (dav1d obu.c, libaom).
+    std::int32_t num_planes = 3;
+    if (pcs->monochrome) num_planes = 1;
+
     std::int32_t all_none = 1, chroma_none = 1;
     for (std::int32_t p = 0; p < num_planes; ++p) {
         const HdrRestorationInfo* rsi = &pcs->rst_info[p];

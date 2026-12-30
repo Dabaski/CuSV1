@@ -3297,7 +3297,10 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
     // encode_partition_av1 (writePartition). emitKeyframeRestorationSb no-ops
     // on a RESTORE_NONE plane; rst == nullptr skips it entirely.
     if (size == 64 && g.rst != nullptr && g.emit) {
-        emitKeyframeRestorationSb(g.rst, g.fc, miRow, miCol, static_cast<int>(bs), static_cast<int>(bs), g.w);
+        const int rstMiRow = miRow + g.rst->miRow;
+        const int rstMiCol = miCol + g.rst->miCol;
+        emitKeyframeRestorationSb(g.rst, g.fc, rstMiRow, rstMiCol, static_cast<int>(bs),
+                                   static_cast<int>(bs), g.w);
     }
     if (g.emit) {
         entropy::writePartition(g.w, g.fc, bs, hasRows ? 1 : 0, hasCols ? 1 : 0,

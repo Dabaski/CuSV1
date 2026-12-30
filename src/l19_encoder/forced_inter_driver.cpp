@@ -2178,7 +2178,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             (std::size_t)3 * units);
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recF.data(), recUF.data(), recVF.data(), srcF.data(), srcUF.data(),
-                srcVF.data(), W, cw, cw, W, H, &restPc, restype, frameRsi, unitInfos.data())) {
+                srcVF.data(), W, cw, cw, W, H, &restPc, restype, frameRsi, unitInfos.data(),
+                nullptr, nullptr, nullptr, enc->monochrome)) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -2247,15 +2248,28 @@ entUnits[p].data()
                 rstTile.miRow = py / 4;
                 rstTile.miCol = px / 4;
                 if (keyframe) {
-                    entropy::DcSignLevelCoeffNa naY, naU, naV;
-                    std::memset(&naY, 0xFF, sizeof(naY));
-                    std::memset(&naU, 0xFF, sizeof(naU));
-                    std::memset(&naV, 0xFF, sizeof(naV));
-                    std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
-                    pipeline::encodeFrameChromaQ(
-                        srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(),
-                        coeffsU.data(), coeffsV.data(), modesY, modesU, modesV, eobsY, eobsU,
-                        eobsV, baseQIdx, 64, &wTile, &fcTile, &naY, &naU, &naV, &rstTile);
+                    if (enc->monochrome) {
+                        entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+                        std::memset(&naWY, 0xFF, sizeof(naWY));
+                        std::memset(&naWU, 0xFF, sizeof(naWU));
+                        std::memset(&naWV, 0xFF, sizeof(naWV));
+                        const int kfLossless = static_cast<int>(baseQIdx == 0);
+                        pipeline::encodeFrameKeyframeGridQ(
+                            srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(),
+                            coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx,
+                            &wTile, &fcTile, &naWY, &naWU, &naWV, 1, kfLossless, &rstTile);
+                    } else {
+                        entropy::DcSignLevelCoeffNa naY, naU, naV;
+                        std::memset(&naY, 0xFF, sizeof(naY));
+                        std::memset(&naU, 0xFF, sizeof(naU));
+                        std::memset(&naV, 0xFF, sizeof(naV));
+                        std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
+                        pipeline::encodeFrameChromaQ(
+                            srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(),
+                            coeffsU.data(), coeffsV.data(), modesY, modesU, modesV, eobsY,
+                            eobsU, eobsV, baseQIdx, 64, &wTile, &fcTile, &naY, &naU, &naV,
+                            &rstTile);
+                    }
                 } else {
                     pixels::Plane refYT(64, 64, kF1Border), refUT(32, 32, kF1Border),
                         refVT(32, 32, kF1Border);
@@ -2402,7 +2416,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
         reconV->width() != enc->width / 2 || reconV->height() != enc->height / 2)
         return 0;
     if (result != nullptr) std::memset(result, 0, sizeof(*result));
-    if (enc->width != 64 || enc->height != 64) {
+    if (enc->width != 64 || enc->height != 64 || (enc->monochrome && enc->restoration)) {
         return lowDelayPEncodeMultiTile(enc, srcY, srcU, srcV, dst, dstBytes, reconY,
                                          reconU, reconV, result, baseQIdx, fullLambda,
                                          frameRate, maxWidth, maxHeight, level);

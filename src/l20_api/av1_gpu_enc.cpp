@@ -557,9 +557,9 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
     const int lossless = enc->cfg.qp == 0 ? 1 : 0;
 
-    // CDEF-4d R4b-2: the two-pass loop-restoration orchestration (8-bit 4:2:0
-    // only; mono/lossless/10-bit are refused at create; multi-tile grids run
-    // through encodeKeyframeTilesGrid below).
+    // CDEF-4d R4b-2: the two-pass loop-restoration orchestration (8-bit only;
+    // lossless/10-bit are refused at create; mono uses the drive's monochrome
+    // mode; multi-tile grids run through encodeKeyframeTilesGrid below).
     // Pass 1 builds the recon with no emission; deblock + CDEF run on it (the
     // reference order deblock -> CDEF -> restoration); the restoration search +
     // apply runs over tight-stride copies of the filtered recon and the source;
@@ -567,7 +567,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     // the restoration coefficients are emitted. The final recon is the
     // restoration-FILTERED recon (the decoder applies the same filter to its
     // decode of the unfiltered recon, so encoder recon == decoder recon).
-    if (enc->cfg.restoration && !monochrome) {
+    if (enc->cfg.restoration) {
         // Pass 1: build the recon, no emission (a scratch writer is unused).
         {
             std::vector<std::uint8_t> scratch((std::size_t)W * H * 8 + 65536, 0);
@@ -647,11 +647,11 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 srcVBuf.data(), W, cw, cw, W, H, &pcs, restype, rsi, srcUnitInfo.data(),
                 enc->cfg.cdef ? preFilteredY.data() : nullptr,
                 enc->cfg.cdef ? preFilteredU.data() : nullptr,
-                enc->cfg.cdef ? preFilteredV.data() : nullptr))
+                enc->cfg.cdef ? preFilteredV.data() : nullptr, monochrome))
             return false;
-        // The emission state. The SaverCm is the frame-geometry carrier the
-        // emission reads (the drive's internal RestCm is not exported); 4:2:0
-        // 8-bit, no superres, matching the drive's subsampling flags.
+    // The emission state. The SaverCm is the frame-geometry carrier the
+    // emission reads (the drive's internal RestCm is not exported); 8-bit,
+    // no superres, matching the drive's subsampling flags.
         l10_filters::restoration::SaverCm cm{};
         cm.frameWidth = static_cast<std::uint16_t>(W);
         cm.frameHeight = static_cast<std::uint16_t>(H);
@@ -710,8 +710,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         // The final recon is the restoration-FILTERED recon (recBuf), not the
         // pass 2 walk's unfiltered recon.
         enc->reconY = recBuf;
-        enc->reconU = recUBuf;
-        enc->reconV = recVBuf;
+        if (!monochrome) {
+            enc->reconU = recUBuf;
+            enc->reconV = recVBuf;
+        }
         return true;
     }
 
@@ -983,7 +985,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             (std::size_t)3 * restUnits);
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recBuf.data(), recUBuf.data(), recVBuf.data(), srcBuf.data(), srcUBuf.data(),
-                srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data())) {
+                srcVBuf.data(), W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(), nullptr, nullptr, nullptr, monochrome)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1038,11 +1040,13 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col)
                 recY.at(col, row) = recBuf[(std::size_t)row * W + col];
-        for (int row = 0; row < ch; ++row)
-            for (int col = 0; col < cw; ++col) {
-                recU.at(col, row) = recUBuf[(std::size_t)row * cw + col];
-                recV.at(col, row) = recVBuf[(std::size_t)row * cw + col];
-            }
+        if (!monochrome) {
+            for (int row = 0; row < ch; ++row)
+                for (int col = 0; col < cw; ++col) {
+                    recU.at(col, row) = recUBuf[(std::size_t)row * cw + col];
+                    recV.at(col, row) = recVBuf[(std::size_t)row * cw + col];
+                }
+        }
         for (int p = 0; p < 3; ++p) {
             enc->restorationType[p] = restype[p];
             enc->restorationUnitSize[p] = rsi[p].restorationUnitSize;
@@ -1364,7 +1368,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
         // low-delay P surface (R8/R9, keyframe + P frames). Multi-tile
         // keyframes, all-intra frames and low-delay P frames are supported.
-        // Mono / lossless / 10-bit / non-64-multiples remain refused (named).
+        // Lossless / 10-bit / non-64-multiples remain refused (named).
         if (cfg->restoration != 1) {
             createError() = "restoration must be 0 or 1";
             return nullptr;
@@ -1373,19 +1377,15 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "10-bit restoration is not wired (CDEF-4d R4b-2 8-bit only)";
             return nullptr;
         }
-        if (cfg->chroma != AV1_GPU_CHROMA_420) {
-            createError() = "restoration requires 4:2:0 chroma (CDEF-4d R4b-2 mono not wired)";
-            return nullptr;
-        }
         if (cfg->qp == 0) {
             createError() = "restoration lossless is not wired (CDEF-4d R4b-2 qindex 1..255)";
             return nullptr;
         }
         if ((cfg->width & 63) != 0 || (cfg->height & 63) != 0) {
             createError() =
-                "restoration requires width/height multiples of 64 (the single-unit search is "
-                "exact for the uniform 64x64 NONE-leaf grid; partial-edge geometries are a named "
-                "follow-up)";
+                "restoration requires width/height multiples of 64 (the 64x64 restoration unit "
+                "grid is exact for the uniform NONE-leaf grid; partial-edge geometries are a "
+                "named follow-up)";
             return nullptr;
         }
     }

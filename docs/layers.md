@@ -7296,6 +7296,32 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   size/SHA-256 checks and separate `fate_regression` output. This is not AV1
   conformance and not an SVT-AV1 parity claim.
 
+## 2026-12-30: multi-tile and monochrome loop restoration
+
+- Multi-tile restoration (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `encodeFrameKeyframeTilesQ` accepts optional `KeyframeRestorationState` and a
+  per-tile array of `entropy::RestorationRunningRefs*`; each tile starts from
+  default restoration refs. `encodeKeyframeTilesGrid` runs pass 1, the
+  full-frame multi-unit `restorationDriveFrame`, resets per-tile writers/CDFs,
+  runs pass 2 with per-tile restoration coefficient emission, and keeps the
+  filtered recon. `assembleLegacyTiles` copies restoration type/unit-size into
+  `FrameConfig`. Explicit multi-tile keyframe/all-intra restoration is no
+  longer refused at create.
+- Monochrome restoration (`src/l10_filters/restoration_pick.cpp`,
+  `src/l7_entropy/header_symbols.cpp`, `src/l19_encoder/forced_inter_driver.cpp`,
+  `src/l20_api/av1_gpu_enc.cpp`): `restorationDriveFrame` has a monochrome mode
+  (plane 0 only, chroma `RESTORE_NONE`); `encodeRestorationMode` writes
+  `av1_num_planes(cm)` planes (1 for monochrome; AV1 spec 5.9.20, dav1d/libaom;
+  the pinned SVT reference hardcodes 3). Tile-local `encodeFrameKeyframeGridQ`
+  emission adds the restoration state's tile origin to SB coordinates, and
+  64x64 mono restoration routes through the generalized low-delay helper.
+- Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
+  decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
+  single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
+  `rst_mt_f0_2f.obu` and `rst_mono_128.obu`. Measured 2026-12-30:
+  `av1_cli_tests` 56/56 cases / 949,541 assertions; Release CTest 25/25 in
+  237.62 s; Debug ASan CTest 25/25 in 868.65 s.
+
 ## Where the deep detail lives
 
 - `AGENTS.md` - the layer map with the standing rules and citations.

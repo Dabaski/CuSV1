@@ -2000,7 +2000,7 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     std::int32_t height, RestSegPcs* outPcs, std::int32_t outType[3],
     restoration::RestorationInfo* outRsi, restoration::RestorationUnitInfo* outUnitInfo,
     const std::uint8_t* preFilteredY, const std::uint8_t* preFilteredU,
-    const std::uint8_t* preFilteredV) {
+    const std::uint8_t* preFilteredV, int monochrome) {
     const std::int32_t cw = width / 2; // 4:2:0 chroma
     const std::int32_t ch = height / 2;
     if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
@@ -2030,10 +2030,17 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     // filters recover toward) is the input (rest_process.c:305-:310).
     fill(reconY, strideY, width, height, strideL, orgY);
     fill(inputY, strideY, width, height, strideL, srcY);
-    fill(reconU, strideU, cw, ch, strideC, orgU);
-    fill(inputU, strideU, cw, ch, strideC, srcU);
-    fill(reconV, strideV, cw, ch, strideC, orgV);
-    fill(inputV, strideV, cw, ch, strideC, srcV);
+    if (!monochrome) {
+        fill(reconU, strideU, cw, ch, strideC, orgU);
+        fill(inputU, strideU, cw, ch, strideC, srcU);
+        fill(reconV, strideV, cw, ch, strideC, orgV);
+        fill(inputV, strideV, cw, ch, strideC, srcV);
+    } else {
+        orgU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        srcU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        orgV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        srcV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+    }
     trialY.assign((std::size_t)strideL * (height + 2 * pad), 0);
     trialU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
     trialV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
@@ -2046,9 +2053,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     cm.useHighbd = 0;
     cm.wnFilterCtrls.enabled = 1;
     cm.wnFilterCtrls.filterTapLvl = 1;
-    cm.wnFilterCtrls.useChroma = 1;
+    cm.wnFilterCtrls.useChroma = monochrome ? 0 : 1;
     cm.sgFilterCtrls.enabled = 1;
-    cm.sgFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.useChroma = monochrome ? 0 : 1;
     cm.sgFilterCtrls.startEp[0] = 0;
     cm.sgFilterCtrls.endEp[0] = 3;
     cm.sgFilterCtrls.epInc[0] = 1;
@@ -2162,8 +2169,13 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         std::vector<std::uint8_t> dstV((std::size_t)dstStrideC * (ch + 2 * dstPad), 0);
         std::vector<std::uint8_t> appY, appU, appV; // fresh bordered recon copies
         fill(reconY, strideY, width, height, strideL, appY);
-        fill(reconU, strideU, cw, ch, strideC, appU);
-        fill(reconV, strideV, cw, ch, strideC, appV);
+        if (!monochrome) {
+            fill(reconU, strideU, cw, ch, strideC, appU);
+            fill(reconV, strideV, cw, ch, strideC, appV);
+        } else {
+            appU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+            appV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        }
 
         // Save the stripe boundary lines from the recon frame before the filter
         // runs (reference cdef_process.c:734 / restoration.c:1667). The save
@@ -2188,8 +2200,13 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
         if (preFilteredY != nullptr) {
             std::vector<std::uint8_t> preY, preU, preV;
             fill(preFilteredY, strideY, width, height, strideL, preY);
-            fill(preFilteredU, strideU, cw, ch, strideC, preU);
-            fill(preFilteredV, strideV, cw, ch, strideC, preV);
+            if (!monochrome) {
+                fill(preFilteredU, strideU, cw, ch, strideC, preU);
+                fill(preFilteredV, strideV, cw, ch, strideC, preV);
+            } else {
+                preU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+                preV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+            }
             restoration::SaverFrame preFrame{};
             preFrame.buf[0] = framePtr(preY, strideL);
             preFrame.buf[1] = framePtr(preU, strideC);
@@ -2293,8 +2310,10 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
                     out[(std::size_t)r * outStride + c] = f[(std::size_t)r * srcStride + c];
         };
         writeBack(appY, strideL, reconY, strideY, width, height);
-        writeBack(appU, strideC, reconU, strideU, cw, ch);
-        writeBack(appV, strideC, reconV, strideV, cw, ch);
+        if (!monochrome) {
+            writeBack(appU, strideC, reconU, strideU, cw, ch);
+            writeBack(appV, strideC, reconV, strideV, cw, ch);
+        }
     }
 
     // Report the structural result: the extend flags the search set + the
