@@ -7676,6 +7676,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   FFmpeg/libdav1d and libaom-av1 decode raw yuv422p equal to encoder
   recon. FFmpeg acceptance includes `y422_lossy_128_2f.obu` and
   `y422_mt_lossy_128_2f.obu`.
+- 10-bit 4:2:2 lossy keyframes (4:2:2 slice 6, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`): the HBD
+  `leaf64` lambda gained a `chroma422` lossy branch mirroring the 8-bit
+  slice (uvX=px/2, uvY=py, uvw<=32, uvh<=64; two TX_32X32 DCT_DCT TUs per
+  plane stacked vertically, per-TU DC prediction from current chroma
+  recon, highbdFwdTxfmHb at TX_32X32, quantizeFpHb log_scale 1,
+  writeBlockCoeffs TX_32X32 / bsize BLOCK_32X64, invTxfm2dAddHb32x32).
+  The HBD chroma422 grid guard allows lossy 4:2:2 at 64-multiple dims;
+  create drops the 10-bit lossy refusal and keeps the lossy partial-
+  edge, lossy in-loop filter and low-delay P refusals. The full CLI run
+  caught the stale P4-8 bad10 entry "10-bit chroma 3 (4:2:2 not wired)"
+  at `tools/cli/tests/test_cli.cpp:846`/`:847`; it is now "10-bit
+  chroma 4 (invalid)". External probe over 6 lossy 10-bit cases
+  (64x64 1f q100; 128x128 1f/2f q100; 192x128 1f q100; 256x128 2f q100
+  2x2; 128x128 2f q200 2x1): FFmpeg/libdav1d and libaom-av1 decode raw
+  yuv422p10le equal to encoder recon. FFmpeg acceptance includes
+  `y422p10_lossy_128_2f.obu` and `y422p10_mt_lossy_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

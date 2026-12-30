@@ -33,7 +33,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit and 10-bit 4:2:2 lossless multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:2:2 slice 3); the multi-tile keyframe walk carries chroma422 with full-height chroma tiles and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le to the exact source/recon. Lossy and low-delay P 4:2:2 remain open, as do 4:4:4 low-delay P and the full HBD decision.
 2026-12-30 update: 8-bit and 10-bit 4:2:2 lossless single-tile keyframes now cover the generic partial-edge keyframe grid (176x144, 96x64, 64x80, 40x48) via the generalized leaf16 lossless chroma walk (8x16 chroma, BLOCK_8X16); FFmpeg/libdav1d and libaom-av1 decode raw yuv422p/yuv422p10le to the exact source/recon. Lossy/low-delay P 4:2:2, partial-edge multi-tile 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 8-bit 4:2:2 lossy keyframes are supported at 64-multiple dimensions (single-tile, multi-tile and all-intra multi-frame); a 64x64 luma leaf maps to a 32x64 chroma block coded as two TX_32X32 DCT_DCT TUs (AV1 4:2:2 chroma tx for a 64x64 luma block is TX_32X32, not TX_32X64). FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit lossy and partial-edge lossy 4:2:2, 4:2:2 in-loop filters, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 234.18 s; full Debug ASan CTest 25/25 in 898.70 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,090 assertions.
+2026-12-30 update: 10-bit 4:2:2 lossy keyframes are supported at 64-multiple dimensions (single-tile, multi-tile and all-intra multi-frame) via two TX_32X32 DCT_DCT chroma TUs per 32x64 chroma block; FFmpeg/libdav1d and libaom-av1 decode raw yuv422p10le to the exact encoder recon. Lossy partial-edge 4:2:2, 4:2:2 in-loop filters, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 234.24 s; full Debug ASan CTest 25/25 in 898.33 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,111 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -384,11 +385,12 @@ This record lists the measured state at HEAD
    4:4:4 slices 1-12, 2026-12-30). 8-bit and 10-bit 4:2:2 lossless keyframes are supported
    as single-tile frames on the generic partial-edge keyframe grid (BLOCK_8X16
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
-   8-bit 4:2:2 lossy keyframes (single/multi-tile, single/all-intra multi-frame)
-   are supported at 64-multiple dimensions via two TX_32X32 chroma TUs per
-   32x64 chroma block (4:2:2 slices 1-5, 2026-12-30); 10-bit lossy, lossy
-   partial-edge, 4:2:2 in-loop filters, lossy/low-delay P 4:2:2, partial-edge
-   multi-tile 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+   8-bit and 10-bit 4:2:2 lossy keyframes (single/multi-tile,
+   single/all-intra multi-frame) are supported at 64-multiple dimensions via
+   two TX_32X32 chroma TUs per 32x64 chroma block (4:2:2 slices 1-6,
+   2026-12-30); lossy partial-edge, 4:2:2 in-loop filters, lossy/low-delay P
+   4:2:2, partial-edge multi-tile 4:2:2, 4:4:4 low-delay P and the full HBD
+   decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -652,3 +654,49 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_422_lossy.log`
   - `build/n2_ref_probe/ctest_asan_422_lossy.log`
   - `build/n2_ref_probe/fate_422_lossy.log`
+
+### 10-bit 4:2:2 lossy keyframes (64-multiple dimensions)
+
+- 64x64 1f q100, 128x128 1f q100, 128x128 2f q100, 192x128 1f q100,
+  256x128 2f q100 2x2 and 128x128 2f q200 2x1; single-tile, multi-tile and
+  all-intra multi-frame 10-bit lossy 4:2:2 keyframes at 64-multiple dims.
+- The HBD `leaf64` lambda in `encodeFrameKeyframeGridHbd10Q` gained a
+  `chroma422` lossy branch mirroring the 8-bit slice: uvX=px/2, uvY=py,
+  uvw<=32, uvh<=64; two TX_32X32 DCT_DCT TUs stacked vertically per plane,
+  each with per-TU DC prediction from the current chroma recon,
+  highbdFwdTxfmHb at TX_32X32, quantizeFpHb log_scale 1, writeBlockCoeffs
+  TX_32X32 with bsize BLOCK_32X64 and invTxfm2dAddHb32x32. The HBD chroma422
+  grid guard now allows lossy 4:2:2 at 64-multiple dims (lossless still
+  covers the partial-edge grid). No coefficient-buffer change was needed for
+  10-bit because the HBD walk carries recon only.
+- Create drops the 10-bit lossy 4:2:2 refusal and keeps the lossy partial-
+  edge refusal ("4:2:2 lossy keyframes require width/height multiples of 64
+  (lossless covers the partial-edge grid)"), the lossy in-loop filter refusal
+  ("4:2:2 in-loop filters are not wired yet (lossy 4:2:2 keyframes only)") and
+  the low-delay P refusal.
+- Stale test update found by the full CLI run: P4-8's bad10 table still
+  expected "10-bit chroma 3 (4:2:2 not wired)" to fail create; it failed at
+  `tools/cli/tests/test_cli.cpp:846` and `:847` once 10-bit lossy 4:2:2 was
+  admitted. The entry is now "10-bit chroma 4 (invalid)" (enum 4 is not a
+  supported chroma format), matching the earlier 4:4:4 stale-entry fix.
+- RED evidence (`build/n2_ref_probe/red_422p10_lossy.log`): the extended
+  10-bit 4:2:2 test failed at `tools/cli/tests/test_cli.cpp:5120`,
+  REQUIRE_EQ(runCli({... "--qp", "100", "--recon" ...}), 0) values 4, 0 with
+  CLI error `10-bit 4:2:2 lossy keyframes are not wired yet (8-bit only)`.
+- GREEN measured:
+  - Focused 10-bit 4:2:2 test: 1 case / 54 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,111 assertions.
+  - External probe `build/n2_ref_probe/probe_422_lossy.py 10` over 6 cases:
+    enc=0 dec=0 aom=0 on every case and FFmpeg/libdav1d and libaom-av1 decode
+    raw yuv422p10le equal to encoder recon. FFmpeg acceptance adds
+    `y422p10_lossy_128_2f.obu` and `y422p10_mt_lossy_128_2f.obu`.
+  - Full Release CTest 25/25 in 234.24 s; full Debug ASan CTest 25/25 in
+    898.33 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_422p10_lossy.log`
+  - `build/n2_ref_probe/probe_422_lossy.py`
+  - `build/n2_ref_probe/probe_422_lossy_10b.log`
+  - `build/n2_ref_probe/cli_after_422p10_lossy.log`
+  - `build/n2_ref_probe/ctest_release_422p10_lossy.log`
+  - `build/n2_ref_probe/ctest_asan_422p10_lossy.log`
+  - `build/n2_ref_probe/fate_422p10_lossy.log`

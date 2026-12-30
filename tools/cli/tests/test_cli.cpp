@@ -829,7 +829,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
             void (*mutate)(Av1GpuCfg*);
         };
         static const Bad10 bad10[] = {
-            {"10-bit chroma 3 (4:2:2 not wired)", [](Av1GpuCfg* c) { c->chroma = 3; }},
+    {"10-bit chroma 4 (invalid)", [](Av1GpuCfg* c) { c->chroma = 4; }},
             {"10-bit 72x128 (invalid grid residue)",
              [](Av1GpuCfg* c) { c->width = 72; }},
             {"10-bit 128x24 (invalid grid residue)",
@@ -5019,8 +5019,9 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
 
 // Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input, 64-multiple
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
-// frame and all-intra multi-frame). 10-bit lossy, lossy low-delay P, lossy
-// in-loop filters and grid-invalid 4:2:2 remain refused.
+// frame and all-intra multi-frame), plus 10-bit lossy keyframes at 64-multiple
+// dimensions. 10-bit lossy low-delay P, lossy in-loop filters, lossy
+// partial-edge and grid-invalid 4:2:2 remain refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5111,8 +5112,61 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == rawSmall);
     }
-    // Refusals: 4:2:2 lossy and grid-invalid dimensions are not wired.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    // 10-bit 4:2:2 lossy keyframes at 64-multiple dimensions (single-tile,
+    // multi-frame and multi-tile): recon is produced and differs from source.
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw64.size());
+        CHECK(got != raw64);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size());
+        CHECK(got != raw128);
+    }
+    {
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                           "--tiles", "2x1", "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw128.size());
+        CHECK(got != raw128);
+    }
+    // Refusals: 10-bit lossy low-delay P, in-loop filters and lossy
+    // partial-edge 4:2:2 are not wired; grid-invalid dimensions stay refused.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--gop", "4"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--deblock"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--cdef"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
+                     "--restoration"}),
+             4);
+    {
+        const std::filesystem::path inLossyPe = dir / "y422p10_176x144_lossy.y4m";
+        std::vector<std::uint8_t> rawLossyPe;
+        writeFile(inLossyPe.string(), makeY4m(176, 144, 1, &rawLossyPe));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inLossyPe.string(), "-o", out.string(), "--qp",
+                         "100"}),
+                 4);
+        std::filesystem::remove(inLossyPe);
+    }
     {
         const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
