@@ -255,6 +255,36 @@ std::vector<std::uint8_t> noisyHbdY4m420p10(int w, int h, int frames = 1) {
     return bytes;
 }
 
+// Checkpoint 1 10-bit 4:4:4 fixture: w x h yuv444p10le (2 bytes/sample LE,
+// full-size U and V planes). Y = (7c + 11r + 64) & 1023,
+// U = (13c + 5r + 200) & 1023, V = 1023 - U.
+std::vector<std::uint8_t> hbdRaw444p10(int w, int h) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve((std::size_t)w * h * 3 * 2);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            appendLe16(&bytes, (std::uint16_t)((c * 7 + r * 11 + 64) & 1023));
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            appendLe16(&bytes, (std::uint16_t)((c * 13 + r * 5 + 200) & 1023));
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            appendLe16(&bytes, (std::uint16_t)(1023 - ((c * 13 + r * 5 + 200) & 1023)));
+    return bytes;
+}
+std::vector<std::uint8_t> hbdY4m444p10(int w, int h, int frames = 1) {
+    const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                             " F30:1 Ip A1:1 C444p10\n";
+    std::vector<std::uint8_t> bytes(hdr.begin(), hdr.end());
+    const std::vector<std::uint8_t> raw = hbdRaw444p10(w, h);
+    for (int f = 0; f < frames; ++f) {
+        const char marker[] = "FRAME\n";
+        bytes.insert(bytes.end(), marker, marker + 6);
+        bytes.insert(bytes.end(), raw.begin(), raw.end());
+    }
+    return bytes;
+}
+
 }  // namespace
 
 TEST_CASE("B2: av1_gpu_enc_create precompiles GPU64 kernels into the PTX cache") {
@@ -310,7 +340,8 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1, 8},  // mono odd dims legal
         {"YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p10", 128, 128, 30, 1, 0, 10},
 {"YUV4MPEG2 W64 H64 F30:1 Cmono10", 64, 64, 30, 1, 1, 10},
-{"YUV4MPEG2 W64 H64 F30:1 C444", 64, 64, 30, 1, 2, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C444", 64, 64, 30, 1, 2, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C444p10", 64, 64, 30, 1, 2, 10},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -4428,6 +4459,51 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
              4);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                      "--restoration"}),
+             4);
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
+// Checkpoint 1: 10-bit 4:4:4 lossless keyframes: C444p10 y4m input at
+// 64-multiple dimensions, single-frame and all-intra multi-frame; lossy
+// 10-bit 4:4:4 and multi-tile remain refused for now.
+TEST_CASE("Checkpoint 1: 10-bit 4:4:4 lossless keyframes") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in64 = dir / "y444p10_64.y4m";
+    const std::filesystem::path in128 = dir / "y444p10_128_2f.y4m";
+    const std::filesystem::path out = dir / "y444p10.obu";
+    const std::filesystem::path rec = dir / "y444p10.raw";
+    writeFile(in64.string(), hbdY4m444p10(64, 64, 1));
+    writeFile(in128.string(), hbdY4m444p10(128, 128, 2));
+    std::vector<std::uint8_t> got;
+    {
+        const std::vector<std::uint8_t> raw64 = hbdRaw444p10(64, 64);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw64);
+    }
+    {
+        const std::vector<std::uint8_t> raw128 = hbdRaw444p10(128, 128);
+        std::vector<std::uint8_t> want = raw128;
+        want.insert(want.end(), raw128.begin(), raw128.end());
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == want);
+    }
+    // Lossy and multi-tile 10-bit 4:4:4 keyframes are not wired yet.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--tiles", "2x1"}),
              4);
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);

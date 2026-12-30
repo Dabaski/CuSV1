@@ -3432,7 +3432,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::DcSignLevelCoeffNaWide* naY,
                                    entropy::DcSignLevelCoeffNaWide* naU,
                                    entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                                   const KeyframeRestorationState* rst) {
+                                   const KeyframeRestorationState* rst, int chroma444) {
     if (writer == nullptr || fc == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr || srcY == nullptr || reconY == nullptr)
         return;
@@ -3441,8 +3441,13 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         return;
     if (!keyframeHbdGeometryValid(width, height) || qindex < 0 || qindex > 255) return;
     const bool lossless = (qindex == 0);
+    // Checkpoint 1: 10-bit 4:4:4 lossless keyframes use full-size chroma
+    // planes at 64-multiple dimensions; 10-bit 4:4:4 lossy is a later slice.
+    if (chroma444 && (monochrome || !lossless || (width % 64) != 0 || (height % 64) != 0))
+        return;
     constexpr int bd = 10;
-    const int cw = width / 2, ch = height / 2;
+    const int cw = chroma444 ? width : width / 2;
+    const int ch = chroma444 ? height : height / 2;
     const int lumaMiCols = width / 4, lumaMiRows = height / 4;
     const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
     transforms::QuantTables qt;
@@ -3487,12 +3492,11 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
                                           lumaMiCols, lumaMiRows, writer, fc, scan4);
             if (!monochrome) {
-            const int uvX = px / 2, uvY = py / 2;
+            const int uvX = chroma444 ? px : px / 2;
+            const int uvY = chroma444 ? py : py / 2;
             const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
-            const int uvw = ((cw - uvX) < 32) ? (cw - uvX) : 32;
-            const int uvh = ((ch - uvY) < 32) ?
-                (ch - uvY)
-                : 32;
+            const int uvw = chroma444 ? vw : (((cw - uvX) < 32) ? (cw - uvX) : 32);
+            const int uvh = chroma444 ? vh : (((ch - uvY) < 32) ? (ch - uvY) : 32);
             for (int comp = 0; comp < 2; ++comp) {
                 const std::uint16_t* csrc = comp ?
                     srcV
@@ -3507,7 +3511,9 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                     for (int tx = 0; tx < uvw; tx += 4)
                         emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
                                               uvmiRow + ty / 4, uvmiCol + tx / 4,
-                                              entropy::BLOCK_32X32, entropy::COMPONENT_CHROMA,
+                                              chroma444 ? entropy::BLOCK_64X64
+                                                        : entropy::BLOCK_32X32,
+                                              entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
                                               scan4);
             }

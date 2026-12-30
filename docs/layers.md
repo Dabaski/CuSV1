@@ -7433,6 +7433,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   lossless recon equals source, lossy recon differs from source, and
   FFmpeg/libdav1d and libaom-av1 decode to encoder recon. FFmpeg acceptance
   includes `y444_mt_lossless_128_2f.obu` and `y444_mt_lossy_128_2f.obu`.
+- 10-bit 4:4:4 lossless keyframes (4:4:4 slice 4, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l6_pipeline/pipeline.h`,
+  `src/l20_api/av1_gpu_enc.cpp`, `src/l8_bitstream/stream_writer.cpp`,
+  `tools/cli/y4m_reader.cpp`): added the C444p10 y4m tag (2 bytes/sample
+  little-endian, full-size U/V planes); `validateStream` admits HIGH-profile
+  (profile 1) 10-bit 4:4:4; `encodeFrameKeyframeGridHbd10Q` gained a trailing
+  `chroma444` flag that requires non-monochrome lossless 64-multiple frames,
+  sets cw/ch to width/height and emits full-size leaf64 chroma as 4x4 WHT TUs
+  with BLOCK_64X64 chroma blocks; `encodeKeyframeTileGrid10` sizes, loads and
+  returns full-size chroma planes and passes the flag; CLI default U/V strides
+  for 10-bit 4:4:4 are width*2 bytes. Supported: 10-bit 4:4:4 lossless
+  single-tile keyframes at 64-multiple dimensions, single-frame and all-intra
+  multi-frame. 10-bit 4:4:4 lossy/multi-tile and all 4:4:4 low-delay P remain
+  refused. External probe over 5 lossless cases (64x64 1f, 128x128 1f/2f,
+  192x128 1f, 256x128 1f): recon == source and FFmpeg/libdav1d and libaom-av1
+  decode raw yuv444p10le equal to recon/source. FFmpeg acceptance includes
+  `y444p10_lossless_64_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

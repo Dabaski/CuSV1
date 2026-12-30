@@ -118,6 +118,11 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                     info.chroma = 2;
                     info.bitDepth = 8;
                     info.chromaTag = "444";
+                } else if (value == "444p10") {
+                    // Checkpoint 1: 10-bit 4:4:4 lossless keyframes.
+                    info.chroma = 2;
+                    info.bitDepth = 10;
+                    info.chromaTag = "444p10";
                 } else if (value == "420p9" || value == "420p12" || value == "420p14" ||
                            value == "420p16" || value == "mono9" || value == "mono12" ||
                            value == "mono16") {
@@ -128,12 +133,12 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                            value.compare(0, 3, "422") == 0 ||
                            value.compare(0, 3, "444") == 0 ||
                            value.compare(0, 3, "411") == 0 ||
-                           value == "422p10" || value == "444p10" || value == "422p12" ||
+                           value == "422p10" || value == "422p12" ||
                            value == "444p12" || value == "422p14" || value == "444p14" ||
                            value == "422p16" || value == "444p16") {
                     return headFail(Y4mError::UnsupportedChroma,
                                     "y4m chroma " + value +
-                                        " is not supported (8-bit 420/mono/444 only)");
+                                        " is not supported (8/10-bit 420/mono and 444 only)");
                 } else {
                     return headFail(Y4mError::UnsupportedChroma,
                                     "unknown y4m chroma tag " + value);
