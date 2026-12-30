@@ -745,7 +745,6 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         };
         static const Bad10 bad10[] = {
             {"10-bit chroma 2 (4:2:2)", [](Av1GpuCfg* c) { c->chroma = 2; }},
-            {"10-bit gop 2 (low-delay P)", [](Av1GpuCfg* c) { c->gop_size = 2; }},
             {"10-bit 72x128 (invalid grid residue)",
              [](Av1GpuCfg* c) { c->width = 72; }},
             {"10-bit 128x24 (invalid grid residue)",
@@ -1306,7 +1305,7 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(g);
     }
     {
-        // 10-bit all-intra multi-frame is accepted; 128x128 low-delay P is refused (64x64 supported).
+        // 10-bit all-intra multi-frame and low-delay P are accepted.
         std::vector<std::uint8_t> two = hbdY4m420p10(128, 128);
         const std::string fr = "FRAME\n";
         two.insert(two.end(), fr.begin(), fr.end());
@@ -1320,7 +1319,9 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(out10multi);
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string(), "--gop",
                          "2"}),
-                 4);
+                 0);
+        CHECK(std::filesystem::exists(outObu));
+        std::filesystem::remove(outObu);
         std::filesystem::remove(g);
     }
     // encode errors -> 4: unsupported geometry, no frames.
@@ -1655,13 +1656,23 @@ TEST_CASE("P4-10: C ABI 10-bit multi-tile keyframes encode") {
 }
 
 TEST_CASE("P4-10: C ABI 10-bit low-delay P session encodes") {
-    const std::vector<std::uint8_t> raw = hbdRaw420p10(64, 64);
-    REQUIRE(raw.size() == 12288u);
+    struct Sz {
+        int W;
+        int H;
+    };
+    static const Sz sizes[] = {{64, 64}, {128, 128}, {192, 128}};
+    for (const Sz& sz : sizes)
     for (int qp : {0, 100}) {
+        const int W = sz.W, H = sz.H;
+        const std::vector<std::uint8_t> raw = hbdRaw420p10(W, H);
+        const int yBytes = W * H * 2;
+        const int cBytes = (W / 2) * (H / 2) * 2;
         CAPTURE(qp);
+        CAPTURE(W);
+        CAPTURE(H);
         Av1GpuCfg cfg{};
-        cfg.width = 64;
-        cfg.height = 64;
+        cfg.width = W;
+        cfg.height = H;
         cfg.fps_num = 30;
         cfg.fps_den = 1;
         cfg.qp = qp;
@@ -1670,10 +1681,10 @@ TEST_CASE("P4-10: C ABI 10-bit low-delay P session encodes") {
         cfg.bit_depth = 10;
         Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
         REQUIRE(enc != nullptr);
-        const int strides[3] = {128, 64, 64};
+        const int strides[3] = {W * 2, (W / 2) * 2, (W / 2) * 2};
         for (int f = 0; f < 4; ++f) {
-            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, raw.data(), raw.data() + 8192,
-                                              raw.data() + 10240, strides, f),
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, raw.data(), raw.data() + yBytes,
+                                              raw.data() + yBytes + cBytes, strides, f),
                        AV1_GPU_ENC_OK);
             std::uint8_t* buf = nullptr;
             std::size_t size = 0;
@@ -1686,15 +1697,15 @@ TEST_CASE("P4-10: C ABI 10-bit low-delay P session encodes") {
             const uint8_t* rv = nullptr;
             int rw = 0, rh = 0;
             REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
-            CHECK_EQ(rw, 64);
-            CHECK_EQ(rh, 64);
+            CHECK_EQ(rw, W);
+            CHECK_EQ(rh, H);
             REQUIRE(ry != nullptr);
             REQUIRE(ru != nullptr);
             REQUIRE(rv != nullptr);
             if (qp == 0) {
-                CHECK(std::memcmp(ry, raw.data(), 8192) == 0);
-                CHECK(std::memcmp(ru, raw.data() + 8192, 2048) == 0);
-                CHECK(std::memcmp(rv, raw.data() + 10240, 2048) == 0);
+                CHECK(std::memcmp(ry, raw.data(), (std::size_t)yBytes) == 0);
+                CHECK(std::memcmp(ru, raw.data() + yBytes, (std::size_t)cBytes) == 0);
+                CHECK(std::memcmp(rv, raw.data() + yBytes + cBytes, (std::size_t)cBytes) == 0);
             }
         }
         av1_gpu_enc_destroy(enc);

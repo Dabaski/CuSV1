@@ -6,7 +6,7 @@ multi-frame streams, CLI app produces valid .ivf/.obu from y4m".
 
 Status: **PARTIAL**.
 The keyframe and 8-bit low-delay P surfaces are broad.
-2026-12-30 update: 10-bit low-delay P is now supported at 64x64 (commit 3ac32ec); multi-tile 10-bit low-delay P remains refused.
+2026-12-30 update: 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (multi-tile); P mode/MV decision uses 8-bit downshifted planes.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile low-delay P restoration is now wired on the
 64x64 tile grid.

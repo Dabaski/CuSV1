@@ -1092,16 +1092,12 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (hbd10) {
         // P4-10a: 10-bit MAIN 4:2:0 or monochrome keyframe walk (HBD
         // prediction/transform/quant/emission/recon) on the generic grid
-        // (64x64 and 16x16 leaves); 10-bit low-delay P is 64x64 only; all-intra
+        // (64x64 and 16x16 leaves); 10-bit low-delay P is supported on 64x64 tile grids (up to 128 tiles); all-intra
         // multi-frame (gop_size == 0)
         // reuses the generic multi-frame TU assembly.
         if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
             createError() =
                 "10-bit keyframe walk requires a valid generic keyframe grid geometry";
-            return nullptr;
-        }
-        if (cfg->gop_size > 1 && (cfg->width != 64 || cfg->height != 64)) {
-            createError() = "10-bit low-delay P supports the 64x64 fixture only";
             return nullptr;
         }
         if ((cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) &&
