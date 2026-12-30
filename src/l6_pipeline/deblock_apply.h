@@ -17,6 +17,15 @@ struct DlfWalls;
 
 namespace pipeline {
 
+// Optional per-64x64-block coding info for low-delay P frames (one entry per
+// 64x64 tile in raster order, mirroring the deblock mi-grid fields).
+struct DeblockBlockInfo {
+    int mode;
+    int refFrame0;
+    int txDepth;
+    bool skip;
+};
+
 // P5-3d: the forced keyframe partition tree (encodeKeyframeGridNode,
 // pipeline.cpp:3079-3116: "64 -> NONE iff (px+half)<W && (py+half)<H with
 // half=size/2; 32 -> SPLIT; 16 -> NONE") recomputed into a per-MI luma
@@ -46,6 +55,8 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],
-                          const l10_filters::deblock::DlfWalls* meSkipWalls = nullptr);
+                          const l10_filters::deblock::DlfWalls* meSkipWalls = nullptr,
+                          const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
+                          int blockRows = 0);
 
 }  // namespace pipeline

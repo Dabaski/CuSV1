@@ -62,7 +62,8 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out) {
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],
-                          const l10_filters::deblock::DlfWalls* meSkipWalls) {
+                          const l10_filters::deblock::DlfWalls* meSkipWalls,
+                          const DeblockBlockInfo* blocks, int blockCols, int blockRows) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     if (yStride < width || cStride < width / 2) return false;
@@ -113,6 +114,22 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
         cells[i].txDepth = 0;
         cells[i].segmentId = 0;
         cells[i].skip = false;
+    }
+    if (blocks != nullptr) {
+        if (blockCols <= 0 || blockRows <= 0 || blockCols * 64 != width ||
+            blockRows * 64 != height)
+            return false;
+        for (int mr = 0; mr < miRows; ++mr)
+            for (int mc = 0; mc < miCols; ++mc) {
+                const int bt = (mr / 16) * blockCols + (mc / 16);
+                const DeblockBlockInfo& bi = blocks[bt];
+                auto& cell = cells[static_cast<std::size_t>(mr) * miCols + mc];
+                cell.bsize = 12;  // BLOCK_64X64
+                cell.mode = bi.mode;
+                cell.refFrame0 = bi.refFrame0;
+                cell.txDepth = bi.txDepth;
+                cell.skip = bi.skip;
+            }
     }
     std::vector<const l10_filters::deblock::DeblockMi*> ptrs(cellCount);
     for (std::size_t i = 0; i < cellCount; ++i) ptrs[i] = &cells[i];

@@ -4039,6 +4039,83 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(reconNo);
 }
 
+TEST_CASE("CDEF-4d R4b-8: CLI low-delay P deblock/CDEF changes recon") {
+    const std::filesystem::path dir = testDir();
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h);
+    std::vector<std::uint8_t> u(static_cast<std::size_t>(w / 2) * (h / 2));
+    std::vector<std::uint8_t> v(u.size());
+    std::uint32_t s = 123456789u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            y[static_cast<std::size_t>(r) * w + c] = static_cast<std::uint8_t>(
+                (((s >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (w / 2) + c;
+            u[i] = static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            v[i] = static_cast<std::uint8_t>(255 - u[i]);
+        }
+    const std::filesystem::path in128 = dir / "ldp_filters_128_2f.y4m";
+    writeFile(in128.string(),
+              makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {y, y}, {u, u}, {v, v}));
+    std::vector<std::uint8_t> y64(64 * 64), u64(32 * 32), v64(32 * 32);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y64[static_cast<std::size_t>(r) * 64 + c] = y[r * w + c];
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) {
+            u64[r * 32 + c] = u[r * (w / 2) + c];
+            v64[r * 32 + c] = v[r * (w / 2) + c];
+        }
+    const std::filesystem::path in64 = dir / "ldp_filters_64_2f.y4m";
+    writeFile(in64.string(),
+              makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {y64, y64}, {u64, u64},
+                         {v64, v64}));
+    auto checkPath = [&](const std::filesystem::path& in, const char* tiles,
+                          bool requireDeblockDiff) {
+        const std::filesystem::path out = dir / "ldp_filters.obu";
+        const std::filesystem::path recBase = dir / "ldp_filters_base.raw";
+        const std::filesystem::path recGot = dir / "ldp_filters_got.raw";
+        auto encode = [&](const std::vector<std::string>& flags, const std::filesystem::path& rec) {
+            std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                                              "--qp", "100", "--gop", "4"};
+            if (tiles != nullptr) {
+                args.push_back("--tiles");
+                args.push_back(tiles);
+            }
+            args.insert(args.end(), flags.begin(), flags.end());
+            args.push_back("--recon");
+            args.push_back(rec.string());
+            return runCli(args);
+        };
+        REQUIRE_EQ(encode({}, recBase), 0);
+        std::vector<std::uint8_t> base, got;
+        REQUIRE(readFile(recBase.string(), &base));
+        REQUIRE_EQ(encode({"--deblock"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        if (requireDeblockDiff)
+            CHECK(got != base);
+        else
+            CHECK(got.size() == base.size());
+        REQUIRE_EQ(encode({"--cdef"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        CHECK(got != base);
+        REQUIRE_EQ(encode({"--deblock", "--cdef", "--restoration"}, recGot), 0);
+        REQUIRE(readFile(recGot.string(), &got));
+        CHECK(got != base);
+    };
+    checkPath(in128, "2x2", true);
+    checkPath(in64, nullptr, false);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(in64);
+    std::filesystem::remove(dir / "ldp_filters.obu");
+    std::filesystem::remove(dir / "ldp_filters_base.raw");
+    std::filesystem::remove(dir / "ldp_filters_got.raw");
+}
+
 // CDEF-4d R10: CLI --restoration --gop N accepts the low-delay P session and
 // produces a decodable keyframe + P stream. Restoration is now emitted on
 // both the keyframe and the P frame, and the P frame carries CDF state from

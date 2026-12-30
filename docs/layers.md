@@ -7338,6 +7338,17 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `numPlanes = 1`; `encodeLoopfilter` and `encodeCdef` omit chroma levels and
   UV strength for monochrome, matching the decoders.
   Mono keyframes support deblock, CDEF and the full deblock -> CDEF -> restoration chain.
+- Low-delay P deblock/CDEF (`src/l19_encoder/forced_inter_driver.cpp`,
+  `src/l6_pipeline/deblock_apply.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `LowDelayPEncoder` carries deblock/CDEF flags; `lowDelayPEncodeMultiTile`
+  applies deblock then CDEF after pass 1, keeps pre-CDEF recon for
+  restoration boundaries, writes the picked header parameters, and keeps the
+  filtered recon when restoration is off.
+  64x64 deblock/CDEF sessions route through this generalized helper.
+  `applyDeblockToRecon8` takes optional per-64x64-tile `DeblockBlockInfo`
+  (mode, refFrame0, txDepth, skip) so P-frame deblocking uses the decided
+  transform depth.
+  8-bit 4:2:0 and monochrome low-delay P are supported; 10-bit remains refused.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

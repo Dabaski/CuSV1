@@ -27,6 +27,8 @@
 #include <inter_emission.h>
 #include <pd_driver.h>
 #include <header_symbols.h>
+#include <cdef_apply.h>
+#include <deblock_apply.h>
 
 #include "inter_prediction_adapter.h"
 
@@ -1829,9 +1831,12 @@ static constexpr int kF1Border = 128;
 static constexpr int kF1Extend = kF1Border - 1;
 
 struct LowDelayPEncoder {
-    LowDelayPEncoder(int g, bool restoration, int w, int h, bool mono, bool hbd)
+    LowDelayPEncoder(int g, bool restoration, int w, int h, bool mono, bool hbd, bool db,
+                      bool cd)
         : gopSize(g),
           restoration(restoration),
+          deblock(db),
+          cdef(cd),
           width(w),
           height(h),
           monochrome(mono),
@@ -1853,6 +1858,8 @@ struct LowDelayPEncoder {
     }
     int gopSize;
     bool restoration;
+    bool deblock;
+    bool cdef;
     int width;
     int height;
     bool monochrome;
@@ -1945,13 +1952,14 @@ static void copyReconToPrev16(const std::uint16_t* rY, const std::uint16_t* rU,
 }
 
 LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int height,
-                                   bool monochrome, bool hbd10) {
+                                   bool monochrome, bool hbd10, bool deblock, bool cdef) {
     if (gopSize < 1 || width < 64 || height < 64 || width > 4096 || height > 4096) return nullptr;
     if ((width % 64) != 0 || (height % 64) != 0) return nullptr;
     const int tileCols = width / 64;
     const int tileRows = height / 64;
     if (tileCols * tileRows > 128) return nullptr;
-    return new LowDelayPEncoder(gopSize, restoration, width, height, monochrome, hbd10);
+    return new LowDelayPEncoder(gopSize, restoration, width, height, monochrome, hbd10,
+                                 deblock, cdef);
 }
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
@@ -2009,6 +2017,10 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     entropy::EcFrameContext frameBase = enc->cdf;
     const std::vector<std::uint8_t> baseInter = pipeline::interCdfSnapshot();
     std::vector<std::uint8_t> lastTileInter;
+    std::vector<pipeline::cl::ClBlk> tileDecisions((std::size_t)tileCount);
+    int frameDeblockLevels[4] = {0, 0, 0, 0};
+    int frameCdefStrength[2] = {0, 0};
+    std::vector<std::uint8_t> preFilteredY, preFilteredU, preFilteredV;
     l10_filters::restoration::RestorationInfo frameRsi[3]{};
     int frameRestType[3] = {0, 0, 0};
     int frameRestUnitSize[3] = {0, 0, 0};
@@ -2117,6 +2129,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 pipeline::InterDecisionTrace tr{};
                 std::vector<pipeline::InterCarriedState> carried(1);
                 (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                tileDecisions[(std::size_t)tileIndex] = blk;
                 if (tileIndex == 0 && result != nullptr) {
                     result->chosenIndex = tr.chosenIndex;
                     result->chosenCost = tr.chosenCost;
@@ -2154,6 +2167,53 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             tileData.emplace_back(enc->tileBuf.begin(), enc->tileBuf.begin() + wTile.pos);
         }
     }
+    if (enc->deblock || enc->cdef) {
+        std::vector<std::uint8_t> fltY((std::size_t)W * H);
+        std::vector<std::uint8_t> fltU((std::size_t)cw * ch);
+        std::vector<std::uint8_t> fltV((std::size_t)cw * ch);
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c)
+                fltY[(std::size_t)r * W + c] = reconY->at(c, r);
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                fltU[(std::size_t)r * cw + c] = reconU->at(c, r);
+                fltV[(std::size_t)r * cw + c] = reconV->at(c, r);
+            }
+        if (enc->deblock) {
+            std::vector<pipeline::DeblockBlockInfo> deblockBlocks;
+            const pipeline::DeblockBlockInfo* deblockBlocksPtr = nullptr;
+            if (!keyframe) {
+                deblockBlocks.resize((std::size_t)tileCount);
+                for (int t = 0; t < tileCount; ++t) {
+                    const auto& mi = tileDecisions[(std::size_t)t].block_mi;
+                    deblockBlocks[(std::size_t)t].mode = static_cast<int>(mi.mode);
+                    deblockBlocks[(std::size_t)t].refFrame0 = mi.ref_frame[0];
+                    deblockBlocks[(std::size_t)t].txDepth = static_cast<int>(mi.tx_depth);
+                    deblockBlocks[(std::size_t)t].skip = mi.skip != 0;
+                }
+                deblockBlocksPtr = deblockBlocks.data();
+            }
+            if (!pipeline::applyDeblockToRecon8(fltY.data(), fltU.data(), fltV.data(), W, H, W,
+                                                 cw, baseQIdx, frameDeblockLevels, nullptr,
+                                                 deblockBlocksPtr, sbCols, sbRows))
+                return 0;
+        }
+        if (enc->cdef) {
+            preFilteredY = fltY;
+            preFilteredU = fltU;
+            preFilteredV = fltV;
+            if (!pipeline::applyCdefToRecon8(fltY.data(), fltU.data(), fltV.data(), W, H, W, cw,
+                                              baseQIdx, frameCdefStrength))
+                return 0;
+        }
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) reconY->at(c, r) = fltY[(std::size_t)r * W + c];
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                reconU->at(c, r) = fltU[(std::size_t)r * cw + c];
+                reconV->at(c, r) = fltV[(std::size_t)r * cw + c];
+            }
+    }
     if (enc->restoration) {
         const int units = tileCount;
         std::vector<std::uint8_t> recF((std::size_t)W * H), recUF((std::size_t)cw * ch),
@@ -2176,10 +2236,18 @@ static std::uint32_t lowDelayPEncodeMultiTile(
         std::int32_t restype[3] = {0, 0, 0};
         std::vector<l10_filters::restoration::RestorationUnitInfo> unitInfos(
             (std::size_t)3 * units);
+        const std::uint8_t* restPreY = nullptr;
+        const std::uint8_t* restPreU = nullptr;
+        const std::uint8_t* restPreV = nullptr;
+        if (!preFilteredY.empty()) {
+            restPreY = preFilteredY.data();
+            restPreU = preFilteredU.data();
+            restPreV = preFilteredV.data();
+        }
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recF.data(), recUF.data(), recVF.data(), srcF.data(), srcUF.data(),
                 srcVF.data(), W, cw, cw, W, H, &restPc, restype, frameRsi, unitInfos.data(),
-                nullptr, nullptr, nullptr, enc->monochrome)) {
+                restPreY, restPreU, restPreV, enc->monochrome)) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -2353,6 +2421,7 @@ entUnits[p].data()
                                     : 0;
     sc.frameRate = frameRate;
     sc.enableRestoration = enc->restoration ? 1 : 0;
+    if (enc->cdef) sc.cdefLevel = 1;
     sc.tileColsLog2 = tileColsLog2;
     sc.tileRowsLog2 = tileRowsLog2;
     bitstream::FrameConfig frame{};
@@ -2360,6 +2429,19 @@ entUnits[p].data()
     frame.baseQIdx = baseQIdx;
     frame.refreshFrameMask = hs.refresh_frame_mask;
     frame.refreshFrameContextBackward = hs.refresh_frame_context;
+    if (enc->deblock) {
+        frame.loopFilterLevel[0] = frameDeblockLevels[0];
+        frame.loopFilterLevel[1] = frameDeblockLevels[1];
+        frame.loopFilterLevelU = frameDeblockLevels[2];
+        frame.loopFilterLevelV = frameDeblockLevels[3];
+    }
+    if (enc->cdef) {
+        frame.cdefDamping = pipeline::cdefDampingForQp(baseQIdx);
+        frame.cdefBits = 0;
+        frame.nbCdefStrengths = 1;
+        frame.cdefYStrength[0] = frameCdefStrength[0];
+        frame.cdefUVStrength[0] = frameCdefStrength[1];
+    }
     if (enc->restoration) {
         for (int p = 0; p < 3; ++p) {
             frame.restorationType[p] = frameRestType[p];
@@ -2416,7 +2498,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
         reconV->width() != enc->width / 2 || reconV->height() != enc->height / 2)
         return 0;
     if (result != nullptr) std::memset(result, 0, sizeof(*result));
-    if (enc->width != 64 || enc->height != 64 || (enc->monochrome && enc->restoration)) {
+    if (enc->width != 64 || enc->height != 64 || (enc->monochrome && enc->restoration) || enc->deblock || enc->cdef) {
         return lowDelayPEncodeMultiTile(enc, srcY, srcU, srcV, dst, dstBytes, reconY,
                                          reconU, reconV, result, baseQIdx, fullLambda,
                                          frameRate, maxWidth, maxHeight, level);

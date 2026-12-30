@@ -1540,20 +1540,16 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->deblock != 0) {
-        // P5-3b: deblock is the 8-bit 4:2:0 keyframe surface (gop_size 1 or
-        // all-intra multi-frame gop_size 0), width/height multiples of 64,
-        // single-tile and multi-tile, not lossless.
-        // Mono is supported; 10-bit, low-delay P and lossless are refused.
+        // P5-3b: deblock is the 8-bit keyframe and low-delay P surface
+        // (4:2:0 or monochrome), width/height multiples of 64, single-tile and
+        // multi-tile, not lossless.
+        // 10-bit and lossless are refused (named).
         if (cfg->deblock != 1) {
             createError() = "deblock must be 0 or 1";
             return nullptr;
         }
         if (hbd10) {
             createError() = "10-bit deblock is not wired (P5-3b 8-bit only)";
-            return nullptr;
-        }
-        if (cfg->gop_size > 1) {
-            createError() = "deblock low-delay P is not wired (P5-3b keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {
@@ -1568,10 +1564,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
     if (cfg->cdef != 0) {
-        // P5 CDEF-1b: CDEF is the 64-aligned 4:2:0 8-bit keyframe surface
-        // (applyCdefToRecon8's uniform dlist is exact for full 64x64 filter
-        // blocks with no skip), single-tile and multi-tile, gop_size 1 or 0.
-        // Lossless, low-delay P and 10-bit are refused.
+        // P5 CDEF-1b: CDEF is the 64-aligned 8-bit keyframe and low-delay P
+        // surface (4:2:0 or monochrome; applyCdefToRecon8's uniform dlist is
+        // exact for full 64x64 filter blocks with no skip), single-tile and
+        // multi-tile.
+        // Lossless and 10-bit are refused.
         // The RDO search is CDEF-2.
         if (cfg->cdef != 1) {
             createError() = "cdef must be 0 or 1";
@@ -1579,10 +1576,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (hbd10) {
             createError() = "10-bit CDEF is not wired (P5 CDEF-1b 8-bit only)";
-            return nullptr;
-        }
-        if (cfg->gop_size > 1) {
-            createError() = "CDEF low-delay P is not wired (P5 CDEF-1b keyframes only)";
             return nullptr;
         }
         if (cfg->qp == 0) {
@@ -1777,7 +1770,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                                                      enc->cfg.restoration != 0,
                                                      enc->cfg.width, enc->cfg.height,
                                                      enc->cfg.chroma == AV1_GPU_CHROMA_MONO,
-                                                     enc->cfg.bit_depth == 10);
+                                                     enc->cfg.bit_depth == 10,
+                                                     enc->cfg.deblock != 0,
+                                                     enc->cfg.cdef != 0);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

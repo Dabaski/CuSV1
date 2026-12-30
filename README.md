@@ -49,8 +49,8 @@ in real time.
   output stream is verified by real decoders.
 - **Verification is the backbone:** 25 test targets are registered (l0-l19,
   pipeline, cli, FFmpeg acceptance and bench verify; `ctest -N`,
-  2026-12-30). The full Release suite measured **25/25** in 226.94 s
-  (2026-12-30), and the full Debug ASan suite measured **25/25** in 884.30 s.
+  2026-12-30). The full Release suite measured **25/25** in 232.51 s
+  (2026-12-30), and the full Debug ASan suite measured **25/25** in 864.91 s.
   A 442-line "golden" gate matches byte-for-byte; and a 72-check conformance
   matrix passes with zero failures (see
   [conformance matrix](docs/conformance_matrix_2026-12-18.md)).

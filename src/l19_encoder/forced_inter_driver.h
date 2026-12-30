@@ -410,7 +410,8 @@ struct LowDelayPEncoder;
 // later search/emission slices.
 LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false, int width = 64,
                                    int height = 64, bool monochrome = false,
-                                   bool hbd10 = false);
+                                   bool hbd10 = false, bool deblock = false,
+                                   bool cdef = false);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =
