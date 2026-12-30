@@ -1654,6 +1654,49 @@ TEST_CASE("P4-10: C ABI 10-bit multi-tile keyframes encode") {
     }
 }
 
+TEST_CASE("P4-10: C ABI 10-bit lossless multi-tile keyframes reconstruct exactly") {
+    const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+    Av1GpuCfg cfg{};
+    cfg.width = 128;
+    cfg.height = 128;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 0;
+    cfg.gop_size = 0;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 10;
+    cfg.tile_cols_log2 = 1;
+    cfg.tile_rows_log2 = 1;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    const int strides[3] = {256, 128, 128};
+    for (int f = 0; f < 2; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, raw.data(), raw.data() + 32768,
+                                          raw.data() + 40960, strides, f),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = -1;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK(size > 0);
+        CHECK_EQ(pts, (int64_t)f);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        REQUIRE_EQ(rw, 128);
+        REQUIRE_EQ(rh, 128);
+        REQUIRE(ry != nullptr);
+        REQUIRE(ru != nullptr);
+        REQUIRE(rv != nullptr);
+        CHECK(std::memcmp(ry, raw.data(), 32768) == 0);
+        CHECK(std::memcmp(ru, raw.data() + 32768, 8192) == 0);
+        CHECK(std::memcmp(rv, raw.data() + 40960, 8192) == 0);
+    }
+    av1_gpu_enc_destroy(enc);
+}
+
 TEST_CASE("P4-10: C ABI lossless 10-bit keyframes reconstruct exactly") {
     for (int ci = 0; ci < 2; ++ci) {
         const int W = ci == 0 ?

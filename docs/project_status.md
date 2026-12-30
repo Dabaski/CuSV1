@@ -64,6 +64,8 @@ New test `P4-10: C ABI 10-bit multi-tile keyframes encode` passes 1 case / 24 as
 New av1_cli_tests cases `P4-9: lossless multi-tile low-delay P reconstructs exactly` and `P4-9: mono lossless low-delay P reconstructs exactly` pass 2 cases / 82 assertions in Release and Debug ASan; full av1_cli_tests 50/50 cases, 949,023 assertions; FFmpeg acceptance includes `ldp128_lossless.obu`, `ldp_mono_lossless.obu` and `ten10_lossless_tiles.obu`; full Release CTest 25/25 in 223.24 s.
 - Checkpoint 1 low-delay P explicit tile grid (2026-12-29): `av1_gpu_enc_create` now accepts explicit `tile_cols_log2`/`tile_rows_log2` values for low-delay P when they match its internal 64x64 tile grid; 0/0 keeps using the internal grid and mismatched values are refused.
 The multi-tile test now also covers an explicit 2x2 128x128 configuration and a 256x128 (4x2 tile) frame: focused `P4-6 F1: low-delay P supports multi-tile*` passed 1 case / 85 assertions; full av1_cli_tests 50/50 cases, 949,057 assertions; full Release CTest 25/25 in 224.93 s; full Debug ASan CTest 25/25 in 842.71 s.
+- Checkpoint 1 10-bit lossless multi-tile proof (2026-12-29): added av1_cli_tests case `P4-10: C ABI 10-bit lossless multi-tile keyframes reconstruct exactly` (128x128, 2 frames, 2x2 tiles, recon equals source on Y/U/V).
+Focused run passed 1 case / 27 assertions; full av1_cli_tests passed 51/51 cases, 949,084 assertions; full Release CTest passed 25/25 in 224.10 s; GATE remained byte-identical.
 Remaining Checkpoint 1 gaps: 10-bit low-delay P; non-power-of-two low-delay P tile grids and non-4:2:0 formats are refused; complete every-size/lossless/multi-frame proof remains open; Checkpoint 1 remains PARTIAL.
 
 
