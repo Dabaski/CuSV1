@@ -1222,7 +1222,9 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
                              const std::uint8_t* v, int ys, int us, int vs, int monochrome,
                              std::vector<std::vector<std::uint8_t>>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
-    const int cw = W / 2, ch = H / 2;
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = chroma444 ? H : H / 2;
     int cols = 0, rows = 0;
     int cs[65], ce[65], rs[65], re[65];
     const int tileCount = pipeline::keyframeUniformTiles(W, H, enc->cfg.tile_cols_log2,
@@ -1243,8 +1245,10 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             }
     }
     std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
-    std::vector<std::int32_t> coeffsU((std::size_t)leafCount * 1024, 0);
-    std::vector<std::int32_t> coeffsV((std::size_t)leafCount * 1024, 0);
+    const std::size_t chromaCoeffs =
+        (std::size_t)leafCount * 1024 * (chroma444 ? 4u : 1u);
+    std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
+    std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
     // Per-tile arithmetic-coder buffers: worst case 4 bytes/pixel for the
     // tile plus slack (tile pixels <= W*H/4 for >=4 tiles; a 2-tile split has
@@ -1270,7 +1274,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
         eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
-        losslessFlag);
+        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0);
     if (leaves != leafCount) return false;
     const bool preRestorationFilters =
         !losslessFlag && (enc->cfg.deblock != 0 || enc->cfg.cdef != 0);
@@ -1617,10 +1621,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
             createError() = "4:4:4 keyframes require width/height multiples of 64";
-            return nullptr;
-        }
-        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
-            createError() = "4:4:4 multi-tile is not wired";
             return nullptr;
         }
     }

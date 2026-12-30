@@ -3935,11 +3935,12 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::AomWriter* tileWriters,
                               entropy::EcFrameContext* tileCdfs,
                               entropy::DcSignLevelCoeffNaWide* naY,
-                             entropy::DcSignLevelCoeffNaWide* naU,
-                             entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
-                             int tileColsLog2, int tileRowsLog2, int lossless,
-                             const KeyframeRestorationState* rstBase,
-                             entropy::RestorationRunningRefs* const* rstRefs) {
+                              entropy::DcSignLevelCoeffNaWide* naU,
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int tileColsLog2, int tileRowsLog2, int lossless,
+                              const KeyframeRestorationState* rstBase,
+                              entropy::RestorationRunningRefs* const* rstRefs,
+                              int chroma444) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -3949,9 +3950,12 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     const int tileCount =
         keyframeUniformTiles(W, H, tileColsLog2, tileRowsLog2, &cols, &rows, cs, ce, rs, re);
     if (tileCount <= 0) return 0;
-    // Plane geometry must match the frame dims (4:2:0 chroma at half size;
-    // mono allows null chroma like the single-tile walk).
-    const int cw = W / 2, ch = H / 2;
+    // Plane geometry must match the frame dims (4:2:0 chroma at half size,
+    // 4:4:4 chroma at full size; mono allows null chroma like the single-tile
+    // walk).
+    if (chroma444 && (monochrome || (W % 64) != 0 || (H % 64) != 0)) return 0;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = chroma444 ? H : H / 2;
     if (reconY.width() != W || reconY.height() != H) return 0;
     if (!monochrome) {
         if (srcU.width() != cw || srcU.height() != ch || srcV.width() != cw ||
@@ -3970,7 +3974,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.chromaMiCols = cw / 4;
     g.chromaMiRows = ch / 4;
     g.monochrome = monochrome;
-    g.chroma444 = 0;
+    g.chroma444 = chroma444 ? 1 : 0;
     g.emit = true;
     g.w = nullptr;
     g.fc = nullptr;

@@ -7417,6 +7417,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   192x128 and 256x128 q100; 128x128 2f q100): FFmpeg/libdav1d and
   libaom-av1 decode to encoder recon. FFmpeg acceptance includes
   `y444_lossy_128_2f.obu`.
+- 8-bit 4:4:4 multi-tile keyframes (4:4:4 slice 3, 2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l6_pipeline/pipeline.h`,
+  `src/l20_api/av1_gpu_enc.cpp`): the 4:4:4 multi-tile create refusal was
+  removed. `encodeFrameKeyframeTilesQ` gained a trailing `chroma444` flag and
+  uses full-size chroma planes (cw=W, ch=H) for 4:4:4; `encodeKeyframeTilesGrid`
+  validates and copies full-size chroma, allocates 4x1024 chroma coefficient
+  slots per leaf, and passes the flag through. The per-tile 64x64 leaf chroma
+  branches are the four-TX_32X32 lossy / 4x4 WHT lossless paths from slices 1-2.
+  Supported: 8-bit 4:4:4 lossless and lossy explicit-tile keyframes at
+  64-multiple dimensions, single-frame and all-intra multi-frame. 4:4:4
+  in-loop filters are refused for lossy frames; low-delay P, 10-bit 4:4:4
+  and all 4:2:2 remain open. External probe over 8 multi-tile cases (lossless
+  and qp100; 128x128 1f 2x1, 128x128 2f 2x2, 192x128 1f 2x1, 256x128 2f 2x2):
+  lossless recon equals source, lossy recon differs from source, and
+  FFmpeg/libdav1d and libaom-av1 decode to encoder recon. FFmpeg acceptance
+  includes `y444_mt_lossless_128_2f.obu` and `y444_mt_lossy_128_2f.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

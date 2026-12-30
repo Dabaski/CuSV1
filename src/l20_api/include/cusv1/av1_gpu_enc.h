@@ -21,10 +21,10 @@
  *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
  *     generic keyframe grid geometry including partial-edge 16x16 leaves and
  *     multi-tile keyframes);
- *   - Checkpoint 1 4:4:4 slices 1-2: chroma AV1_GPU_CHROMA_444, 8-bit
- *     single-tile keyframes (lossless and lossy) at width/height multiples of
- *     64 (single-frame and all-intra multi-frame); HIGH profile, subsampling
- *     0/0, C444 y4m input.
+ *   - Checkpoint 1 4:4:4 slices 1-3: chroma AV1_GPU_CHROMA_444, 8-bit
+ *     keyframes (lossless and lossy) at width/height multiples of 64,
+ *     single-tile and multi-tile (single-frame and all-intra multi-frame);
+ *     HIGH profile, subsampling 0/0, C444 y4m input.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a
@@ -112,7 +112,7 @@ typedef struct Av1GpuCfg {
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
     int chroma; /* AV1_GPU_CHROMA_420, _MONO or _444 (8-bit 4:4:4 lossless or
-                 * lossy single-tile keyframes only; HIGH profile) */
+                 * lossy single-tile and multi-tile keyframes; HIGH profile) */
     int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1, all-intra multi-frame gop_size==0, or low-delay P on 64x64 tile grids up to 128 tiles; P decision uses 8-bit downshifted planes) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the

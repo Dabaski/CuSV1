@@ -18,7 +18,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: lossless frames now accept the deblock, CDEF and restoration flags and bypass the filters, matching the reference's coded_lossless/all_lossless gates (CDEF-4d R4b-11); the emitted lossless recon equals the source and the stream decodes with FFmpeg/libdav1d and libaom-av1.
 2026-12-30 update: 8-bit 4:4:4 lossless single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are supported (Checkpoint 1 4:4:4 slice 1); the 4:4:4 C444 y4m stream, HIGH-profile SPS, lossless 4:4:4 chroma walk and recon return are wired, and decoders match the source. 4:4:4 lossy, 10-bit 4:4:4, 4:4:4 multi-tile/low-delay P and 4:2:2 remain open.
 2026-12-30 update: 8-bit 4:4:4 lossy single-tile keyframes at width/height multiples of 64 (single-frame and all-intra multi-frame) are also supported (Checkpoint 1 4:4:4 slice 2); each 64x64 chroma block is coded as four TX_32X32 DCT_DCT TUs with per-TU DC prediction (AV1 caps chroma transforms at 32x32), and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 in-loop filters, low-delay P, multi-tile, 10-bit 4:4:4 and 4:2:2 remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 232.07 s; full Debug ASan CTest 25/25 in 880.51 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 61/61 cases, 949,806 assertions.
+2026-12-30 update: 8-bit 4:4:4 multi-tile keyframes (explicit tile logs, 2x1/2x2, single-frame and all-intra multi-frame) are supported for lossless and lossy (Checkpoint 1 4:4:4 slice 3); the multi-tile keyframe walk now carries chroma444 and FFmpeg/libdav1d and libaom-av1 decode to encoder recon. 4:4:4 in-loop filters, low-delay P, 10-bit 4:4:4 and 4:2:2 remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 229.20 s; full Debug ASan CTest 25/25 in 882.12 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 61/61 cases, 949,813 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -82,7 +83,8 @@ This record lists the measured state at HEAD
 ### 8-bit 4:4:4 keyframes
 
 - 64x64, 128x128, 192x128 and 256x128 single-frame, and 128x128 2-frame
-  all-intra multi-frame; single-tile, width/height multiples of 64.
+  all-intra multi-frame; single-tile and multi-tile (2x1/2x2), width/height
+  multiples of 64.
 - HIGH profile (profile 1), subsampling 0/0, C444 y4m input, full-size U/V
   planes and recon output.
 - Lossless: 4x4 WHT TUs with chroma block size equal to luma (4:4:4 slice 1,
@@ -91,6 +93,10 @@ This record lists the measured state at HEAD
 - Lossy qp 1..255: 64x64 chroma blocks coded as four TX_32X32 DCT_DCT TUs per
   plane with per-TU DC prediction from the current reconstruction (4:4:4
   slice 2, 2026-12-30); FFmpeg/libdav1d and libaom-av1 decode to encoder recon.
+- Multi-tile keyframes: `encodeFrameKeyframeTilesQ` gained a trailing
+  chroma444 option and `encodeKeyframeTilesGrid` uses full-size chroma planes
+  and 4x1024 chroma coefficient slots per leaf; lossless and lossy multi-tile
+  4:4:4 decode to source/recon with both decoders (4:4:4 slice 3, 2026-12-30).
 
 ## Remaining gaps against the owner's Checkpoint 1/FFmpeg scope
 
@@ -99,10 +105,10 @@ This record lists the measured state at HEAD
    multi-frame, low-delay P and monochrome restoration are wired; 8-bit and 10-bit keyframes
    and low-delay P are supported (CDEF-4d R4b-3/R4b-4/R4b-5/R4b-6, 2026-12-30); lossless
    frames accept the flags and bypass restoration (CDEF-4d R4b-11, 2026-12-30).
-3. **Non-4:2:0 formats**: 8-bit 4:4:4 lossless and lossy single-tile keyframes at
-   64-multiple dimensions are supported (Checkpoint 1 4:4:4 slices 1-2,
-   2026-12-30); 4:4:4 in-loop filters, low-delay P, multi-tile, 10-bit 4:4:4 and
-   all 4:2:2 remain open.
+3. **Non-4:2:0 formats**: 8-bit 4:4:4 lossless and lossy keyframes at
+   64-multiple dimensions are supported, single-tile and multi-tile (Checkpoint
+   1 4:4:4 slices 1-3, 2026-12-30); 4:4:4 in-loop filters, low-delay P, 10-bit
+   4:4:4 and all 4:2:2 remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -181,3 +187,9 @@ encode are not authorized and not started.
 - `build/n2_ref_probe/ctest_release_444_lossy.log`
 - `build/n2_ref_probe/ctest_asan_444_lossy.log`
 - `build/n2_ref_probe/fate_444_lossy.log`
+- `build/n2_ref_probe/probe_444_mt.py`
+- `build/n2_ref_probe/probe_444_mt.log`
+- `build/n2_ref_probe/cli_after_444_mt.log`
+- `build/n2_ref_probe/ctest_release_444_mt.log`
+- `build/n2_ref_probe/ctest_asan_444_mt.log`
+- `build/n2_ref_probe/fate_444_mt.log`

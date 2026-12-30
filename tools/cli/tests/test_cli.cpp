@@ -4403,12 +4403,23 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
                      "--gop", "4"}),
              4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
-                     "--tiles", "2x1"}),
-             4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
-                     "--tiles", "2x1"}),
-             4);
+    // Multi-tile 4:4:4 keyframes (2x1 on 128x128): lossless recon equals the
+    // source; lossy recon differs from it.
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                       "--tiles", "2x1", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == raw128);
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--tiles", "2x1", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                      "--deblock"}),
              4);
