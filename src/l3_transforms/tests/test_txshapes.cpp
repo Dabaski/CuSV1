@@ -1,5 +1,8 @@
 #include <doctest.h>
 #include <transform.h>
+#include <transform_hbd.h>
+
+#include <cstring>
 
 // The six 1D B-form cases are anchored on the GOLDEN GATE, not on the
 // facade: the facade is built FROM the B form, so comparing the two cannot
@@ -1626,5 +1629,40 @@ TEST_CASE("fwdTxfm2d8x16 impulse-row and impulse-column match the oracle") {
         std::int32_t got[8 * 16] = {0};
         transforms::fwdTxfm2d8x16(input, got, w, transforms::TxType::DCT_DCT);
         checkImpulse(f, false, 51, 2, got);
+}
+}
+
+TEST_CASE("defaultScan8x16 matches the AV1 tall-block default diagonal scan") {
+    std::int16_t scan[128];
+    transforms::defaultScan8x16(scan);
+    int expected[128];
+    int idx = 0;
+    for (int d = 0; d < 8 + 16 - 1; ++d) {
+        const int rlo = (d - 7) > 0 ? (d - 7) : 0;
+        const int rhi = d < 15 ? d : 15;
+        for (int r = rlo; r <= rhi; ++r) expected[idx++] = r * 8 + (d - r);
     }
+    REQUIRE_EQ(idx, 128);
+    for (int i = 0; i < 128; ++i) CHECK_EQ(static_cast<int>(scan[i]), expected[i]);
+}
+
+TEST_CASE("quantizeFp8x16 matches the 128-coefficient log_scale 0 Hb path") {
+    transforms::QuantTables t;
+    transforms::buildQuantTables(100, t);
+    std::int16_t scan[128];
+    transforms::defaultScan8x16(scan);
+    std::int32_t coeff[128];
+    std::uint32_t s = 0x12345678u;
+    for (auto& v : coeff) {
+        s = s * 1664525u + 1013904223u;
+        v = static_cast<std::int32_t>((s >> 16) & 0xFFFFu) - 32768;
+    }
+    std::int32_t qA[128], dqA[128], qB[128], dqB[128];
+    std::uint16_t eA = 0xBEEF, eB = 0xBEEF;
+    transforms::quantizeFp8x16(coeff, t, scan, qA, dqA, &eA);
+    transforms::quantizeFpHb(coeff, t, scan, 128, 0, qB, dqB, &eB, nullptr, nullptr);
+    CHECK_EQ(eA, eB);
+    CHECK_EQ(std::memcmp(qA, qB, sizeof(qA)), 0);
+    CHECK_EQ(std::memcmp(dqA, dqB, sizeof(dqA)), 0);
+    CHECK(eA > 0);
 }

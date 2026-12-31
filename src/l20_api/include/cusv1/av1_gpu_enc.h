@@ -27,17 +27,19 @@
  *     (single-frame and all-intra multi-frame); HIGH profile, subsampling 0/0,
  *     C444/C444p10 y4m input; deblock is wired for lossy 4:4:4 keyframes on the
  *     generic grid and CDEF/restoration on 64-multiple dimensions.
- *   - Checkpoint 1 4:2:2 slices 1-9: chroma AV1_GPU_CHROMA_422, 8-bit and
+ *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless single-tile keyframes on the generic keyframe grid
  *     (64x64 roots and 16x16 partial-edge leaves; BLOCK_8X16 lossless chroma
  *     blocks) plus single/multi-tile keyframes at width/height multiples of
  *     64 (single-frame and all-intra multi-frame). 8-bit and 10-bit lossy
- *     keyframes are wired at 64-multiple dimensions: a 64x64 luma leaf maps
- *     to a 32x64 chroma block coded as two TX_32X32 DCT_DCT TUs. Deblock,
- *     CDEF and restoration are wired for those lossy 4:2:2 keyframes
- *     (subsampling 1/0). PROFESSIONAL profile, subsampling 1/0,
- *     C422/C422p10 y4m input. Lossy partial-edge and low-delay P 4:2:2 are
- *     not wired yet.
+ *     keyframes are wired on the generic grid: a 64x64 luma leaf maps to a
+ *     32x64 chroma block coded as two TX_32X32 DCT_DCT TUs, and a 16x16
+ *     partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16
+ *     DCT_DCT TU per plane. Deblock, CDEF and restoration are wired for
+ *     64-multiple lossy 4:2:2; partial-edge lossy 4:2:2 has deblock and CDEF
+ *     wired (restoration remains 64-multiple only). Multi-tile 4:2:2 remains
+ *     on the 64-multiple tile surface. PROFESSIONAL profile, subsampling 1/0,
+ *     C422/C422p10 y4m input. Low-delay P 4:2:2 is not wired yet.
  *   - Checkpoint 1 partial-edge CDEF: applyCdefToRecon8/10 build the forced
  *     keyframe-tree mi-grid (64x64 roots plus 16x16 leaves) and the CDEF
  *     driver clamps filter blocks at the frame edge. CDEF is wired for

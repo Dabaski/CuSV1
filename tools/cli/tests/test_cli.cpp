@@ -4879,8 +4879,10 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
 // Checkpoint 1: 8-bit 4:2:2 lossless keyframes: C422 y4m input, 64-multiple
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 8-bit lossy keyframes at 64-multiple
-// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0).
-// Lossy low-delay P, lossy partial-edge and grid-invalid 4:2:2 remain refused.
+// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
+// 8-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock
+// and CDEF wired, restoration refused). Lossy low-delay P and grid-invalid
+// 4:2:2 remain refused.
 TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5060,20 +5062,46 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     CHECK(got != raw128);
     CHECK(got != plain);
 }
-// Refusals: 4:2:2 lossy low-delay P and lossy partial-edge / grid-invalid
-// dimensions are not wired.
+// 8-bit 4:2:2 lossy partial-edge keyframes (176x144 with 16x16 leaves,
+// 40x48 clipped leaf): recon is produced and differs from the source.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawSmall.size());
+    CHECK(got != rawSmall);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--deblock", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+// Refusals: 4:2:2 lossy low-delay P, partial-edge restoration and
+// grid-invalid dimensions are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
              4);
-    {
-        const std::filesystem::path inLossyPe = dir / "y422_176x144_lossy.y4m";
-        std::vector<std::uint8_t> rawLossyPe;
-        writeFile(inLossyPe.string(), makeY4m(176, 144, 1, &rawLossyPe));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inLossyPe.string(), "-o", out.string(), "--qp",
-                         "100"}),
-                 4);
-        std::filesystem::remove(inLossyPe);
-    }
+CHECK_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                 "--restoration"}),
+         4);
     {
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
@@ -5093,9 +5121,10 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
 // Checkpoint 1: 10-bit 4:2:2 lossless keyframes: C422p10 y4m input, 64-multiple
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 10-bit lossy keyframes at 64-multiple
-// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0).
-// 10-bit lossy low-delay P, lossy partial-edge and grid-invalid 4:2:2 remain
-// refused.
+// dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
+// 10-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock
+// and CDEF wired, restoration refused). 10-bit lossy low-delay P and
+// grid-invalid 4:2:2 remain refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5273,20 +5302,46 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     CHECK(got != raw128);
     CHECK(got != plain);
 }
-// Refusals: 10-bit lossy low-delay P and lossy partial-edge / grid-invalid
-// 4:2:2 are not wired.
+// 10-bit 4:2:2 lossy partial-edge keyframes (176x144 with 16x16 leaves,
+// 40x48 clipped leaf): recon is produced and differs from the source.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawSmall.size());
+    CHECK(got != rawSmall);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--deblock", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+// Refusals: 10-bit lossy low-delay P, partial-edge restoration and
+// grid-invalid 4:2:2 are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
              4);
-    {
-        const std::filesystem::path inLossyPe = dir / "y422p10_176x144_lossy.y4m";
-        std::vector<std::uint8_t> rawLossyPe;
-        writeFile(inLossyPe.string(), makeY4m(176, 144, 1, &rawLossyPe));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inLossyPe.string(), "-o", out.string(), "--qp",
-                         "100"}),
-                 4);
-        std::filesystem::remove(inLossyPe);
-    }
+CHECK_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                 "--restoration"}),
+         4);
     {
         const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
         std::vector<std::uint8_t> rawBad;

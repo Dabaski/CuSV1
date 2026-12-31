@@ -1648,16 +1648,12 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
         // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile and
         // multi-tile keyframes at width/height multiples of 64 (PROFESSIONAL
-        // profile, subsampling 1/0), plus 8-bit and 10-bit lossy keyframes at
-        // 64-multiple dimensions (32x64 chroma block coded as two TX_32X32
-        // TUs), with deblock, CDEF and restoration wired there. Low-delay P is
-        // a later slice.
-        if (cfg->qp != 0) {
-            if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
-                createError() = "4:2:2 lossy keyframes require width/height multiples of 64 (lossless covers the partial-edge grid)";
-                return nullptr;
-            }
-        }
+        // profile, subsampling 1/0), plus 8-bit and 10-bit lossy keyframes:
+        // 64-multiple geometries use a 32x64 chroma block coded as two
+        // TX_32X32 TUs, and partial-edge geometries use TX_8X16 chroma for
+        // 16x16 luma leaves. Deblock, CDEF and restoration are wired at
+        // 64-multiple dims (partial-edge restoration remains refused).
+        // Low-delay P is a later slice.
         if (cfg->gop_size > 1) {
             createError() = "4:2:2 low-delay P is not wired (keyframes only)";
             return nullptr;

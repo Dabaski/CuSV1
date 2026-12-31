@@ -38,7 +38,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: CDEF is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims); the CDEF glue now takes a trailing chroma422 flag, filters full-height half-width chroma planes and drives the CDEF driver with chroma subsampling 1/0. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon. 4:2:2 restoration, lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims), including the combined deblock -> CDEF -> restoration chain; the restoration drive takes a trailing chroma422 flag, uses half-width/full-height chroma planes (subsamplingX=1, subsamplingY=0) and passes the flag through the 8-bit-downshifted HBD search. FFmpeg/libdav1d and libaom-av1 decode to the exact restored encoder recon. Lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: CDEF is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0 and 4:4:4 keyframes; the CDEF glue builds the forced keyframe-tree mi-grid (64x64 roots plus 16x16 partial-edge leaves) and uses ceil filter-block counts, and the CDEF driver clamps its filter blocks at the frame edge. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon on 176x144, 40x48 and 128x96. Restoration remains 64-multiple only on partial-edge geometries.
-2026-12-30 latest measured: full Release CTest 25/25 in 235.93 s; full Debug ASan CTest 25/25 in 910.96 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,166 assertions.
+2026-12-30 update: 8-bit and 10-bit lossy 4:2:2 keyframes now cover the generic partial-edge keyframe grid. A 16x16 luma partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16 DCT_DCT TU per plane; the transforms library gained defaultScan8x16 and quantizeFp8x16 (128 coefficients, log_scale 0) for that path. Deblock and CDEF are wired for partial-edge lossy 4:2:2; restoration remains 64-multiple only there. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 236.11 s; full Debug ASan CTest 25/25 in 912.50 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,192 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -390,12 +391,15 @@ This record lists the measured state at HEAD
    partial-edge CDEF also covers 8/10-bit 4:2:0 keyframes. 8-bit and 10-bit 4:2:2 lossless keyframes are supported
    as single-tile frames on the generic partial-edge keyframe grid (BLOCK_8X16
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
-   8-bit and 10-bit 4:2:2 lossy keyframes (single/multi-tile,
-   single/all-intra multi-frame) are supported at 64-multiple dimensions via
-   two TX_32X32 chroma TUs per 32x64 chroma block, with deblock, CDEF and
-   restoration wired at subsampling 1/0 (4:2:2 slices 1-9, 2026-12-30);
-   lossy partial-edge, lossy/low-delay P 4:2:2, partial-edge multi-tile
-   4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+   8-bit and 10-bit 4:2:2 lossy keyframes (single-tile on the generic
+   grid; multi-tile and single/all-intra multi-frame at 64-multiple dims)
+   are supported: a 64x64 luma leaf maps to a 32x64 chroma block coded as
+   two TX_32X32 chroma TUs, and a 16x16 partial-edge leaf maps to an 8x16
+   chroma block coded as one TX_8X16 chroma TU. Deblock, CDEF and restoration
+   are wired at 64-multiple dims; partial-edge lossy 4:2:2 has deblock and
+   CDEF wired (restoration remains 64-multiple only) (4:2:2 slices 1-10,
+   2026-12-30); lossy/low-delay P 4:2:2, partial-edge multi-tile 4:2:2,
+   4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -913,3 +917,68 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_pe_cdef.log`
   - `build/n2_ref_probe/ctest_asan_pe_cdef.log`
   - `build/n2_ref_probe/fate_pe_cdef.log`
+
+### 8-bit and 10-bit lossy partial-edge 4:2:2 keyframes
+
+- 176x144 1f and 2f, 64x80 1f, 96x64 1f, 40x48 2f and 128x96 1f for both bit
+  depths; single-tile lossy 4:2:2 keyframes on the generic keyframe grid
+  (64x64 roots plus 16x16 partial-edge leaves and clipped 64x64 leaves). A
+  second probe runs --deblock --cdef on 176x144 2f and 128x96 1f.
+- AV1 chroma transform for a 16x16 luma block at 4:2:2 is TX_8X16 (dav1d
+  BS_16x16 layout-422 table RTX_8X16): the 8x16 chroma block is one TX_8X16
+  DCT_DCT TU per plane. The transforms library gained:
+  - `defaultScan8x16`: the SVT av1 init_iscan default scan formula at W=8,
+    H=16 (tall block, r-increasing up-right diagonals).
+  - `quantizeFp8x16`: quantizeFpN at n_coeffs=128 and log_scale 0
+    (av1_get_tx_scale_tab[TX_8X16] = 0), matching quantizeFpHb at the same
+    size/scale.
+- `encodeKeyframeGridLeaf16` (8-bit) and the HBD `leaf16` lambda gained
+  chroma422 lossy branches: uvX=px/2, uvY=py, uvw<=8, uvh<=16, per-plane
+  8x16 DC prediction from current recon, fwdTxfm2d8x16 / highbdFwdTxfmHb at
+  TX_8X16, quantizeFp8x16 / quantizeFpHb(128,0), writeBlockCoeffs TX_8X16 /
+  BLOCK_8X16, invTxfm2dAdd8x16 / invTxfm2dAddHb8x16, writing the visible
+  8x16 chroma region. KeyframeGridCtx gained uscan8x16, initialized in both
+  encodeFrameKeyframeGridQ and encodeFrameKeyframeTilesQ; the HBD walk
+  initializes its local scan8x16. The chroma422 grid guards now reject only
+  monochrome; 4:2:2 lossy partial-edge geometry is validated by the existing
+  generic grid checks.
+- Create drops the 4:2:2 lossy non-64 refusal; partial-edge lossy 4:2:2
+  therefore allows deblock and CDEF (both already support partial edges) and
+  keeps the restoration 64-multiple refusal. Multi-tile 4:2:2 remains on the
+  64-multiple tile surface.
+- RED evidence:
+  - `build/n2_ref_probe/red_422_lossy_pe_transforms.log`: the new transforms
+    tests failed to compile with `defaultScan8x16` / `quantizeFp8x16` not
+    members of transforms (test_txshapes.cpp:1637, :1653, :1662).
+  - `build/n2_ref_probe/red_422_lossy_pe.log`: the extended 8-bit 4:2:2 test
+    failed at `tools/cli/tests/test_cli.cpp:5069` and the 10-bit test at
+    `tools/cli/tests/test_cli.cpp:5308`, REQUIRE_EQ(runCli({... "--qp",
+    "100", "--recon" ...}), 0) values 4, 0 with CLI error `4:2:2 lossy
+    keyframes require width/height multiples of 64 (lossless covers the
+    partial-edge grid)`.
+- GREEN measured:
+  - Focused l3 tests: 2 cases / 133 assertions; focused 4:2:2 CLI tests:
+    2 cases / 176 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,192 assertions.
+  - External probe `build/n2_ref_probe/probe_422_lossy_pe.py` over 16 cases
+    (8-bit and 10-bit for 176x144 1f/2f, 64x80 1f, 96x64 1f,
+    40x48 2f, 128x96 1f plain lossy, plus --deblock --cdef for 176x144 2f and
+    128x96 1f): enc=0 dec=0 aom=0 on every case, recon differs from the
+    source, and FFmpeg/libdav1d and libaom-av1 decode raw yuv422p /
+    yuv422p10le equal to encoder recon.
+  - FFmpeg acceptance adds `y422_pe_lossy_176x144.obu`,
+    `y422_pe_filters_176x144.obu`, `y422p10_pe_lossy_176x144.obu` and
+    `y422p10_pe_filters_176x144.obu`.
+  - Full Release CTest 25/25 in 236.11 s; full Debug ASan CTest 25/25 in
+    912.50 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_422_lossy_pe_transforms.log`
+  - `build/n2_ref_probe/red_422_lossy_pe.log`
+  - `build/n2_ref_probe/l3_8x16.log`
+  - `build/n2_ref_probe/probe_422_lossy_pe.py`
+  - `build/n2_ref_probe/probe_422_lossy_pe.log`
+  - `build/n2_ref_probe/cli_after_422_lossy_pe.log`
+  - `build/n2_ref_probe/cli_after_422_lossy_pe_full.log`
+  - `build/n2_ref_probe/ctest_release_422_lossy_pe.log`
+  - `build/n2_ref_probe/ctest_asan_422_lossy_pe.log`
+  - `build/n2_ref_probe/fate_422_lossy_pe.log`

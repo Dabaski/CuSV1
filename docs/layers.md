@@ -7756,6 +7756,30 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   decode raw equal to encoder recon. FFmpeg acceptance includes
   `y444_pe_cdef_176x144.obu`, `y444p10_pe_cdef_176x144.obu` and
   `y420_pe_cdef_176x144.obu`.
+- 8-bit and 10-bit lossy partial-edge 4:2:2 keyframes (4:2:2 slice 10,
+  2026-12-30) (`src/l3_transforms/transform.h`,
+  `src/l3_transforms/transform.cpp`, `src/l6_pipeline/pipeline.h`,
+  `src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`): a
+  16x16 luma partial-edge leaf maps to an 8x16 chroma block coded as one
+  TX_8X16 DCT_DCT TU per plane (dav1d BS_16x16 layout-422 table
+  RTX_8X16). transforms gained `defaultScan8x16` (SVT init_iscan default
+  tall-block scan at W=8/H=16) and `quantizeFp8x16` (quantizeFpN at 128
+  coefficients, log_scale 0). 8-bit `encodeKeyframeGridLeaf16` and the
+  HBD `leaf16` lambda gained chroma422 lossy branches (8x16 DC
+  prediction from recon, TX_8X16 fwd/quant/emission/inverse, visible
+  8x16 recon write); KeyframeGridCtx.uscan8x16 is initialized in both
+  grid walks and the HBD walk initializes its local scan8x16. The
+  chroma422 grid guards reject only monochrome; create drops the 4:2:2
+  lossy non-64 refusal, so partial-edge lossy 4:2:2 allows deblock and
+  CDEF while restoration stays 64-multiple only (multi-tile 4:2:2 stays
+  64-multiple only). External probe over 16 lossy partial-edge 4:2:2
+  cases (8/10-bit; 176x144 1f/2f, 64x80 1f, 96x64 1f, 40x48 2f, 128x96
+  1f, plus --deblock --cdef for 176x144 2f and 128x96 1f): enc=0 dec=0
+  aom=0, recon differs from source, and FFmpeg/libdav1d and libaom-av1
+  decode raw yuv422p/yuv422p10le equal to encoder recon. FFmpeg
+  acceptance includes `y422_pe_lossy_176x144.obu`,
+  `y422_pe_filters_176x144.obu`, `y422p10_pe_lossy_176x144.obu` and
+  `y422p10_pe_filters_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

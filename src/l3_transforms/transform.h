@@ -720,9 +720,19 @@ void quantizeFp8x8(const std::int32_t* coeff, const QuantTables& tables, const s
 void quantizeB8x8(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                   std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
 
+// TX_8X16 entries: quantize_fp_helper_c at n_coeffs=128, log_scale 0
+// (av1_get_tx_scale_tab[TX_8X16] = 0, full_loop.c:22); qm/iqm NULL branch.
+void quantizeFp8x16(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                    std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
+
 // default (up-right diagonal) scan for 8x8, same svt_aom_init_iscan formula
 // (coefficients.c:345-363) at W=H=8
 void defaultScan8x8(std::int16_t scan[64]);
+
+// default scan for the tall 8x16 transform: svt_aom_init_iscan formula
+// (coefficients.c:345-363) at W=8, H=16 (tall blocks are r-increasing per
+// up-right diagonal).
+void defaultScan8x16(std::int16_t scan[128]);
 
 // TX_16X16 entries: same helpers at n_coeffs=256, log_scale 0
 // (av1_get_tx_scale_tab[TX_16X16] = 0, full_loop.c:22 + :1617).

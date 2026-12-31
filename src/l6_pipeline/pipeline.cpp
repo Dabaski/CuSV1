@@ -2739,6 +2739,7 @@ struct KeyframeGridCtx {
     std::int16_t lscan16[256];   // TX_16X16 luma scan
     std::int16_t uscan32[1024];  // TX_32X32 chroma scan
     std::int16_t uscan8[64];     // TX_8X8 chroma scan
+    std::int16_t uscan8x16[128]; // TX_8X16 4:2:2 chroma scan
     std::int16_t lscan4[16];     // TX_4X4 default scan (lossless WHT TUs)
     std::uint8_t pAbove[1024];   // reference top_array: one entry per mi column
     std::uint8_t pLeft[1024];    // reference left_array: one entry per mi row
@@ -3441,6 +3442,60 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
         }
         return;
     }
+    if (g.chroma422) {
+        // 4:2:2 lossy chroma at a 16x16 leaf: an 8x16 chroma block at
+        // half-width/full-height coordinates, coded as one TX_8X16 DCT_DCT
+        // TU per plane (AV1 chroma tx for BS_16X16 at 4:2:2 is TX_8X16).
+        const int uvX = px / 2, uvY = py;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        const int nTopUv = hasTop ? ((g.cw - uvX) < 8 ? (g.cw - uvX) : 8) : 0;
+        const int nLeftUv = hasLeft ? ((g.ch - uvY) < 16 ? (g.ch - uvY) : 16) : 0;
+        const int uvw = (g.cw - uvX) < 8 ? (g.cw - uvX) : 8;
+        const int uvh = (g.ch - uvY) < 16 ? (g.ch - uvY) : 16;
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            std::int32_t* ccoeffs = comp ? g.coeffsV : g.coeffsU;
+            std::uint16_t* ceobs = comp ? g.eobsV : g.eobsU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            std::uint8_t cAbove[9] = {0};
+            std::uint8_t cLeft[17] = {0};
+            if (hasTop)
+                for (int i = 0; i < nTopUv; ++i) cAbove[i] = crecon.at(uvX + i, uvY - 1);
+            if (hasLeft)
+                for (int i = 0; i < nLeftUv; ++i) cLeft[i] = crecon.at(uvX - 1, uvY + i);
+            const std::uint8_t cAl = (hasTop && hasLeft) ? crecon.at(uvX - 1, uvY - 1) : 0;
+            intra::NeighborContext cNctx;
+            cNctx.aboveMode = intra::DC_PRED;
+            cNctx.leftMode = intra::DC_PRED;
+            std::uint8_t cPred[128] = {0};
+            intra::buildIntraPredictorsUv(cPred, 8, intra::UV_DC_PRED, 0, 8, 16, cAl, cAbove,
+                                          nTopUv, 0, cLeft, nLeftUv, 0, cNctx);
+            std::int16_t cRes[128] = {0};
+            for (int y = 0; y < uvh; ++y)
+                for (int x = 0; x < uvw; ++x)
+                    cRes[y * 8 + x] = static_cast<std::int16_t>(
+                        csrc.at(uvX + x, uvY + y) - cPred[y * 8 + x]);
+            std::int32_t cCb[128] = {0}, cQc[128] = {0}, cDq[128] = {0};
+            std::uint16_t cEob = 0;
+            transforms::fwdTxfm2d8x16(cRes, cCb, 8, transforms::TxType::DCT_DCT);
+            transforms::quantizeFp8x16(cCb, g.qt, g.uscan8x16, cQc, cDq, &cEob);
+            if (ccoeffs)
+                for (int i = 0; i < 128; ++i) ccoeffs[idx * 2048 + i] = cQc[i];
+            if (ceobs) ceobs[idx] = cEob;
+            if (g.emit) {
+                entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.uscan8x16,
+                                          entropy::TX_8X16, entropy::BLOCK_8X16, cEob,
+                                          uvmiRow, uvmiCol, 1, entropy::DC_PRED,
+                                          entropy::COMPONENT_CHROMA, entropy::DCT_DCT,
+                                          g.qindex, 0, g.chromaMiCols, g.chromaMiRows);
+            }
+            transforms::invTxfm2dAdd8x16(cDq, cPred, 8, transforms::TxType::DCT_DCT);
+            for (int y = 0; y < uvh; ++y)
+                for (int x = 0; x < uvw; ++x) crecon.at(uvX + x, uvY + y) = cPred[y * 8 + x];
+        }
+        return;
+    }
     // ---- chroma 8x8 at 4:2:0 (U then V, one TX_8X8 TU each, UV_DC_PRED) ----
     const int uvX = px / 2, uvY = py / 2;
     const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
@@ -3581,7 +3636,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     // lossy four TX_32X32 DCT_DCT TUs per plane).
     if (chroma444 && monochrome)
         return;
-    if (chroma422 && (monochrome || (!lossless && ((width % 64) != 0 || (height % 64) != 0))))
+    if (chroma422 && monochrome)
         return;
     constexpr int bd = 10;
     const int cw = chroma444 ? width : width / 2;
@@ -3590,10 +3645,11 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
     transforms::QuantTables qt;
     transforms::buildQuantTablesBd(qindex, bd, qt);
-    std::int16_t scan32[1024], scan16[256], scan8[64], scan4[16];
+    std::int16_t scan32[1024], scan16[256], scan8[64], scan8x16[128], scan4[16];
     transforms::defaultScan32x32(scan32);
     transforms::defaultScan16x16(scan16);
     transforms::defaultScan8x8(scan8);
+    transforms::defaultScan8x16(scan8x16);
     transforms::defaultScan4x4(scan4);
     std::uint8_t pAbove[1024], pLeft[1024];
     std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
@@ -4042,13 +4098,68 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                 std::memcpy(cblk, cpred, sizeof(cpred));
                 transforms::invTxfm2dAddHb(cdq, cblk, 16, transforms::TxSize::TX_16X16,
                                             transforms::TxType::DCT_DCT, bd);
-                for (int y = 0; y < 16; ++y)
-                    for (int x = 0; x < 16; ++x)
-                        crecon[(uvY + y) * cw + uvX + x] = cblk[y * 16 + x];
-            }
-            return;
-        }
-        const int uvX = px / 2, uvY = py / 2;
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+                crecon[(uvY + y) * cw + uvX + x] = cblk[y * 16 + x];
+    }
+    return;
+}
+if (chroma422) {
+    // 10-bit 4:2:2 lossy chroma at a 16x16 leaf: an 8x16 chroma block at
+    // half-width/full-height coordinates, one TX_8X16 DCT_DCT TU per plane.
+    const int uvX = px / 2, uvY = py;
+    const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+    const bool cHasTop = uvY > 0;
+    const bool cHasLeft = uvX > 0;
+    const int nTop = cHasTop ? ((cw - uvX) < 8 ? (cw - uvX) : 8) : 0;
+    const int nLeft = cHasLeft ? ((ch - uvY) < 16 ? (ch - uvY) : 16) : 0;
+    const int uvw = (cw - uvX) < 8 ? (cw - uvX) : 8;
+    const int uvh = (ch - uvY) < 16 ? (ch - uvY) : 16;
+    for (int comp = 0; comp < 2; ++comp) {
+        const std::uint16_t* csrc = comp ? srcV : srcU;
+        std::uint16_t* crecon = comp ? reconV : reconU;
+        entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+        std::uint16_t cabove[8] = {0}, cleft[16] = {0}, cpred[128] = {0};
+        if (cHasTop)
+            for (int i = 0; i < nTop; ++i) cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+        if (cHasLeft)
+            for (int i = 0; i < nLeft; ++i) cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+        const std::uint16_t cAl =
+            (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+        intra::buildIntraPredictorsHigh(cpred, 8, intra::DC_PRED, 0, 8, 16, cAl, cabove,
+                                        nTop, 0, cleft, nLeft, 0, nctx, -1, false, bd);
+        std::int16_t cres[128] = {0};
+        for (int y = 0; y < uvh; ++y)
+            for (int x = 0; x < uvw; ++x)
+                cres[y * 8 + x] = static_cast<std::int16_t>(
+                    csrc[(uvY + y) * cw + uvX + x] - cpred[y * 8 + x]);
+        transforms::TxfmParamHb ctp{};
+        ctp.txType = transforms::TxType::DCT_DCT;
+        ctp.txSize = transforms::TxSize::TX_8X16;
+        ctp.lossless = 0;
+        ctp.bd = bd;
+        ctp.isHbd = 1;
+        ctp.eob = 0;
+        std::int32_t ccoeff[128] = {0}, cqc[128] = {0}, cdq[128] = {0};
+        transforms::highbdFwdTxfmHb(cres, ccoeff, 8, ctp);
+        std::uint16_t ceob = 0;
+        transforms::quantizeFpHb(ccoeff, qt, scan8x16, 128, 0, cqc, cdq, &ceob);
+        entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan8x16, entropy::TX_8X16,
+                                  entropy::BLOCK_8X16, ceob, uvmiRow, uvmiCol, 1,
+                                  entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                  entropy::DCT_DCT, qindex, 0, chromaMiCols,
+                                  chromaMiRows);
+        std::uint16_t cblk[128];
+        std::memcpy(cblk, cpred, sizeof(cpred));
+        transforms::invTxfm2dAddHb8x16(cdq, cblk, 8, cblk, 8,
+                                       transforms::TxType::DCT_DCT, bd);
+        for (int y = 0; y < uvh; ++y)
+            for (int x = 0; x < uvw; ++x)
+                crecon[(uvY + y) * cw + uvX + x] = cblk[y * 8 + x];
+    }
+    return;
+}
+const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
         const bool cHasTop = uvY > 0;
         const bool cHasLeft = uvX > 0;
@@ -4261,11 +4372,12 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan16x16(g.lscan16);
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
+    transforms::defaultScan8x16(g.uscan8x16);
     transforms::defaultScan4x4(g.lscan4);
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     if (g.chroma444 && g.monochrome)
         return;
-    if (g.chroma422 && (g.monochrome || (!g.lossless && ((g.W % 64) != 0 || (g.H % 64) != 0))))
+    if (g.chroma422 && g.monochrome)
         return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
@@ -4304,7 +4416,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     // 4:4:4 chroma at full size; mono allows null chroma like the single-tile
     // walk).
     if (chroma444 && (monochrome || (W % 64) != 0 || (H % 64) != 0)) return 0;
-    if (chroma422 && (monochrome || (!lossless && ((W % 64) != 0 || (H % 64) != 0)))) return 0;
+    if (chroma422 && monochrome) return 0;
     const int cw = chroma444 ? W : W / 2;
     const int ch = (chroma444 || chroma422) ? H : H / 2;
     if (reconY.width() != W || reconY.height() != H) return 0;
@@ -4355,6 +4467,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan16x16(g.lscan16);
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
+    transforms::defaultScan8x16(g.uscan8x16);
     transforms::defaultScan4x4(g.lscan4);
     int t = 0;
     for (int tr = 0; tr < rows; ++tr) {
