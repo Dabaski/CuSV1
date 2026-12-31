@@ -101,7 +101,8 @@ TEST_CASE("P4-10: HBD keyframe geometry gate (generic keyframe grid)") {
     CHECK(pipeline::keyframeHbdGeometryValid(128, 64));
     CHECK(pipeline::keyframeHbdGeometryValid(176, 144));
     CHECK(pipeline::keyframeHbdGeometryValid(128, 32));
-    CHECK_FALSE(pipeline::keyframeHbdGeometryValid(72, 64));
+    CHECK(pipeline::keyframeHbdGeometryValid(72, 64));
+    CHECK(pipeline::keyframeHbdGeometryValid(24, 24));
     CHECK(pipeline::keyframeHbdGeometryValid(48, 48));
     CHECK_FALSE(pipeline::keyframeHbdGeometryValid(0, 0));
 }

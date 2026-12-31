@@ -7834,6 +7834,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   72x72 2x2 tiles, 72x64 2x1 tiles): FFmpeg/libdav1d and libaom-av1 decode raw
   equal to encoder recon. FFmpeg acceptance includes `ll_8x8_72x64.obu`,
   `y444_ll_8x8_72x64.obu` and `y422_ll_8x8_72x64.obu`.
+- 8x8 partial-edge keyframe leaves for lossy frames (2026-12-30): 8x8 luma
+  is TX_8X8 DCT_DCT; 8x8 chroma is TX_4X4 (4:2:0), TX_8X8 (4:4:4) or TX_4X8
+  (4:2:2). Transforms gain `defaultScan4x8` and `quantizeFp4x8`; HBD 4:2:0
+  4x4 chroma uses `fwdTxfm2d4x4N2` with the live bit depth (the pinned highbd
+  forward dispatcher no-ops TX_4X4; the reference default estimate path
+  routes 4x4 through svt_av1_fwd_txfm2d_4x4). `keyframeTreeWalk` and
+  `keyframeTreeMiBsize` split incomplete 16x16 nodes into 8x8 leaves and
+  write BLOCK_8X8, so deblock, CDEF and restoration run on the full chain.
+  The temporary allow8x8 geometry distinction is removed; every
+  multiple-of-8 dimension up to 4096 is covered for lossless and lossy
+  keyframes. External probe over 42 cases (4:2:0/4:4:4/4:2:2, 8/10-bit;
+  72x64/88x64/24x24/72x72/72x72 2f with the full filter chain, 72x72 2x2 and
+  72x64 2x1 tiles, plus plain qp100): FFmpeg/libdav1d and libaom-av1 decode
+  raw equal to encoder recon. FFmpeg acceptance includes
+  `l8_8x8_72x64_full.obu`, `y444_l8_8x8_72x64_full.obu` and
+  `y422_l8_8x8_72x64_full.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

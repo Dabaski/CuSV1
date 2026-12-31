@@ -734,6 +734,16 @@ void defaultScan8x8(std::int16_t scan[64]);
 // up-right diagonal).
 void defaultScan8x16(std::int16_t scan[128]);
 
+// default scan for the tall 4x8 transform: svt_aom_init_iscan formula
+// (coefficients.c:345-363) at W=4, H=8 (tall blocks are r-increasing per
+// up-right diagonal).
+void defaultScan4x8(std::int16_t scan[32]);
+
+// TX_4X8 entries: quantize_fp_helper_c at n_coeffs=32, log_scale 0
+// (av1_get_tx_scale_tab[TX_4X8] = 0); qm/iqm NULL branch.
+void quantizeFp4x8(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                   std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
+
 // TX_16X16 entries: same helpers at n_coeffs=256, log_scale 0
 // (av1_get_tx_scale_tab[TX_16X16] = 0, full_loop.c:22 + :1617).
 void quantizeFp16x16(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,

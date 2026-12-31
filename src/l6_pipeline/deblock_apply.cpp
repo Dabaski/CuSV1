@@ -17,26 +17,30 @@ namespace pipeline {
 
 // P5-3d: recompute the forced keyframe partition tree into a per-MI luma
 // block-size grid. The tree is the keyframe walk's deterministic contract
-// (encodeKeyframeGridNode, pipeline.cpp:3079+: "64 -> NONE iff both halves
-// in frame; 32 -> SPLIT; 16 -> NONE"). For a 64x64 frame this yields a
-// single BLOCK_64X64 leaf (the P5-3a uniform grid, unchanged); for
+// (encodeKeyframeGridNode: "64/16 -> NONE iff both halves in frame; 32 ->
+// SPLIT; an incomplete 16 splits into 8x8 leaves"). For a 64x64 frame this
+// yields a single BLOCK_64X64 leaf (the P5-3a uniform grid, unchanged); for
 // partial-edge geometries (e.g. 176x144) the 16x16 leaves at the frame
-// boundary give the deblock walk filterable 16-px coding-block edges.
-// l14 BlockSize order (definitions.h:883-905): BLOCK_16X16=6, BLOCK_32X32=9,
-// BLOCK_64X64=12.
+// boundary give the deblock walk filterable 16-px coding-block edges, and
+// incomplete 16x16 nodes split into BLOCK_8X8 leaves.
+// l14 BlockSize order (definitions.h:883-905): BLOCK_8X8=3, BLOCK_16X16=6,
+// BLOCK_32X32=9, BLOCK_64X64=12.
 static void keyframeTreeWalk(int width, int height, int miCols, int miRows, std::vector<int>& out,
                              int px, int py, int size) {
     if (px >= width || py >= height) return;  // the node's own walk guard
     // The walk's leaf rule (encodeKeyframeGridNode, pipeline.cpp:3083-3090):
     // hasRows = (py + half) < H, hasCols = (px + half) < W with half = size/2;
-    // leafHere = (size == 64 && hasRows && hasCols) || size == 16. A partial
-    // right/bottom 64x64 whose MIDPOINT is in frame is still a 64x64 NONE
-    // leaf (clipped to the visible frame), NOT a split - this is the exact
-    // condition the emitted partition tree (and so the decoder) uses.
+    // leafHere = (size == 64 && hasRows && hasCols) ||
+    // (size == 16 && hasRows && hasCols) || size == 8. A partial right/bottom
+    // 64x64 whose MIDPOINT is in frame is still a 64x64 NONE leaf (clipped to
+    // the visible frame), NOT a split - this is the exact condition the emitted
+    // partition tree (and so the decoder) uses.
     const int half = size / 2;
-    const bool leaf = (size == 64 && (px + half) < width && (py + half) < height) || size == 16;
+    const bool leaf = (size == 64 && (px + half) < width && (py + half) < height) ||
+                      (size == 16 && (px + half) < width && (py + half) < height) ||
+                      size == 8;
     if (leaf) {
-        const int bs = (size == 64) ? 12 : (size == 32) ? 9 : 6;
+        const int bs = (size == 64) ? 12 : (size == 32) ? 9 : (size == 16) ? 6 : 3;
         const int mr1 = (py + size) / 4, mc1 = (px + size) / 4;
         for (int mr = py / 4; mr < mr1 && mr < miRows; ++mr)
             for (int mc = px / 4; mc < mc1 && mc < miCols; ++mc)

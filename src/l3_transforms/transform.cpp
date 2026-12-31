@@ -9760,6 +9760,11 @@ void quantizeFp8x16(const std::int32_t* coeff, const QuantTables& tables, const 
     quantizeFpN(coeff, tables, scan, 128, 0, qcoeff, dqcoeff, eob);
 }
 
+void quantizeFp4x8(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                   std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob) {
+    quantizeFpN(coeff, tables, scan, 32, 0, qcoeff, dqcoeff, eob);
+}
+
 // svt_aom_quantize_b_c (full_loop.c:31) at log_scale 0, qm/iqm NULL branch
 // (wt = 1 << AOM_QM_BITS = 1 << 5, inv_transforms.h:27). Size-parameterized
 // over n_coeffs AND log_scale (the C original's parameters): zbins
@@ -10013,6 +10018,20 @@ void defaultScan8x8(std::int16_t scan[64]) {
 // (coefficients.c:345-363) at W=8, H=16 (tall block: r-increasing diagonals)
 void defaultScan8x16(std::int16_t scan[128]) {
     const int W = 8, H = 16;
+    int idx = 0;
+    for (int d = 0; d < W + H - 1; ++d) {
+        const int rlo = (d - (W - 1)) > 0 ? (d - (W - 1)) : 0;
+        const int rhi = d < (H - 1) ? d : (H - 1);
+        for (int r = rlo; r <= rhi; ++r) {
+            scan[idx++] = static_cast<std::int16_t>(r * W + (d - r));
+        }
+    }
+}
+
+// default (up-right diagonal) scan for 4x8, svt_aom_init_iscan formula
+// (coefficients.c:345-363) at W=4, H=8 (tall block: r-increasing diagonals)
+void defaultScan4x8(std::int16_t scan[32]) {
+    const int W = 4, H = 8;
     int idx = 0;
     for (int d = 0; d < W + H - 1; ++d) {
         const int rlo = (d - (W - 1)) > 0 ? (d - (W - 1)) : 0;

@@ -393,28 +393,21 @@ TEST_CASE("P4-3 tail: recursive tree mono (80x64 mono, 16x16 leaves; no UV symbo
 
 
 
-TEST_CASE("P4-3: 8-bit keyframe geometry predicate matches the derived grid lattice") {
+TEST_CASE("P4-3: 8-bit keyframe geometry predicate accepts every 8-multiple grid") {
     int checked = 0;
     int valid = 0;
     for (int w = 8; w <= 4096; w += 8) {
         for (int h = 8; h <= 4096; h += 8) {
-            const int wr = w % 64;
-            const int hr = h % 64;
-            const auto splitOk = [](int r) { return r == 0 || r == 16 || r == 32 || r == 48; };
-            const auto leafOk = [](int r) { return r == 0 || r == 40 || r == 48 || r == 56; };
-            const bool expect = (splitOk(wr) && splitOk(hr)) || (leafOk(wr) && leafOk(hr));
             const bool got = pipeline::keyframeGridGeometryValid(w, h, nullptr);
-            if (got != expect) {
-                CAPTURE(w);
-                CAPTURE(h);
-                CHECK(got == expect);
-            }
+            CAPTURE(w);
+            CAPTURE(h);
+            CHECK(got);
             ++checked;
             if (got) ++valid;
         }
     }
     CHECK(checked == 262144);
-    CHECK(valid == 114688);
+    CHECK(valid == 262144);
 }
 
 TEST_CASE("P4-3: minimum and boundary keyframe grids round-trip (16x16, 40x48, 48x48, 1024x1024)") {

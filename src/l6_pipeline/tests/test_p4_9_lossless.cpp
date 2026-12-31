@@ -193,9 +193,9 @@ CHECK(pipeline::keyframeLosslessGeometryValid(88, 64));
 CHECK(pipeline::keyframeLosslessGeometryValid(64, 72));
 CHECK(pipeline::keyframeLosslessGeometryValid(24, 24));
 CHECK(pipeline::keyframeLosslessGeometryValid(152, 88));
-// Lossy grids still require full 16x16 leaves.
-CHECK_FALSE(pipeline::keyframeGridGeometryValid(72, 64, nullptr));
-CHECK_FALSE(pipeline::keyframeGridGeometryValid(24, 24, nullptr));
+// Lossy grids cover the same 8x8 partial-edge leaves.
+CHECK(pipeline::keyframeGridGeometryValid(72, 64, nullptr));
+CHECK(pipeline::keyframeGridGeometryValid(24, 24, nullptr));
 CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(0, 64));
     CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(4096 + 64, 64));
 }

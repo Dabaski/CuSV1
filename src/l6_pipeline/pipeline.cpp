@@ -2601,7 +2601,7 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // Child order is reference SPLIT order: TL, TR, BL, BR; children outside the
 // frame (x >= W or y >= H) are skipped (:5497-5499).
 static bool keyframeGridValidNode(int px, int py, int size, int W, int H,
-                                  std::string* reason, bool allow8x8) {
+                                  std::string* reason) {
     if (px >= W || py >= H) return true;
     const int half = size / 2;
     const bool hasRows = (py + half) < H;
@@ -2617,14 +2617,6 @@ static bool keyframeGridValidNode(int px, int py, int size, int W, int H,
     }
     if (size == 16) {
         if (hasRows && hasCols) return true;
-        if (!allow8x8 && reason) {
-            *reason = "keyframe geometry needs a full-has_rows/has_cols 16x16 leaf at (" +
-                      std::to_string(px) + "," + std::to_string(py) + ") for " +
-                      std::to_string(W) + "x" + std::to_string(H) +
-                      "; frames whose partial edge leaves a 16x16 block with < 16 px "
-                      "inside the frame need 8x8/4x4 leaves (not wired)";
-        }
-        if (!allow8x8) return false;
     }
     const bool leafHere = (size == 64) && hasRows && hasCols;
     if (!leafHere) {
@@ -2632,13 +2624,13 @@ static bool keyframeGridValidNode(int px, int py, int size, int W, int H,
             const int cx = px + (i & 1) * half;
             const int cy = py + (i >> 1) * half;
             if (cx >= W || cy >= H) continue;
-            if (!keyframeGridValidNode(cx, cy, half, W, H, reason, allow8x8)) return false;
+            if (!keyframeGridValidNode(cx, cy, half, W, H, reason)) return false;
         }
     }
     return true;
 }
 
-static bool keyframeGridGeometryValidInner(int w, int h, std::string* reason, bool allow8x8) {
+static bool keyframeGridGeometryValidInner(int w, int h, std::string* reason) {
     if (w <= 0 || h <= 0 || (w % 8) != 0 || (h % 8) != 0) {
         if (reason)
             *reason = "keyframe geometry must be positive multiples of 8 (got " +
@@ -2656,14 +2648,14 @@ static bool keyframeGridGeometryValidInner(int w, int h, std::string* reason, bo
     const int sbRows = (h + 63) / 64;
     for (int r = 0; r < sbRows; ++r)
         for (int c = 0; c < sbCols; ++c) {
-            if (!keyframeGridValidNode(c * 64, r * 64, 64, w, h, reason, allow8x8))
+            if (!keyframeGridValidNode(c * 64, r * 64, 64, w, h, reason))
                 return false;
         }
     return true;
 }
 
 bool keyframeGridGeometryValid(int w, int h, std::string* reason) {
-    return keyframeGridGeometryValidInner(w, h, reason, false);
+    return keyframeGridGeometryValidInner(w, h, reason);
 }
 
 static int keyframeGridCountNode(int px, int py, int size, int W, int H) {
@@ -2685,9 +2677,7 @@ static int keyframeGridCountNode(int px, int py, int size, int W, int H) {
 }
 
 int keyframeGridLeafCount(int w, int h) {
-    // Count the full lossless tree (8x8 leaves allowed); for the strict lossy
-    // geometries the same count is produced because no 8x8 leaf is reached.
-    if (!keyframeGridGeometryValidInner(w, h, nullptr, true)) return 0;
+    if (!keyframeGridGeometryValidInner(w, h, nullptr)) return 0;
     int n = 0;
     const int sbCols = (w + 63) / 64;
     const int sbRows = (h + 63) / 64;
@@ -2699,7 +2689,7 @@ int keyframeGridLeafCount(int w, int h) {
 // P4-9: lossless keyframes use the generic keyframe grid surface, including
 // partial-edge 64x64 and 16x16 leaves, bounded by the 4096-px walk limit.
 bool keyframeLosslessGeometryValid(int w, int h) {
-    return keyframeGridGeometryValidInner(w, h, nullptr, true);
+    return keyframeGridGeometryValidInner(w, h, nullptr);
 }
 
 // P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
@@ -2730,7 +2720,7 @@ struct KeyframeGridCtx {
     int lumaMiCols, lumaMiRows, chromaMiCols, chromaMiRows;
     int monochrome;
     int chroma444 = 0;  // Checkpoint 1: 8-bit 4:4:4 keyframes
-    int chroma422 = 0;  // Checkpoint 1: 8-bit 4:2:2 lossless keyframes
+    int chroma422 = 0;  // Checkpoint 1: 8-bit 4:2:2 keyframes
     bool emit;
     entropy::AomWriter* w;
     entropy::EcFrameContext* fc;
@@ -2757,6 +2747,7 @@ struct KeyframeGridCtx {
     std::int16_t uscan32[1024];  // TX_32X32 chroma scan
     std::int16_t uscan8[64];     // TX_8X8 chroma scan
     std::int16_t uscan8x16[128]; // TX_8X16 4:2:2 chroma scan
+    std::int16_t uscan4x8[32];   // TX_4X8 4:2:2 8x8-leaf chroma scan
     std::int16_t lscan4[16];     // TX_4X4 default scan (lossless WHT TUs)
     std::uint8_t pAbove[1024];   // reference top_array: one entry per mi column
     std::uint8_t pLeft[1024];    // reference left_array: one entry per mi row
@@ -3565,10 +3556,12 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
 }
 
 // Checkpoint 1: 8x8 leaf at the partial edge (width/height residues 8 or 24
-// mod 64). Lossless only for now: luma is four 4x4 WHT TUs, chroma is 4x4
-// (4:2:0), 8x8 (4:4:4) or 4x8 (4:2:2) covered by 4x4 WHT TUs. Lossless CFL
-// is allowed only for a 4x4 chroma block (cbw4 == 1 && cbh4 == 1), i.e. the
-// 4:2:0 8x8 luma leaf.
+// mod 64). Lossless: luma four 4x4 WHT TUs, chroma 4x4 (4:2:0), 8x8 (4:4:4)
+// or 4x8 (4:2:2) covered by 4x4 WHT TUs. Lossy: luma TX_8X8 DCT_DCT, chroma
+// TX_4X4 (4:2:0), TX_8X8 (4:4:4) or TX_4X8 (4:2:2) DCT_DCT. Lossless CFL is
+// allowed only for a 4x4 chroma block (cbw4 == 1 && cbh4 == 1), i.e. the
+// 4:2:0 8x8 luma leaf; non-lossless CFL is allowed for every 8x8-leaf chroma
+// block.
 static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
     const int miRow = py / 4, miCol = px / 4;
     const int idx = g.leafIdx++;
@@ -3582,7 +3575,8 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
                                  leftCtx, 0);
         if (!g.monochrome) {
-            const int cflAllowed = (!g.chroma444 && !g.chroma422) ? 1 : 0;
+            const int cflAllowed =
+                g.lossless ? ((!g.chroma444 && !g.chroma422) ? 1 : 0) : 1;
             entropy::writeUvMode(g.w, g.fc, cflAllowed, entropy::DC_PRED,
                                  entropy::UV_DC_PRED);
         }
@@ -3591,12 +3585,83 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
             entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
         }
     }
-    if (g.eobsY) g.eobsY[idx] = 0xFFFF;
-    for (int ty = 0; ty < 8; ty += 4)
-        for (int tx = 0; tx < 8; tx += 4)
-            emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty, miRow + ty / 4,
-                              miCol + tx / 4, entropy::BLOCK_8X8, entropy::COMPONENT_LUMA,
-                              g.naY, g.lumaMiCols, g.lumaMiRows, g.tileX0, g.tileY0, false);
+    if (g.lossless) {
+        if (g.eobsY) g.eobsY[idx] = 0xFFFF;
+        for (int ty = 0; ty < 8; ty += 4)
+            for (int tx = 0; tx < 8; tx += 4)
+                emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty, miRow + ty / 4,
+                                  miCol + tx / 4, entropy::BLOCK_8X8,
+                                  entropy::COMPONENT_LUMA, g.naY, g.lumaMiCols, g.lumaMiRows,
+                                  g.tileX0, g.tileY0, false);
+        if (g.monochrome) {
+            if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+            if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+            return;
+        }
+        const int uvX = g.chroma444 ? px : px / 2;
+        const int uvY = (g.chroma444 || g.chroma422) ? py : py / 2;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        const int uvW = g.chroma444 ? 8 : 4;
+        const int uvH = (g.chroma444 || g.chroma422) ? 8 : 4;
+        const entropy::BlockSize cbs = g.chroma444 ? entropy::BLOCK_8X8
+                                                 : (g.chroma422 ? entropy::BLOCK_4X8
+                                                                : entropy::BLOCK_4X4);
+        const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
+        const int tileY0c = (g.chroma444 || g.chroma422) ? g.tileY0 : g.tileY0 / 2;
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            for (int ty = 0; ty < uvH; ty += 4)
+                for (int tx = 0; tx < uvW; tx += 4)
+                    emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty,
+                                      uvmiRow + ty / 4, uvmiCol + tx / 4, cbs,
+                                      entropy::COMPONENT_CHROMA, cna, g.chromaMiCols,
+                                      g.chromaMiRows, tileX0c, tileY0c, true);
+        }
+        if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+        if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+        return;
+    }
+    // ---- lossy luma: 8x8 DC_PRED + TX_8X8 DCT_DCT ----
+    std::uint8_t above[9] = {0}, left[9] = {0}, pred[64] = {0};
+    if (hasTop)
+        for (int i = 0; i < 8; ++i) above[i] = g.reconY->at(px + i, py - 1);
+    if (hasLeft)
+        for (int i = 0; i < 8; ++i) left[i] = g.reconY->at(px - 1, py + i);
+    const std::uint8_t aboveLeft =
+        (hasTop && hasLeft) ? g.reconY->at(px - 1, py - 1) : 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    intra::buildIntraPredictors(pred, 8, intra::DC_PRED, 0, 8, 8, aboveLeft, above,
+                                hasTop ? 8 : 0, 0, left, hasLeft ? 8 : 0, 0, nctx);
+    std::int16_t residual[64] = {0};
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            residual[y * 8 + x] =
+                static_cast<std::int16_t>(g.srcY->at(px + x, py + y) - pred[y * 8 + x]);
+    std::int32_t lb[64] = {0}, qc[64] = {0}, dq[64] = {0};
+    std::uint16_t eob = 0;
+    transforms::fwdTxfm2d8x8(residual, lb, 8, transforms::TxType::DCT_DCT);
+    transforms::quantizeFp8x8(lb, g.qt, g.uscan8, qc, dq, &eob);
+    if (g.coeffsY)
+        for (int i = 0; i < 64; ++i) g.coeffsY[idx * 1024 + i] = qc[i];
+    if (g.eobsY) g.eobsY[idx] = eob;
+    if (g.emit) {
+        entropy::writeBlockCoeffs(g.w, g.fc, g.naY, qc, g.uscan8, entropy::TX_8X8,
+                                  entropy::BLOCK_8X8, eob, miRow, miCol, 1,
+                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                  entropy::DCT_DCT, g.qindex, 0, g.lumaMiCols,
+                                  g.lumaMiRows);
+    }
+    {
+        std::uint8_t blk[64] = {0};
+        for (int i = 0; i < 64; ++i) blk[i] = pred[i];
+        transforms::invTxfm2dAdd8x8(dq, blk, 8, transforms::TxType::DCT_DCT);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) g.reconY->at(px + x, py + y) = blk[y * 8 + x];
+    }
     if (g.monochrome) {
         if (g.eobsU) g.eobsU[idx] = 0xFFFF;
         if (g.eobsV) g.eobsV[idx] = 0xFFFF;
@@ -3605,25 +3670,146 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
     const int uvX = g.chroma444 ? px : px / 2;
     const int uvY = (g.chroma444 || g.chroma422) ? py : py / 2;
     const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
-    const int uvW = g.chroma444 ? 8 : 4;
-    const int uvH = (g.chroma444 || g.chroma422) ? 8 : 4;
-    const entropy::BlockSize cbs = g.chroma444 ? entropy::BLOCK_8X8
-                                             : (g.chroma422 ? entropy::BLOCK_4X8
-                                                            : entropy::BLOCK_4X4);
-    const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
-    const int tileY0c = (g.chroma444 || g.chroma422) ? g.tileY0 : g.tileY0 / 2;
+    if (g.chroma444) {
+        // 4:4:4 lossy chroma: 8x8 DC_PRED block, one TX_8X8 DCT_DCT TU per plane.
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            std::int32_t* ccoeffs = comp ? g.coeffsV : g.coeffsU;
+            std::uint16_t* ceobs = comp ? g.eobsV : g.eobsU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            std::uint8_t cAbove[9] = {0}, cLeft[9] = {0}, cPred[64] = {0};
+            if (hasTop)
+                for (int i = 0; i < 8; ++i) cAbove[i] = crecon.at(uvX + i, uvY - 1);
+            if (hasLeft)
+                for (int i = 0; i < 8; ++i) cLeft[i] = crecon.at(uvX - 1, uvY + i);
+            const std::uint8_t cAl =
+                (hasTop && hasLeft) ? crecon.at(uvX - 1, uvY - 1) : 0;
+            intra::NeighborContext cNctx;
+            cNctx.aboveMode = intra::DC_PRED;
+            cNctx.leftMode = intra::DC_PRED;
+            intra::buildIntraPredictorsUv(cPred, 8, intra::UV_DC_PRED, 0, 8, 8, cAl,
+                                          cAbove, hasTop ? 8 : 0, 0, cLeft,
+                                          hasLeft ? 8 : 0, 0, cNctx);
+            std::int16_t cRes[64] = {0};
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    cRes[y * 8 + x] = static_cast<std::int16_t>(
+                        csrc.at(uvX + x, uvY + y) - cPred[y * 8 + x]);
+            std::int32_t cCb[64] = {0}, cQc[64] = {0}, cDq[64] = {0};
+            std::uint16_t cEob = 0;
+            transforms::fwdTxfm2d8x8(cRes, cCb, 8, transforms::TxType::DCT_DCT);
+            transforms::quantizeFp8x8(cCb, g.qt, g.uscan8, cQc, cDq, &cEob);
+            if (ccoeffs)
+                for (int i = 0; i < 64; ++i) ccoeffs[idx * 1024 + i] = cQc[i];
+            if (ceobs) ceobs[idx] = cEob;
+            if (g.emit) {
+                entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.uscan8, entropy::TX_8X8,
+                                          entropy::BLOCK_8X8, cEob, uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, g.qindex, 0, g.chromaMiCols,
+                                          g.chromaMiRows);
+            }
+            transforms::invTxfm2dAdd8x8(cDq, cPred, 8, transforms::TxType::DCT_DCT);
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    crecon.at(uvX + x, uvY + y) = cPred[y * 8 + x];
+        }
+        return;
+    }
+    if (g.chroma422) {
+        // 4:2:2 lossy chroma: 4x8 DC_PRED block, one TX_4X8 DCT_DCT TU per plane.
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            std::int32_t* ccoeffs = comp ? g.coeffsV : g.coeffsU;
+            std::uint16_t* ceobs = comp ? g.eobsV : g.eobsU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            const int nTopUv = hasTop ? ((g.cw - uvX) < 4 ? (g.cw - uvX) : 4) : 0;
+            const int nLeftUv =
+                hasLeft ? ((g.ch - uvY) < 8 ? (g.ch - uvY) : 8) : 0;
+            std::uint8_t cAbove[5] = {0}, cLeft[9] = {0}, cPred[32] = {0};
+            if (hasTop)
+                for (int i = 0; i < nTopUv; ++i) cAbove[i] = crecon.at(uvX + i, uvY - 1);
+            if (hasLeft)
+                for (int i = 0; i < nLeftUv; ++i) cLeft[i] = crecon.at(uvX - 1, uvY + i);
+            const std::uint8_t cAl =
+                (hasTop && hasLeft) ? crecon.at(uvX - 1, uvY - 1) : 0;
+            intra::NeighborContext cNctx;
+            cNctx.aboveMode = intra::DC_PRED;
+            cNctx.leftMode = intra::DC_PRED;
+            intra::buildIntraPredictorsUv(cPred, 4, intra::UV_DC_PRED, 0, 4, 8, cAl,
+                                          cAbove, nTopUv, 0, cLeft, nLeftUv, 0, cNctx);
+            std::int16_t cRes[32] = {0};
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 4; ++x)
+                    cRes[y * 4 + x] = static_cast<std::int16_t>(
+                        csrc.at(uvX + x, uvY + y) - cPred[y * 4 + x]);
+            std::int32_t cCb[32] = {0}, cQc[32] = {0}, cDq[32] = {0};
+            std::uint16_t cEob = 0;
+            transforms::fwdTxfm2d4x8(cRes, cCb, 4, transforms::TxType::DCT_DCT);
+            transforms::quantizeFp4x8(cCb, g.qt, g.uscan4x8, cQc, cDq, &cEob);
+            if (ccoeffs)
+                for (int i = 0; i < 32; ++i) ccoeffs[idx * 2048 + i] = cQc[i];
+            if (ceobs) ceobs[idx] = cEob;
+            if (g.emit) {
+                entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.uscan4x8,
+                                          entropy::TX_4X8, entropy::BLOCK_4X8, cEob,
+                                          uvmiRow, uvmiCol, 1, entropy::DC_PRED,
+                                          entropy::COMPONENT_CHROMA, entropy::DCT_DCT,
+                                          g.qindex, 0, g.chromaMiCols, g.chromaMiRows);
+            }
+            transforms::invTxfm2dAdd4x8(cDq, cPred, 4, transforms::TxType::DCT_DCT);
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 4; ++x)
+                    crecon.at(uvX + x, uvY + y) = cPred[y * 4 + x];
+        }
+        return;
+    }
+    // 4:2:0 lossy chroma: 4x4 DC_PRED block, one TX_4X4 DCT_DCT TU per plane.
     for (int comp = 0; comp < 2; ++comp) {
         const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
         pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+        std::int32_t* ccoeffs = comp ? g.coeffsV : g.coeffsU;
+        std::uint16_t* ceobs = comp ? g.eobsV : g.eobsU;
         entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
-        for (int ty = 0; ty < uvH; ty += 4)
-            for (int tx = 0; tx < uvW; tx += 4)
-                emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty, uvmiRow + ty / 4,
-                                  uvmiCol + tx / 4, cbs, entropy::COMPONENT_CHROMA, cna,
-                                  g.chromaMiCols, g.chromaMiRows, tileX0c, tileY0c, true);
+        const int nTopUv = hasTop ? ((g.cw - uvX) < 4 ? (g.cw - uvX) : 4) : 0;
+        const int nLeftUv = hasLeft ? ((g.ch - uvY) < 4 ? (g.ch - uvY) : 4) : 0;
+        std::uint8_t cAbove[5] = {0}, cLeft[5] = {0}, cPred[16] = {0};
+        if (hasTop)
+            for (int i = 0; i < nTopUv; ++i) cAbove[i] = crecon.at(uvX + i, uvY - 1);
+        if (hasLeft)
+            for (int i = 0; i < nLeftUv; ++i) cLeft[i] = crecon.at(uvX - 1, uvY + i);
+        const std::uint8_t cAl =
+            (hasTop && hasLeft) ? crecon.at(uvX - 1, uvY - 1) : 0;
+        intra::NeighborContext cNctx;
+        cNctx.aboveMode = intra::DC_PRED;
+        cNctx.leftMode = intra::DC_PRED;
+        intra::buildIntraPredictorsUv(cPred, 4, intra::UV_DC_PRED, 0, 4, 4, cAl, cAbove,
+                                      nTopUv, 0, cLeft, nLeftUv, 0, cNctx);
+        std::int16_t cRes[16] = {0};
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                cRes[y * 4 + x] = static_cast<std::int16_t>(
+                    csrc.at(uvX + x, uvY + y) - cPred[y * 4 + x]);
+        std::int32_t cCb[16] = {0}, cQc[16] = {0}, cDq[16] = {0};
+        std::uint16_t cEob = 0;
+        transforms::fwdTxfm2d4x4(cRes, cCb, 4, transforms::TxType::DCT_DCT);
+        transforms::quantizeFp4x4(cCb, g.qt, g.lscan4, cQc, cDq, &cEob);
+        if (ccoeffs)
+            for (int i = 0; i < 16; ++i) ccoeffs[idx * 1024 + i] = cQc[i];
+        if (ceobs) ceobs[idx] = cEob;
+        if (g.emit) {
+            entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.lscan4, entropy::TX_4X4,
+                                      entropy::BLOCK_4X4, cEob, uvmiRow, uvmiCol, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                      entropy::DCT_DCT, g.qindex, 0, g.chromaMiCols,
+                                      g.chromaMiRows);
+        }
+        transforms::invTxfm2dAdd4x4(cDq, cPred, 4, transforms::TxType::DCT_DCT);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) crecon.at(uvX + x, uvY + y) = cPred[y * 4 + x];
     }
-    if (g.eobsU) g.eobsU[idx] = 0xFFFF;
-    if (g.eobsV) g.eobsV[idx] = 0xFFFF;
 }
 
 static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size) {
@@ -3733,11 +3919,13 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
     transforms::QuantTables qt;
     transforms::buildQuantTablesBd(qindex, bd, qt);
-    std::int16_t scan32[1024], scan16[256], scan8[64], scan8x16[128], scan4[16];
+    std::int16_t scan32[1024], scan16[256], scan8[64], scan8x16[128], scan4[16],
+        scan4x8[32];
     transforms::defaultScan32x32(scan32);
     transforms::defaultScan16x16(scan16);
     transforms::defaultScan8x8(scan8);
     transforms::defaultScan8x16(scan8x16);
+    transforms::defaultScan4x8(scan4x8);
     transforms::defaultScan4x4(scan4);
     std::uint8_t pAbove[1024], pLeft[1024];
     std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
@@ -4311,7 +4499,8 @@ const int uvX = px / 2, uvY = py / 2;
         entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
                                  leftCtx, 0);
         if (!monochrome) {
-            const int cflAllowed = (!chroma444 && !chroma422) ? 1 : 0;
+            const int cflAllowed =
+                lossless ? ((!chroma444 && !chroma422) ? 1 : 0) : 1;
             entropy::writeUvMode(writer, fc, cflAllowed, entropy::DC_PRED,
                                  entropy::UV_DC_PRED);
         }
@@ -4349,8 +4538,203 @@ const int uvX = px / 2, uvY = py / 2;
             }
             return;
         }
-        // Lossy 8x8 leaves are not wired; the strict lossy geometry validator
-        // never produces an incomplete 16x16 node.
+        // ---- lossy luma: 8x8 DC_PRED + TX_8X8 DCT_DCT ----
+        std::uint16_t labove[8] = {0}, lleft[8] = {0}, lpred[64] = {0};
+        if (hasTop)
+            for (int i = 0; i < 8; ++i) labove[i] = reconY[(py - 1) * width + px + i];
+        if (hasLeft)
+            for (int i = 0; i < 8; ++i) lleft[i] = reconY[(py + i) * width + px - 1];
+        const std::uint16_t lal =
+            (hasTop && hasLeft) ? reconY[(py - 1) * width + px - 1] : 0;
+        intra::buildIntraPredictorsHigh(lpred, 8, intra::DC_PRED, 0, 8, 8, lal, labove,
+                                        hasTop ? 8 : 0, 0, lleft, hasLeft ? 8 : 0, 0,
+                                        nctx, -1, false, bd);
+        std::int16_t lres[64] = {0};
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                lres[y * 8 + x] = static_cast<std::int16_t>(
+                    srcY[(py + y) * width + px + x] - lpred[y * 8 + x]);
+        transforms::TxfmParamHb ltp{};
+        ltp.txType = transforms::TxType::DCT_DCT;
+        ltp.txSize = transforms::TxSize::TX_8X8;
+        ltp.lossless = 0;
+        ltp.bd = bd;
+        ltp.isHbd = 1;
+        ltp.eob = 0;
+        std::int32_t lcoeff[64] = {0}, lqc[64] = {0}, ldq[64] = {0};
+        transforms::highbdFwdTxfmHb(lres, lcoeff, 8, ltp);
+        std::uint16_t leob = 0;
+        transforms::quantizeFpHb(lcoeff, qt, scan8, 64, 0, lqc, ldq, &leob);
+        entropy::writeBlockCoeffs(writer, fc, naY, lqc, scan8, entropy::TX_8X8,
+                                  entropy::BLOCK_8X8, leob, miRow, miCol, 1,
+                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                  entropy::DCT_DCT, qindex, 0, lumaMiCols, lumaMiRows);
+        std::uint16_t lblk[64];
+        std::memcpy(lblk, lpred, sizeof(lpred));
+        transforms::invTxfm2dAddHb(ldq, lblk, 8, transforms::TxSize::TX_8X8,
+                                    transforms::TxType::DCT_DCT, bd);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                reconY[(py + y) * width + px + x] = lblk[y * 8 + x];
+        if (monochrome) return;
+        if (chroma444) {
+            // 4:4:4 lossy chroma: 8x8 DC_PRED block, one TX_8X8 DCT_DCT TU per plane.
+            const int uvX = px, uvY = py;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const bool cHasTop = uvY > 0;
+            const bool cHasLeft = uvX > 0;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                std::uint16_t cabove[8] = {0}, cleft[8] = {0}, cpred[64] = {0};
+                if (cHasTop)
+                    for (int i = 0; i < 8; ++i)
+                        cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+                if (cHasLeft)
+                    for (int i = 0; i < 8; ++i)
+                        cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+                const std::uint16_t cAl =
+                    (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+                intra::buildIntraPredictorsHigh(cpred, 8, intra::DC_PRED, 0, 8, 8, cAl,
+                                                cabove, cHasTop ? 8 : 0, 0, cleft,
+                                                cHasLeft ? 8 : 0, 0, nctx, -1, false, bd);
+                std::int16_t cres[64] = {0};
+                for (int y = 0; y < 8; ++y)
+                    for (int x = 0; x < 8; ++x)
+                        cres[y * 8 + x] = static_cast<std::int16_t>(
+                            csrc[(uvY + y) * cw + uvX + x] - cpred[y * 8 + x]);
+                transforms::TxfmParamHb ctp{};
+                ctp.txType = transforms::TxType::DCT_DCT;
+                ctp.txSize = transforms::TxSize::TX_8X8;
+                ctp.lossless = 0;
+                ctp.bd = bd;
+                ctp.isHbd = 1;
+                ctp.eob = 0;
+                std::int32_t ccoeff[64] = {0}, cqc[64] = {0}, cdq[64] = {0};
+                transforms::highbdFwdTxfmHb(cres, ccoeff, 8, ctp);
+                std::uint16_t ceob = 0;
+                transforms::quantizeFpHb(ccoeff, qt, scan8, 64, 0, cqc, cdq, &ceob);
+                entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan8, entropy::TX_8X8,
+                                          entropy::BLOCK_8X8, ceob, uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex, 0, chromaMiCols,
+                                          chromaMiRows);
+                std::uint16_t cblk[64];
+                std::memcpy(cblk, cpred, sizeof(cpred));
+                transforms::invTxfm2dAddHb(cdq, cblk, 8, transforms::TxSize::TX_8X8,
+                                            transforms::TxType::DCT_DCT, bd);
+                for (int y = 0; y < 8; ++y)
+                    for (int x = 0; x < 8; ++x)
+                        crecon[(uvY + y) * cw + uvX + x] = cblk[y * 8 + x];
+            }
+            return;
+        }
+        if (chroma422) {
+            // 4:2:2 lossy chroma: 4x8 DC_PRED block, one TX_4X8 DCT_DCT TU per plane.
+            const int uvX = px / 2, uvY = py;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const bool cHasTop = uvY > 0;
+            const bool cHasLeft = uvX > 0;
+            const int nTop = cHasTop ? ((cw - uvX) < 4 ? (cw - uvX) : 4) : 0;
+            const int nLeft = cHasLeft ? ((ch - uvY) < 8 ? (ch - uvY) : 8) : 0;
+            const int uvw = (cw - uvX) < 4 ? (cw - uvX) : 4;
+            const int uvh = (ch - uvY) < 8 ? (ch - uvY) : 8;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                std::uint16_t cabove[4] = {0}, cleft[8] = {0}, cpred[32] = {0};
+                if (cHasTop)
+                    for (int i = 0; i < nTop; ++i)
+                        cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+                if (cHasLeft)
+                    for (int i = 0; i < nLeft; ++i)
+                        cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+                const std::uint16_t cAl =
+                    (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+                intra::buildIntraPredictorsHigh(cpred, 4, intra::DC_PRED, 0, 4, 8, cAl,
+                                                cabove, nTop, 0, cleft, nLeft, 0, nctx,
+                                                -1, false, bd);
+                std::int16_t cres[32] = {0};
+                for (int y = 0; y < uvh; ++y)
+                    for (int x = 0; x < uvw; ++x)
+                        cres[y * 4 + x] = static_cast<std::int16_t>(
+                            csrc[(uvY + y) * cw + uvX + x] - cpred[y * 4 + x]);
+                transforms::TxfmParamHb ctp{};
+                ctp.txType = transforms::TxType::DCT_DCT;
+                ctp.txSize = transforms::TxSize::TX_4X8;
+                ctp.lossless = 0;
+                ctp.bd = bd;
+                ctp.isHbd = 1;
+                ctp.eob = 0;
+                std::int32_t ccoeff[32] = {0}, cqc[32] = {0}, cdq[32] = {0};
+                transforms::highbdFwdTxfmHb(cres, ccoeff, 4, ctp);
+                std::uint16_t ceob = 0;
+                transforms::quantizeFpHb(ccoeff, qt, scan4x8, 32, 0, cqc, cdq, &ceob);
+                entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan4x8, entropy::TX_4X8,
+                                          entropy::BLOCK_4X8, ceob, uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex, 0, chromaMiCols,
+                                          chromaMiRows);
+                std::uint16_t cblk[32];
+                std::memcpy(cblk, cpred, sizeof(cpred));
+                transforms::invTxfm2dAddHb(cdq, cblk, 4, transforms::TxSize::TX_4X8,
+                                            transforms::TxType::DCT_DCT, bd);
+                for (int y = 0; y < uvh; ++y)
+                    for (int x = 0; x < uvw; ++x)
+                        crecon[(uvY + y) * cw + uvX + x] = cblk[y * 4 + x];
+            }
+            return;
+        }
+        // 4:2:0 lossy chroma: 4x4 DC_PRED block, one TX_4X4 DCT_DCT TU per plane.
+        // The pinned highbd forward dispatcher no-ops TX_4X4; the reference's
+        // default estimate path routes 4x4 through svt_av1_fwd_txfm2d_4x4, which
+        // the N2 core models with the live bit depth.
+        const int uvX = px / 2, uvY = py / 2;
+        const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+        const bool cHasTop = uvY > 0;
+        const bool cHasLeft = uvX > 0;
+        const int nTop = cHasTop ? ((cw - uvX) < 4 ? (cw - uvX) : 4) : 0;
+        const int nLeft = cHasLeft ? ((ch - uvY) < 4 ? (ch - uvY) : 4) : 0;
+        const int uvw = (cw - uvX) < 4 ? (cw - uvX) : 4;
+        const int uvh = (ch - uvY) < 4 ? (ch - uvY) : 4;
+        for (int comp = 0; comp < 2; ++comp) {
+            const std::uint16_t* csrc = comp ? srcV : srcU;
+            std::uint16_t* crecon = comp ? reconV : reconU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+            std::uint16_t cabove[4] = {0}, cleft[4] = {0}, cpred[16] = {0};
+            if (cHasTop)
+                for (int i = 0; i < nTop; ++i) cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+            if (cHasLeft)
+                for (int i = 0; i < nLeft; ++i) cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+            const std::uint16_t cAl =
+                (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+            intra::buildIntraPredictorsHigh(cpred, 4, intra::DC_PRED, 0, 4, 4, cAl,
+                                            cabove, nTop, 0, cleft, nLeft, 0, nctx, -1,
+                                            false, bd);
+            std::int16_t cres[16] = {0};
+            for (int y = 0; y < uvh; ++y)
+                for (int x = 0; x < uvw; ++x)
+                    cres[y * 4 + x] = static_cast<std::int16_t>(
+                        csrc[(uvY + y) * cw + uvX + x] - cpred[y * 4 + x]);
+            std::int32_t ccoeff[16] = {0}, cqc[16] = {0}, cdq[16] = {0};
+            std::uint16_t ceob = 0;
+            transforms::fwdTxfm2d4x4N2(cres, ccoeff, 4, transforms::TxType::DCT_DCT, bd);
+            transforms::quantizeFpHb(ccoeff, qt, scan4, 16, 0, cqc, cdq, &ceob);
+            entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan4, entropy::TX_4X4,
+                                      entropy::BLOCK_4X4, ceob, uvmiRow, uvmiCol, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                      entropy::DCT_DCT, qindex, 0, chromaMiCols,
+                                      chromaMiRows);
+            std::uint16_t cblk[16];
+            std::memcpy(cblk, cpred, sizeof(cpred));
+            transforms::invTxfm2dAddHb(cdq, cblk, 4, transforms::TxSize::TX_4X4,
+                                        transforms::TxType::DCT_DCT, bd);
+            for (int y = 0; y < uvh; ++y)
+                for (int x = 0; x < uvw; ++x)
+                    crecon[(uvY + y) * cw + uvX + x] = cblk[y * 4 + x];
+        }
     };
 
     auto node = [&](auto&& self, int px, int py, int size) -> void {
@@ -4522,6 +4906,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
     transforms::defaultScan8x16(g.uscan8x16);
+    transforms::defaultScan4x8(g.uscan4x8);
     transforms::defaultScan4x4(g.lscan4);
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     if (g.chroma444 && g.monochrome)
@@ -4617,6 +5002,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
     transforms::defaultScan8x16(g.uscan8x16);
+    transforms::defaultScan4x8(g.uscan4x8);
     transforms::defaultScan4x4(g.lscan4);
     int t = 0;
     for (int tr = 0; tr < rows; ++tr) {

@@ -12,10 +12,9 @@
  *     artifacts stay byte-identical;
  *   - P4-3 generic keyframe tree walk (encodeFrameKeyframeGridQ) for other
  *     geometries, 8-bit 4:2:0 or monochrome: width/height multiples of 8,
- *     max(W,H) <= 4096; 64x64 SB roots, recursive 16x16 partial-edge leaves,
- *     and, for lossless, 8x8 partial-edge leaves so every multiple-of-8
- *     dimension is covered. Lossy geometries still require every reached
- *     16x16 leaf to be complete;
+ *     max(W,H) <= 4096; 64x64 SB roots with recursive 16x16 and 8x8
+ *     partial-edge leaves so every multiple-of-8 dimension is covered for
+ *     lossless and lossy keyframes;
  *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
  *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
  *     generic keyframe grid geometry including partial-edge 16x16 and 8x8
@@ -27,27 +26,25 @@
  *     restoration are wired for lossy 4:4:4 keyframes on the generic grid and
  *     on 64-multiple dimensions.
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
- *     10-bit lossless single-tile keyframes on the generic keyframe grid
- *     (64x64 roots and 16x16 partial-edge leaves; BLOCK_8X16 lossless chroma
- *     blocks) plus single/multi-tile keyframes at width/height multiples of
- *     64 (single-frame and all-intra multi-frame). 8-bit and 10-bit lossy
- *     keyframes are wired on the generic grid: a 64x64 luma leaf maps to a
- *     32x64 chroma block coded as two TX_32X32 DCT_DCT TUs, and a 16x16
- *     partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16
- *     DCT_DCT TU per plane. Deblock, CDEF and restoration are wired for lossy
- *     4:2:2 on both the 64-multiple and partial-edge grids. Single-tile and
- *     multi-tile keyframes cover the generic grid (the last tile column/row
- *     may be partial). PROFESSIONAL profile, subsampling 1/0, C422/C422p10
+ *     10-bit lossless and lossy keyframes on the generic keyframe grid,
+ *     single-tile and multi-tile (single-frame and all-intra multi-frame).
+ *     Lossless leaves are 64x64 (BLOCK_8X16 chroma), 16x16 (BLOCK_8X16) and
+ *     8x8 (BLOCK_4X8). Lossy leaves are: a 64x64 luma leaf mapping to a 32x64
+ *     chroma block coded as two TX_32X32 DCT_DCT TUs; a 16x16 leaf mapping to
+ *     an 8x16 chroma block coded as one TX_8X16 TU; and an 8x8 leaf mapping to
+ *     a 4x8 chroma block coded as one TX_4X8 TU per plane. Deblock, CDEF and
+ *     restoration are wired for lossy 4:2:2 on both the 64-multiple and
+ *     partial-edge grids. PROFESSIONAL profile, subsampling 1/0, C422/C422p10
  *     y4m input. Low-delay P 4:2:2 is not wired yet.
  *   - Checkpoint 1 partial-edge in-loop filters: CDEF builds the forced
- *     keyframe-tree mi-grid (64x64 roots plus 16x16 leaves) and clamps filter
+ *     keyframe-tree mi-grid (64x64 roots plus 16x16 and 8x8 leaves) and clamps filter
  *     blocks at the frame edge; restoration uses ceil unit counts and a
  *     single search segment covering every unit of each plane. Deblock, CDEF
  *     and restoration are all wired on partial-edge 4:2:0, 4:4:4 and 4:2:2
- *     keyframes at both bit depths. Lossless keyframes additionally accept
- *     every multiple-of-8 dimension via 8x8 partial-edge leaves (width/height
- *     residues 8 or 24 mod 64); lossy keyframes still require complete 16x16
- *     leaves. Multi-tile keyframes also accept partial-
+ *     keyframes at both bit depths. Every multiple-of-8 dimension is covered
+ *     via 8x8 partial-edge leaves (width/height residues 8 or 24 mod 64);
+ *     lossless CFL is written only for a 4x4 chroma block. Multi-tile
+ *     keyframes also accept partial-
  *     edge grids: tile boundaries sit on 64-px SB multiples, the last tile
  *     column/row is clamped to the frame edge, and partial SBs/leaves inside
  *     the last tiles use the same generic walk.

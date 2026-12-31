@@ -695,18 +695,13 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"level 24 (minor 4)", [](Av1GpuCfg* c) { c->level = 24; }},
         {"max_width 32 < width", [](Av1GpuCfg* c) { c->max_width = 32; }},
         {"max_width 5000", [](Av1GpuCfg* c) { c->max_width = 5000; }},
-        // P4-3 / P4-3 tail geometry refusals. 32x32, 176x144 and 1280x720 are
-        // supported now (32x32 = one SB forced SPLIT -> four 16x16 leaves;
-        // 176x144 and 1280x720 = the recursive tree); the refused cells are the
-        // non-multiples of 8 and a partial edge that would need 8x8/4x4 leaves.
+        // P4-3 geometry refusals: every multiple of 8 up to 4096 is supported
+        // through the recursive 16x16 and 8x8 partial-edge leaves; only the
+        // non-multiples of 8 are refused.
         {"size 30x30 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 30; c->height = 30; }},
         {"size 65x65 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 65; c->height = 65; }},
         {"size 130x128 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 130; c->height = 128; }},
-        {"size 72x64 (16x16 leaf at (64,0) has has_cols false)",
-         [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
-        {"size 64x72 (16x16 leaf at (0,64) has has_rows false)",
-         [](Av1GpuCfg* c) { c->width = 64; c->height = 72; }},
-    };
+};
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);
         Av1GpuCfg c = cfg;
@@ -830,14 +825,14 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         };
         static const Bad10 bad10[] = {
     {"10-bit chroma 4 (invalid)", [](Av1GpuCfg* c) { c->chroma = 4; }},
-            {"10-bit 72x128 (invalid grid residue)",
-             [](Av1GpuCfg* c) { c->width = 72; }},
-            {"10-bit 128x24 (invalid grid residue)",
-             [](Av1GpuCfg* c) { c->height = 24; }},
-            {"10-bit 24x128 (invalid grid residue)",
-             [](Av1GpuCfg* c) { c->width = 24; }},
-            {"10-bit 8x8 (below minimum grid)",
-             [](Av1GpuCfg* c) { c->width = 8; c->height = 8; }},
+            {"10-bit 70x128 (not multiple of 8)",
+             [](Av1GpuCfg* c) { c->width = 70; }},
+            {"10-bit 128x20 (not multiple of 8)",
+             [](Av1GpuCfg* c) { c->height = 20; }},
+            {"10-bit 22x128 (not multiple of 8)",
+             [](Av1GpuCfg* c) { c->width = 22; }},
+            {"10-bit 8x0 (zero dimension)",
+             [](Av1GpuCfg* c) { c->width = 8; c->height = 0; }},
         };
         for (const Bad10& b : bad10) {
             CAPTURE(std::string(b.what));
@@ -1374,10 +1369,12 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(bad);
     }
     {
-        // 10-bit geometry refusal: 72x64 has an invalid generic-grid residue -> exit 4.
+        // 10-bit 72x64 needs 8x8 leaves at the right edge -> accepted.
         const std::filesystem::path g = dir / "tenbit_72x64.y4m";
         writeFile(g.string(), hbdY4m420p10(72, 64));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 0);
+        CHECK(std::filesystem::exists(outObu));
+        std::filesystem::remove(outObu);
         std::filesystem::remove(g);
     }
     {
@@ -1411,8 +1408,8 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
     }
     // encode errors -> 4: unsupported geometry, no frames.
     // 128x128 is supported since P4-3; 176x144 and 1280x720 since the P4-3
-    // tail recursive tree. 130x128 is not a multiple of 8; 72x64 would need a
-    // 16x16 leaf with only 8 px inside the frame (8x8/4x4 leaves not wired).
+    // tail recursive tree. 130x128 is not a multiple of 8; 72x64 is accepted
+    // through 8x8 partial-edge leaves.
     {
         std::vector<std::uint8_t> y(130 * 128, 0), u(65 * 64, 0), v(65 * 64, 0);
         const std::filesystem::path big = dir / "big.y4m";
@@ -1421,12 +1418,13 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(big);
     }
     {
-        // 72x64: 64 -> SPLIT, 32 -> SPLIT, but the 16x16 at (64,0) has
-        // has_cols false (64 + 8 < 72 fails) -> geometry refused.
+        // 72x64: 64 -> SPLIT, 32 -> SPLIT, 16 -> SPLIT, 8x8 leaf at (64,0).
         std::vector<std::uint8_t> y(72 * 64, 0), u(36 * 32, 0), v(36 * 32, 0);
         const std::filesystem::path g = dir / "g72x64.y4m";
         writeFile(g.string(), makeY4m420("YUV4MPEG2 W72 H64 F30:1 C420", {y}, {u}, {v}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 0);
+        CHECK(std::filesystem::exists(outObu));
+        std::filesystem::remove(outObu);
         std::filesystem::remove(g);
     }
     {
@@ -3077,7 +3075,7 @@ std::filesystem::remove(out);
         {"128x128 4 tile rows", [](Av1GpuCfg* c) { c->tile_cols_log2 = 0; c->tile_rows_log2 = 2;
                                               }},
         {"64x64 tiles", [](Av1GpuCfg* c) { c->width = 64; c->height = 64; }},
-{"72x64 tiles", [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
+        {"40x64 tiles", [](Av1GpuCfg* c) { c->width = 40; c->height = 64; }},
         {"low-delay P 64x64 tiles", [](Av1GpuCfg* c) {
              c->width = 64;
              c->height = 64;
@@ -3331,11 +3329,12 @@ static const BadCfg bad[] = {
     std::filesystem::remove(out);
 }
 
-// Checkpoint 1: lossless keyframes whose partial edge needs 8x8 leaves
-// (width/height residues 8 or 24 mod 64, and the small 24x24 / 72x72 grids).
-// Covers 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and multi-tile.
-// Lossy grids still require full 16x16 leaves and stay refused at create.
-TEST_CASE("Checkpoint 1: lossless 8x8 partial-edge keyframe leaves") {
+// Checkpoint 1: keyframes whose partial edge needs 8x8 leaves (width/height
+// residues 8 or 24 mod 64, and the small 24x24 / 72x72 grids). Covers both
+// lossless and lossy 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and
+// multi-tile. Lossy 8x8 leaves use TX_8X8 luma and TX_4X4 / TX_8X8 / TX_4X8
+// chroma.
+TEST_CASE("Checkpoint 1: 8x8 partial-edge keyframe leaves (lossless and lossy)") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in = dir / "lossless8.y4m";
     const std::filesystem::path out = dir / "lossless8.obu";
@@ -3468,6 +3467,26 @@ TEST_CASE("Checkpoint 1: lossless 8x8 partial-edge keyframe leaves") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw);
     };
+    auto checkLossy = [&](const char* what, const std::vector<std::uint8_t>& y4m,
+                          const std::vector<std::uint8_t>& raw, const char* tiles) {
+        CAPTURE(what);
+        writeFile(in.string(), y4m);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                                         "--qp", "100", "--recon", rec.string()};
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        CHECK(got != raw);
+    };
     {
         // 8-bit 4:2:0: 72x64 (8x8 at x=64), 88x64 (16+8), 24x24 (all sides),
         // 72x72 2-frame, and 72x72 2x2 tiles (8x8 at right, bottom and corner).
@@ -3529,20 +3548,65 @@ TEST_CASE("Checkpoint 1: lossless 8x8 partial-edge keyframe leaves") {
         check("422 10b 88x64 2f", make422p10(88, 64, 2, &raw), raw, nullptr);
     }
     {
-        // Lossy geometry is unchanged: 8x8 leaves are a lossless path here.
-        auto refused = [&](const std::vector<std::uint8_t>& y4m) {
-            writeFile(in.string(), y4m);
-            std::filesystem::remove(out);
-            CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
-                             "--qp", "100"}),
-                     4);
-        };
+        // 8-bit 4:2:0 lossy 8x8 leaves.
         std::vector<std::uint8_t> raw;
-        refused(make420(72, 64, 1, &raw));
-        refused(make444(72, 64, 1, nullptr));
-        refused(make422(72, 64, 1, nullptr));
-        writeFile(in.string(), hbdY4m420p10(72, 64));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string()}), 4);
+        checkLossy("420 8b q100 72x64", make420(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("420 8b q100 88x64", make420(88, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("420 8b q100 24x24", make420(24, 24, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("420 8b q100 72x72 2f", make420(72, 72, 2, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("420 8b q100 72x72 2x2", make420(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:2:0 lossy 8x8 leaves.
+        const std::vector<std::uint8_t> r72 = hbdRaw420p10(72, 64);
+        checkLossy("420 10b q100 72x64", hbdY4m420p10(72, 64), r72, nullptr);
+        const std::vector<std::uint8_t> r88 = hbdRaw420p10(88, 64);
+        checkLossy("420 10b q100 88x64", hbdY4m420p10(88, 64), r88, nullptr);
+        const std::vector<std::uint8_t> r24 = hbdRaw420p10(24, 24);
+        checkLossy("420 10b q100 24x24", hbdY4m420p10(24, 24), r24, nullptr);
+        const std::vector<std::uint8_t> r72x72 = hbdRaw420p10(72, 72);
+        checkLossy("420 10b q100 72x72 2x2", hbdY4m420p10(72, 72), r72x72, "2x2");
+    }
+    {
+        // 8-bit 4:4:4 lossy 8x8 leaves.
+        std::vector<std::uint8_t> raw;
+        checkLossy("444 8b q100 72x64", make444(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("444 8b q100 88x64 2f", make444(88, 64, 2, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("444 8b q100 72x72 2x2", make444(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:4:4 lossy 8x8 leaves.
+        std::vector<std::uint8_t> raw72;
+        const std::vector<std::uint8_t> f72 = hbdRaw444p10(72, 64);
+        raw72.insert(raw72.end(), f72.begin(), f72.end());
+        checkLossy("444 10b q100 72x64", hbdY4m444p10(72, 64), raw72, nullptr);
+        std::vector<std::uint8_t> raw88;
+        const std::vector<std::uint8_t> f88 = hbdRaw444p10(88, 64);
+        raw88.insert(raw88.end(), f88.begin(), f88.end());
+        raw88.insert(raw88.end(), f88.begin(), f88.end());
+        checkLossy("444 10b q100 88x64 2f", hbdY4m444p10(88, 64, 2), raw88, nullptr);
+    }
+    {
+        // 8-bit 4:2:2 lossy 8x8 leaves (TX_4X8 chroma).
+        std::vector<std::uint8_t> raw;
+        checkLossy("422 8b q100 72x64", make422(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("422 8b q100 88x64 2f", make422(88, 64, 2, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("422 8b q100 72x72 2x2", make422(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:2:2 lossy 8x8 leaves.
+        std::vector<std::uint8_t> raw;
+        checkLossy("422 10b q100 72x64", make422p10(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        checkLossy("422 10b q100 88x64 2f", make422p10(88, 64, 2, &raw), raw, nullptr);
     }
     std::filesystem::remove(in);
     std::filesystem::remove(out);
@@ -5169,8 +5233,7 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
 // frame and all-intra multi-frame), plus 8-bit lossy keyframes at 64-multiple
 // dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
 // 8-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock,
-// CDEF and restoration wired). Lossy low-delay P and grid-invalid 4:2:2 remain
-// refused.
+// CDEF and restoration wired). Lossy low-delay P 4:2:2 remains refused.
 TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5414,8 +5477,8 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusals: 4:2:2 lossy low-delay P and grid-invalid dimensions are not
-// wired.
+// Refusal: 4:2:2 lossy low-delay P is not wired. 72x64 covers the 8x8 edge
+// leaves at both bit depths.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
              4);
@@ -5432,6 +5495,15 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
         std::vector<std::uint8_t> gotBad;
         REQUIRE(readFile(rec.string(), &gotBad));
         CHECK(gotBad == rawBad);
+        // Lossy 72x64 4:2:2 covers the 8x8 leaves too (TX_4X8 chroma).
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--qp", "100",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        REQUIRE(readFile(rec.string(), &gotBad));
+        REQUIRE(gotBad.size() == rawBad.size());
+        CHECK(gotBad != rawBad);
         std::filesystem::remove(inBad);
     }
     std::filesystem::remove(in64);
@@ -5447,8 +5519,8 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
 // frame and all-intra multi-frame), plus 10-bit lossy keyframes at 64-multiple
 // dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
 // 10-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock,
-// CDEF and restoration wired). 10-bit lossy low-delay P and grid-invalid 4:2:2
-// remain refused.
+// CDEF and restoration wired). 10-bit lossy low-delay P and non-multiple-of-8
+// 4:2:2 remain refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5691,8 +5763,8 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusals: 10-bit lossy low-delay P and lossy 72x64 4:2:2 (needs 8x8 leaves)
-// are not wired.
+// 10-bit lossy low-delay P is refused; 72x64 4:2:2 covers the 8x8 edge leaves
+// at both bit depths.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
          4);
@@ -5709,9 +5781,15 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
     std::vector<std::uint8_t> gotBad;
     REQUIRE(readFile(rec.string(), &gotBad));
     CHECK(gotBad == rawBad);
-    // Lossy 72x64 4:2:2 still requires full 16x16 leaves.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--qp", "100"}),
-             4);
+    // Lossy 72x64 4:2:2 covers the 8x8 leaves (TX_4X8 chroma).
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--qp", "100",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &gotBad));
+    REQUIRE(gotBad.size() == rawBad.size());
+    CHECK(gotBad != rawBad);
     std::filesystem::remove(inBad);
 }
     std::filesystem::remove(in64);

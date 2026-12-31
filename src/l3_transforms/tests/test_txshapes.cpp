@@ -1666,3 +1666,38 @@ TEST_CASE("quantizeFp8x16 matches the 128-coefficient log_scale 0 Hb path") {
     CHECK_EQ(std::memcmp(dqA, dqB, sizeof(dqA)), 0);
     CHECK(eA > 0);
 }
+
+TEST_CASE("defaultScan4x8 matches the AV1 tall-block default diagonal scan") {
+    std::int16_t scan[32];
+    transforms::defaultScan4x8(scan);
+    int expected[32];
+    int idx = 0;
+    for (int d = 0; d < 4 + 8 - 1; ++d) {
+        const int rlo = (d - 3) > 0 ? (d - 3) : 0;
+        const int rhi = d < 7 ? d : 7;
+        for (int r = rlo; r <= rhi; ++r) expected[idx++] = r * 4 + (d - r);
+    }
+    REQUIRE_EQ(idx, 32);
+    for (int i = 0; i < 32; ++i) CHECK_EQ(static_cast<int>(scan[i]), expected[i]);
+}
+
+TEST_CASE("quantizeFp4x8 matches the 32-coefficient log_scale 0 Hb path") {
+    transforms::QuantTables t;
+    transforms::buildQuantTables(100, t);
+    std::int16_t scan[32];
+    transforms::defaultScan4x8(scan);
+    std::int32_t coeff[32];
+    std::uint32_t s = 0x12345678u;
+    for (auto& v : coeff) {
+        s = s * 1664525u + 1013904223u;
+        v = static_cast<std::int32_t>((s >> 16) & 0xFFFFu) - 32768;
+    }
+    std::int32_t qA[32], dqA[32], qB[32], dqB[32];
+    std::uint16_t eA = 0xBEEF, eB = 0xBEEF;
+    transforms::quantizeFp4x8(coeff, t, scan, qA, dqA, &eA);
+    transforms::quantizeFpHb(coeff, t, scan, 32, 0, qB, dqB, &eB, nullptr, nullptr);
+    CHECK_EQ(eA, eB);
+    CHECK_EQ(std::memcmp(qA, qB, sizeof(qA)), 0);
+    CHECK_EQ(std::memcmp(dqA, dqB, sizeof(dqA)), 0);
+    CHECK(eA > 0);
+}
