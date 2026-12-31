@@ -216,6 +216,20 @@ typedef struct Av1GpuCfg {
      * reference's fixed-qindex path does not consume them). */
     int min_qp_allowed;
     int max_qp_allowed;
+    /* P4-12i additive: one-pass CBR tuning knobs mirroring the reference
+     * undershoot-pct / overshoot-pct / max-intra-bitrate-pct /
+     * max-inter-bitrate-pct options (enc_settings.c:975-979, :2264-2268).
+     * 0 = unset -> the reference-resolved defaults (25 / 25 / 300 / 0).
+     * Explicit values: undershoot_pct and overshoot_pct 1..100 (0 is the
+     * unset default, so the reference's "disable the tolerance" 0 value is not
+     * expressible); max_intra_bitrate_pct 1..1000; max_inter_bitrate_pct
+     * 1..100 (0 = the reference default of no inter cap). Tuning options are
+     * only meaningful with bitrate != 0: create refuses them when rate
+     * control is off, mirroring their CBR-only reference applicability. */
+    int undershoot_pct;
+    int overshoot_pct;
+    int max_intra_bitrate_pct;
+    int max_inter_bitrate_pct;
     /* FFmpeg Phase 1: optional externally-owned CUDA context/stream.
      * NULL cuda_context keeps the gpurt self-owned default context (every
      * pre-adoption stream byte-identical). Non-NULL causes each GPU-using

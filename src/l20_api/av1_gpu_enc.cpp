@@ -142,6 +142,13 @@ struct Av1GpuEnc {
     // control) keep every pre-P4-12d stream byte-identical.
     int rcMinQpAllowed = 4;
     int rcMaxQpAllowed = 63;
+    // P4-12i: the resolved CBR tuning knobs (undershoot/overshoot percentages,
+    // max intra/inter bitrate percentages). 0 in the config resolves to the
+    // reference defaults (25 / 25 / 300 / 0).
+    int rcUnderShootPct = 25;
+    int rcOverShootPct = 25;
+    int rcMaxIntraBitratePct = 300;
+    int rcMaxInterBitratePct = 0;
     // P4-12h: the stateful one-pass CBR session for low-delay P (gop_size > 1
     // with bitrate != 0). The carried RC state (buffer level, rate-correction
     // factors, q history, rolling/total monitors) is seeded by the keyframe
@@ -357,13 +364,15 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         } else if (keyframe) {
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickKeyframeQindexCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
-                frameNumber, enc->rcMinQpAllowed, enc->rcMaxQpAllowed));
+                frameNumber, enc->rcMinQpAllowed, enc->rcMaxQpAllowed, enc->rcUnderShootPct,
+                enc->rcOverShootPct, enc->rcMaxIntraBitratePct, enc->rcMaxInterBitratePct));
         } else {
             std::uint32_t pickedLambda = 0;
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickPframeQindexAndLambdaCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
                 frameNumber, enc->rcLastQIdx, pickedLambda, enc->rcMinQpAllowed,
-                enc->rcMaxQpAllowed));
+                enc->rcMaxQpAllowed, enc->rcUnderShootPct, enc->rcOverShootPct,
+                enc->rcMaxIntraBitratePct, enc->rcMaxInterBitratePct));
             // P4-12g: the 8-bit low-delay P path consumes the pick's MD lambda.
             // The HBD path runs an 8-bit-downshifted proxy decision with
             // in.fullLambda and a qindex-derived HBD re-rank lambda, exactly
@@ -1765,6 +1774,36 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "min_qp_allowed must be <= max_qp_allowed (resolved)";
         return nullptr;
     }
+    // P4-12i: the CBR tuning knobs (reference undershoot-pct / overshoot-pct /
+    // max-intra-bitrate-pct / max-inter-bitrate-pct; enc_settings.c:975-979).
+    // 0 = unset -> the reference-resolved defaults (25 / 25 / 300 / 0); the
+    // reference's zero shoot percentages are not expressible (0 is the unset
+    // sentinel). They are CBR-only options: refused when rate control is off.
+    if (cfg->undershoot_pct < 0 || cfg->undershoot_pct > 100) {
+        createError() = "undershoot_pct must be 0..100 (0 = unset -> reference default 25)";
+        return nullptr;
+    }
+    if (cfg->overshoot_pct < 0 || cfg->overshoot_pct > 100) {
+        createError() = "overshoot_pct must be 0..100 (0 = unset -> reference default 25)";
+        return nullptr;
+    }
+    if (cfg->max_intra_bitrate_pct < 0 || cfg->max_intra_bitrate_pct > 1000) {
+        createError() = "max_intra_bitrate_pct must be 0..1000 (0 = unset -> reference default 300)";
+        return nullptr;
+    }
+    if (cfg->max_inter_bitrate_pct < 0 || cfg->max_inter_bitrate_pct > 100) {
+        createError() =
+            "max_inter_bitrate_pct must be 0..100 (0 = unset -> reference default: no cap)";
+        return nullptr;
+    }
+    if (cfg->bitrate == 0 && (cfg->undershoot_pct != 0 || cfg->overshoot_pct != 0 ||
+                              cfg->max_intra_bitrate_pct != 0 ||
+                              cfg->max_inter_bitrate_pct != 0)) {
+        createError() =
+            "CBR tuning options (undershoot_pct/overshoot_pct/max_intra_bitrate_pct/"
+            "max_inter_bitrate_pct) require bitrate (rate control off)";
+        return nullptr;
+    }
     if (cfg->deblock != 0) {
         // P5-3b: deblock is the 8-bit and 10-bit keyframe and low-delay P
         // surface (4:2:0 or monochrome), width/height multiples of 64,
@@ -1944,6 +1983,12 @@ return nullptr;
     // P4-12d-2: store the resolved QP bounds (validated above) for the picks.
     enc->rcMinQpAllowed = effMinQp;
     enc->rcMaxQpAllowed = effMaxQp;
+    // P4-12i: the resolved CBR tuning knobs (0 = unset -> reference defaults).
+    enc->rcUnderShootPct = cfg->undershoot_pct == 0 ? 25 : cfg->undershoot_pct;
+    enc->rcOverShootPct = cfg->overshoot_pct == 0 ? 25 : cfg->overshoot_pct;
+    enc->rcMaxIntraBitratePct =
+        cfg->max_intra_bitrate_pct == 0 ? 300 : cfg->max_intra_bitrate_pct;
+    enc->rcMaxInterBitratePct = cfg->max_inter_bitrate_pct == 0 ? 0 : cfg->max_inter_bitrate_pct;
     if (enc->cfg.fps_num == 0) enc->cfg.fps_num = 30;
     if (enc->cfg.fps_den == 0) enc->cfg.fps_den = 1;
     if (enc->cfg.fps_num < 0 || enc->cfg.fps_den < 0) {
@@ -1962,14 +2007,16 @@ return nullptr;
             // across frames; the keyframe pick seeds it (cbrSessionInitState).
             l15_rc::cbrSessionInit(enc->cbrSession, enc->cfg.bitrate, enc->cfg.width,
                                    enc->cfg.height, enc->cfg.bit_depth, fps, enc->rcMinQpAllowed,
-                                   enc->rcMaxQpAllowed);
+                                   enc->rcMaxQpAllowed, enc->rcUnderShootPct, enc->rcOverShootPct,
+                                   enc->rcMaxIntraBitratePct, enc->rcMaxInterBitratePct);
             enc->cbrStateful = true;
             enc->effQ = l15_rc::cbrSessionPickKeyframe(enc->cbrSession, /*frameNumber*/ 0);
         } else {
-            enc->effQ = l15_rc::pickKeyframeQindexCbr(enc->cfg.bitrate, enc->cfg.width,
-                                                      enc->cfg.height, enc->cfg.bit_depth, fps,
-                                                      /*frameNumber*/ 0, enc->rcMinQpAllowed,
-                                                      enc->rcMaxQpAllowed);
+            enc->effQ = l15_rc::pickKeyframeQindexCbr(
+                enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
+                /*frameNumber*/ 0, enc->rcMinQpAllowed, enc->rcMaxQpAllowed,
+                enc->rcUnderShootPct, enc->rcOverShootPct, enc->rcMaxIntraBitratePct,
+                enc->rcMaxInterBitratePct);
         }
     }
     if (enc->cfg.gop_size > 1) {

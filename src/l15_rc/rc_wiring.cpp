@@ -24,6 +24,8 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     cfg.maxQpAllowed = 63;
     cfg.underShootPct = 25;
     cfg.overShootPct = 25;
+    cfg.maxIntraBitratePct = 300;
+    cfg.maxInterBitratePct = 0;
     cfg.startingBufferLevelMs = 600;
     cfg.optimalBufferLevelMs = 600;
     cfg.maximumBufferSizeMs = 1000;
@@ -52,7 +54,9 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 }
 
 int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                          double frameRate, int frameNumber, int minQpAllowed, int maxQpAllowed) {
+                          double frameRate, int frameNumber, int minQpAllowed, int maxQpAllowed,
+                          int underShootPct, int overShootPct, int maxIntraBitratePct,
+                          int maxInterBitratePct) {
     RcControl rc;
     RcConfig cfg;
     PcsCarrier pcs;
@@ -68,9 +72,14 @@ int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int 
     // :929-930; the landed twin is setRcParam, rc_arith.cpp:5203-5204).
     cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
     cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
-    // SVT default max_intra_bitrate_pct = 300 (enc_settings.c:978); the
-    // iframe-target clamp reads it (rcClampIframeTargetSize).
-    cfg.maxIntraBitratePct = 300;
+    // P4-12i: the reference CBR tuning knobs (enc_settings.c:975-979; the
+    // defaults are the resolved 25 / 25 / 300 / 0). max_intra_bitrate_pct is
+    // read by the iframe-target clamp (rcClampIframeTargetSize), max_inter by
+    // the pframe-target clamp, under/over by the carry-over target adjust.
+    cfg.underShootPct = underShootPct;
+    cfg.overShootPct = overShootPct;
+    cfg.maxIntraBitratePct = maxIntraBitratePct;
+    cfg.maxInterBitratePct = maxInterBitratePct;
 
     // The reference rc_init (svt_av1_rc_init, rc_process.c:498-536; the landed
     // verbatim twin is rcInit): the CBR quality window [bestAllowedQ,
@@ -130,6 +139,8 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     cfg.maxQpAllowed = 63;
     cfg.underShootPct = 25;
     cfg.overShootPct = 25;
+    cfg.maxIntraBitratePct = 300;
+    cfg.maxInterBitratePct = 0;
     cfg.startingBufferLevelMs = 600;
     cfg.optimalBufferLevelMs = 600;
     cfg.maximumBufferSizeMs = 1000;
@@ -157,17 +168,24 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 }
 
 int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                        double frameRate, int frameNumber, int refBaseQIdx) {
+                        double frameRate, int frameNumber, int refBaseQIdx, int minQpAllowed,
+                        int maxQpAllowed, int underShootPct, int overShootPct,
+                        int maxIntraBitratePct, int maxInterBitratePct) {
     RcControl rc;
     RcConfig cfg;
     PcsCarrier pcs;
     buildPframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
 
-    // The reference's quantizer -> qindex qp-bound mapping + the rc_init state
-    // (the same rc_cfg the keyframe pick uses; the rc_cfg is per-stream).
+    // P4-12i: the resolved user QP bounds + tuning knobs override the builder
+    // defaults (the reference rc_cfg is per-stream).
+    cfg.minQpAllowed = minQpAllowed;
+    cfg.maxQpAllowed = maxQpAllowed;
     cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
     cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
-    cfg.maxIntraBitratePct = 300;
+    cfg.underShootPct = underShootPct;
+    cfg.overShootPct = overShootPct;
+    cfg.maxIntraBitratePct = maxIntraBitratePct;
+    cfg.maxInterBitratePct = maxInterBitratePct;
 
     double newFramerate = 0.0;
     const int frNum = frameRate >= 1.0 ? static_cast<int>(frameRate + 0.5) : 1;
@@ -206,7 +224,9 @@ int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bi
 
 int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
                                  double frameRate, int frameNumber, int refBaseQIdx,
-                                 std::uint32_t& fullLambda, int minQpAllowed, int maxQpAllowed) {
+                                 std::uint32_t& fullLambda, int minQpAllowed, int maxQpAllowed,
+                                 int underShootPct, int overShootPct, int maxIntraBitratePct,
+                                 int maxInterBitratePct) {
     RcControl rc;
     RcConfig cfg;
     PcsCarrier pcs;
@@ -219,7 +239,11 @@ int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int heigh
 
     cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
     cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
-    cfg.maxIntraBitratePct = 300;
+    // P4-12i: the reference CBR tuning knobs (defaults 25 / 25 / 300 / 0).
+    cfg.underShootPct = underShootPct;
+    cfg.overShootPct = overShootPct;
+    cfg.maxIntraBitratePct = maxIntraBitratePct;
+    cfg.maxInterBitratePct = maxInterBitratePct;
 
     double newFramerate = 0.0;
     const int frNum = frameRate >= 1.0 ? static_cast<int>(frameRate + 0.5) : 1;
@@ -301,7 +325,8 @@ void cbrSessionInitState(CbrSession& s) {
 }  // namespace
 
 void cbrSessionInit(CbrSession& s, std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                    double frameRate, int minQpAllowed, int maxQpAllowed) {
+                    double frameRate, int minQpAllowed, int maxQpAllowed, int underShootPct,
+                    int overShootPct, int maxIntraBitratePct, int maxInterBitratePct) {
     s = CbrSession{};
     buildKeyframeRcCarriers(s.rc, s.cfg, s.pcs, bandwidthBps, width, height, bitDepth, 0, frameRate);
     s.bandwidthBps = bandwidthBps;
@@ -316,7 +341,11 @@ void cbrSessionInit(CbrSession& s, std::int64_t bandwidthBps, int width, int hei
     s.cfg.maxQpAllowed = maxQpAllowed;
     s.cfg.bestAllowedQ = kQuantizerToQindex[s.cfg.minQpAllowed];
     s.cfg.worstAllowedQ = kQuantizerToQindex[s.cfg.maxQpAllowed];
-    s.cfg.maxIntraBitratePct = 300;
+    // P4-12i: the carried session's RcConfig takes the resolved tuning knobs.
+    s.cfg.underShootPct = underShootPct;
+    s.cfg.overShootPct = overShootPct;
+    s.cfg.maxIntraBitratePct = maxIntraBitratePct;
+    s.cfg.maxInterBitratePct = maxInterBitratePct;
     cbrSessionInitState(s);
 }
 

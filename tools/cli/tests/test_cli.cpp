@@ -4741,6 +4741,100 @@ TEST_CASE("P4-12h: CLI --bitrate low-delay P CBR regulates away from the fixed-q
     }
 }
 
+// P4-12i: the reference CBR tuning knobs exposed through --bitrate sessions:
+// --undershoot-pct / --overshoot-pct / --max-intra-bitrate-pct /
+// --max-inter-bitrate-pct. Measured on the pre-knob code: the options are
+// unknown arguments (exit 2) and the picks always use 25/25/300/0.
+TEST_CASE("P4-12i: CLI --bitrate CBR tuning knobs and usage refusals") {
+    const std::filesystem::path dir = testDir();
+    // 10-bit 128x128 keyframe ramp at 1 Mbps: the default keyframe target is
+    // clamped by max_frame_bandwidth (2x the average frame budget, 66,666
+    // bits) so the pick sits at the q16 floor; --max-intra-bitrate-pct 100
+    // cuts the target to the 33,333-bit average and moves the pick off the
+    // floor.
+    {
+        const std::filesystem::path in = dir / "rc_tune_kf.y4m";
+        writeFile(in.string(), hbdY4m420p10(128, 128));
+        const std::filesystem::path outDef = dir / "rc_tune_def.obu";
+        const std::filesystem::path outCap = dir / "rc_tune_cap.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outDef.string(), "--bitrate",
+                           "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outCap.string(), "--bitrate",
+                           "1000000", "--max-intra-bitrate-pct", "100"}),
+                   0);
+        std::vector<std::uint8_t> def, cap;
+        REQUIRE(readFile(outDef.string(), &def));
+        REQUIRE(readFile(outCap.string(), &cap));
+        CHECK(cap != def);
+        CHECK(cap.size() < def.size());
+        std::filesystem::remove(in);
+        std::filesystem::remove(outDef);
+        std::filesystem::remove(outCap);
+    }
+    // Low-delay P 10-bit noise 8 frames at 1 Mbps: the carried session's P
+    // targets respond to the undershoot tolerance (the buffer deficit is past
+    // the default 25 percent cap but inside 100: calcPframeTargetSizeOnePassCbr
+    // takes the pctLow from under_shoot_pct when the buffer is below optimal)
+    // and to the inter cap.
+    {
+        const std::filesystem::path in = dir / "rc_tune_ldp.y4m";
+        writeFile(in.string(), noisyHbdY4m420p10(128, 128, 8));
+        const std::filesystem::path outDef = dir / "rc_tune_ldp_def.obu";
+        const std::filesystem::path outOver = dir / "rc_tune_ldp_over.obu";
+        const std::filesystem::path outInter = dir / "rc_tune_ldp_inter.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outDef.string(), "--gop", "4",
+                           "--bitrate", "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outOver.string(), "--gop", "4",
+                           "--bitrate", "1000000", "--undershoot-pct", "100"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outInter.string(), "--gop", "4",
+                           "--bitrate", "1000000", "--max-inter-bitrate-pct", "50"}),
+                   0);
+        std::vector<std::uint8_t> def, over, inter;
+        REQUIRE(readFile(outDef.string(), &def));
+        REQUIRE(readFile(outOver.string(), &over));
+        REQUIRE(readFile(outInter.string(), &inter));
+        CHECK(over != def);
+        CHECK(inter != def);
+        std::filesystem::remove(in);
+        std::filesystem::remove(outDef);
+        std::filesystem::remove(outOver);
+        std::filesystem::remove(outInter);
+    }
+    // usage refusals: out-of-range values, non-integers, and a tuning knob
+    // without --bitrate.
+    {
+        const std::filesystem::path in = dir / "rc_tune_64.y4m";
+        writeFile(in.string(), fixtureGridY4m420(64, 64));
+        const std::filesystem::path out = dir / "rc_tune_out.obu";
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--bitrate",
+                         "1000000", "--undershoot-pct", "101"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--bitrate",
+                         "1000000", "--overshoot-pct", "101"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--bitrate",
+                         "1000000", "--max-intra-bitrate-pct", "1001"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--bitrate",
+                         "1000000", "--max-inter-bitrate-pct", "101"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--bitrate",
+                         "1000000", "--overshoot-pct", "abc"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--undershoot-pct", "25"}),
+                 2);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--max-intra-bitrate-pct", "100"}),
+                 2);
+        std::filesystem::remove(in);
+        std::filesystem::remove(out);
+    }
+}
+
 // P4-12g: one-pass CBR rate control now covers the high-bit-depth surfaces
 // (10-bit/12-bit keyframes and 10-bit low-delay P). The l15 pick entries
 // already take the session bit depth (carriers + lambdaAssign); the slice

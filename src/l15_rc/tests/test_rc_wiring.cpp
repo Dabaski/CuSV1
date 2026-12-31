@@ -251,3 +251,33 @@ TEST_CASE("stateful CBR session carries the buffer level and q history across lo
     CHECK(q0b == q0);
     CHECK(q1b == q1);
 }
+
+// P4-12i: the reference CBR tuning knobs (undershoot-pct / overshoot-pct /
+// max-intra-bitrate-pct / max-inter-bitrate-pct). The pick entries take them
+// as trailing parameters after the QP bounds; the defaults are the
+// reference-resolved values (25 / 25 / 300 / 0). A lower max intra bitrate
+// pct caps the keyframe target (rcClampIframeTargetSize) and moves the pick
+// off the q16 floor on a binding keyframe; explicitly passing the reference
+// defaults is byte-identical to the pre-knob calls.
+TEST_CASE("cbr tuning: max intra bitrate pct caps the keyframe target and moves the pick") {
+    namespace rc = l15_rc;
+    const int qDefault = rc::pickKeyframeQindexCbr(1000000, /*width*/ 128, /*height*/ 128,
+                                                   /*bitDepth*/ 10, /*frameRate*/ 30.0,
+                                                   /*frameNumber*/ 0);
+    const int qCapped = rc::pickKeyframeQindexCbr(1000000, 128, 128, 10, 30.0, 0, /*minQp*/ 4,
+                                                  /*maxQp*/ 63, /*under*/ 25, /*over*/ 25,
+                                                  /*maxIntraPct*/ 100, /*maxInterPct*/ 0);
+    CHECK(qDefault == 16);
+    CHECK(qCapped > qDefault);
+    const int qExplicit = rc::pickKeyframeQindexCbr(1000000, 128, 128, 10, 30.0, 0, 4, 63, 25, 25,
+                                                    300, 0);
+    CHECK(qExplicit == qDefault);
+
+    std::uint32_t lam0 = 0, lam1 = 0;
+    const int pDefault = rc::pickPframeQindexAndLambdaCbr(1000000, 128, 128, 10, 30.0,
+                                                          /*frameNumber*/ 1, qDefault, lam0);
+    const int pExplicit = rc::pickPframeQindexAndLambdaCbr(1000000, 128, 128, 10, 30.0, 1,
+                                                           qDefault, lam1, 4, 63, 25, 25, 300, 0);
+    CHECK(pExplicit == pDefault);
+    CHECK(lam1 == lam0);
+}

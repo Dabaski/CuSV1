@@ -120,6 +120,20 @@ bool parseBitrate(const std::string& s, int* out) {
     return true;
 }
 
+// P4-12i: CBR tuning percentages (the reference undershoot-pct / overshoot-pct
+// / max-intra-bitrate-pct / max-inter-bitrate-pct). Unsigned decimal in
+// 0..maxVal; 0 is the unset sentinel (reference default).
+bool parsePct(const std::string& s, int maxVal, int* out) {
+    if (s.empty() || s.size() > 4) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    const int v = std::atoi(s.c_str());
+    if (v < 0 || v > maxVal) return false;
+    *out = v;
+    return true;
+}
+
 // --sps-max WxH: SPS max frame dims (P4-2; the frame stays the y4m size, so a
 // larger max writes frame_size_override_flag = 1).
 bool parseMaxDims(const std::string& s, int* w, int* h) {
@@ -194,6 +208,16 @@ void usage() {
         "  --min-qp N    CBR QP floor min_qp_allowed 0..63 (0 = unset -> the reference\n"
         "                default 4 under rate control; P4-12d)\n"
         "  --max-qp N    CBR QP ceiling max_qp_allowed 0..63 (0 = unset -> 63; P4-12d)\n"
+        "  --undershoot-pct N   CBR undershoot tolerance 0..100 percent (0 = reference\n"
+        "                default 25; P4-12i; requires --bitrate)\n"
+        "  --overshoot-pct N    CBR overshoot tolerance 0..100 percent (0 = reference\n"
+        "                default 25; requires --bitrate)\n"
+        "  --max-intra-bitrate-pct N   ceiling on the keyframe target 0..1000 percent of\n"
+        "                the average frame budget (0 = reference default 300; requires\n"
+        "                --bitrate)\n"
+        "  --max-inter-bitrate-pct N   ceiling on the P-frame target 0..100 percent of\n"
+        "                the average frame budget (0 = reference default: no cap;\n"
+        "                requires --bitrate)\n"
         "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
         "                ONLY_4X4 4x4 WHT keyframe walk (generic grid: multiples of 8\n"
         "                up to 4096; 16x16 and 8x8 partial-edge leaves; single-tile or\n"
@@ -267,6 +291,14 @@ int cliMain(int argc, char** argv) {
     bool sawBitrate = false;
     int minQpAllowed = 0;
     int maxQpAllowed = 0;
+    int undershootPct = 0;
+    int overshootPct = 0;
+    int maxIntraPct = 0;
+    int maxInterPct = 0;
+    bool sawUndershoot = false;
+    bool sawOvershoot = false;
+    bool sawMaxIntra = false;
+    bool sawMaxInter = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -358,6 +390,38 @@ int cliMain(int argc, char** argv) {
                 std::fprintf(stderr, "av1_gpu_cli: --max-qp needs an integer 0..63\n");
                 return kExitUsage;
             }
+        } else if (arg == "--undershoot-pct") {
+            if (i + 1 >= argc || !parsePct(argv[++i], 100, &undershootPct)) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --undershoot-pct needs an integer 0..100 (0 = reference "
+                             "default 25)\n");
+                return kExitUsage;
+            }
+            sawUndershoot = true;
+        } else if (arg == "--overshoot-pct") {
+            if (i + 1 >= argc || !parsePct(argv[++i], 100, &overshootPct)) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --overshoot-pct needs an integer 0..100 (0 = reference "
+                             "default 25)\n");
+                return kExitUsage;
+            }
+            sawOvershoot = true;
+        } else if (arg == "--max-intra-bitrate-pct") {
+            if (i + 1 >= argc || !parsePct(argv[++i], 1000, &maxIntraPct)) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --max-intra-bitrate-pct needs an integer 0..1000 (0 = "
+                             "reference default 300)\n");
+                return kExitUsage;
+            }
+            sawMaxIntra = true;
+        } else if (arg == "--max-inter-bitrate-pct") {
+            if (i + 1 >= argc || !parsePct(argv[++i], 100, &maxInterPct)) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --max-inter-bitrate-pct needs an integer 0..100 (0 = "
+                             "reference default: no cap)\n");
+                return kExitUsage;
+            }
+            sawMaxInter = true;
         } else if (arg == "--bench") {
             bench = true;
         } else {
@@ -386,6 +450,15 @@ int cliMain(int argc, char** argv) {
     }
     if (sawBitrate && lossless) {
         std::fprintf(stderr, "av1_gpu_cli: --bitrate conflicts with --lossless (use one)\n");
+        return kExitUsage;
+    }
+    // P4-12i: the CBR tuning knobs are CBR-only (the reference's undershoot-pct
+    // / overshoot-pct / max-intra-bitrate-pct / max-inter-bitrate-pct are
+    // rate-control options); refuse them when no --bitrate session is active.
+    if ((sawUndershoot || sawOvershoot || sawMaxIntra || sawMaxInter) && !sawBitrate) {
+        std::fprintf(stderr,
+                     "av1_gpu_cli: CBR tuning options (--undershoot-pct/--overshoot-pct/"
+                     "--max-intra-bitrate-pct/--max-inter-bitrate-pct) require --bitrate\n");
         return kExitUsage;
     }
     if (lossless) qp = 0;
@@ -463,6 +536,10 @@ int cliMain(int argc, char** argv) {
     cfg.bitrate = bitrate;  // P4-12b: 0 = rate control off (the fixed --qp path)
     cfg.min_qp_allowed = minQpAllowed;  // P4-12d-3: 0 = unset (the reference default)
     cfg.max_qp_allowed = maxQpAllowed;
+    cfg.undershoot_pct = undershootPct;  // P4-12i: 0 = unset (reference default 25)
+    cfg.overshoot_pct = overshootPct;
+    cfg.max_intra_bitrate_pct = maxIntraPct;  // 0 = unset (reference default 300)
+    cfg.max_inter_bitrate_pct = maxInterPct;  // 0 = unset (reference default: no cap)
     Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
     if (enc == nullptr) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());

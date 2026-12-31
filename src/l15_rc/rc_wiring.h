@@ -33,9 +33,16 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 // reference's min_qp_allowed/max_qp_allowed); the defaults 4/63 are the
 // reference's MIN_QP_AUTO resolution in rate-control mode (enc_handle.c:4532-
 // 4534) and keep the F1-3 floor byte-identical.
+// P4-12i: the trailing underShootPct/overShootPct/maxIntraBitratePct/
+// maxInterBitratePct are the reference CBR tuning knobs (rc_cfg under_shoot_pct
+// / over_shoot_pct / max_intra_bitrate_pct / max_inter_bitrate_pct,
+// enc_settings.c:975-979); their defaults are the reference-resolved values
+// (25 / 25 / 300 / 0). They override the builder's defaults on the pick path.
 int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height,
                           int bitDepth, double frameRate, int frameNumber,
-                          int minQpAllowed = 4, int maxQpAllowed = 63);
+                          int minQpAllowed = 4, int maxQpAllowed = 63,
+                          int underShootPct = 25, int overShootPct = 25,
+                          int maxIntraBitratePct = 300, int maxInterBitratePct = 0);
 
 // P4-12c F1-1: the P-frame (INTER) carrier builder. Mirrors
 // buildKeyframeRcCarriers for an inter frame: the config-derived PcsCarrier
@@ -59,7 +66,10 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 // reference's ref-base-q limit is a no-op, so the returned qindex is the
 // regulate_q result; the per-GOP buffer update + the ref-base-q limit are F1-2.
 int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                        double frameRate, int frameNumber, int refBaseQIdx);
+                        double frameRate, int frameNumber, int refBaseQIdx,
+                        int minQpAllowed = 4, int maxQpAllowed = 63,
+                        int underShootPct = 25, int overShootPct = 25,
+                        int maxIntraBitratePct = 300, int maxInterBitratePct = 0);
 
 // P4-12c F1-2: the P-frame pick that also returns the MD lambda. Mirrors
 // pickPframeQindexCbr for the qindex, then runs svt_aom_lambda_assign over the
@@ -69,10 +79,13 @@ int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bi
 // Returns the picked qindex; fullLambda receives the assigned full lambda.
 // P4-12d-2: minQpAllowed/maxQpAllowed are the resolved QP bounds; the
 // defaults 4/63 keep the F1-3 floor byte-identical (as pickKeyframeQindexCbr).
+// P4-12i: the trailing CBR tuning knobs as in pickKeyframeQindexCbr.
 int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
                                  double frameRate, int frameNumber, int refBaseQIdx,
                                  std::uint32_t& fullLambda,
-                                 int minQpAllowed = 4, int maxQpAllowed = 63);
+                                 int minQpAllowed = 4, int maxQpAllowed = 63,
+                                 int underShootPct = 25, int overShootPct = 25,
+                                 int maxIntraBitratePct = 300, int maxInterBitratePct = 0);
 
 // P4-12h: stateful one-pass CBR session for low-delay P. The per-call pick
 // entries above rebuild the RC state every frame (a named deviation: the
@@ -109,8 +122,12 @@ struct CbrSession {
     bool initialized;
 };
 
+// P4-12i: the trailing CBR tuning knobs as in pickKeyframeQindexCbr; the
+// carried session stores them in its RcConfig for every later pick.
 void cbrSessionInit(CbrSession& s, std::int64_t bandwidthBps, int width, int height, int bitDepth,
-                    double frameRate, int minQpAllowed = 4, int maxQpAllowed = 63);
+                    double frameRate, int minQpAllowed = 4, int maxQpAllowed = 63,
+                    int underShootPct = 25, int overShootPct = 25,
+                    int maxIntraBitratePct = 300, int maxInterBitratePct = 0);
 
 int cbrSessionPickKeyframe(CbrSession& s, int frameNumber);
 

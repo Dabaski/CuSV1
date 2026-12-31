@@ -8510,6 +8510,39 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   in isolated output dirs. Full Release CTest 25/25 in 279.17 s; full
   Debug ASan CTest 25/25 in 1114.19 s; GATE unchanged; FATE PASS 32 /
   FAIL 0.
+- CBR tuning knobs exposed through the C ABI and CLI (P4-12i)
+  (2026-12-31): Av1GpuCfg gains undershoot_pct / overshoot_pct /
+  max_intra_bitrate_pct / max_inter_bitrate_pct (0 = unset -> the
+  reference-resolved defaults 25 / 25 / 300 / 0; CBR-only, ranges
+  validated). rc_wiring threads them as trailing parameters on
+  pickKeyframeQindexCbr / pickPframeQindexCbr /
+  pickPframeQindexAndLambdaCbr and stores them in the carried
+  CbrSession RcConfig at cbrSessionInit; the API resolves and passes
+  them to the stateless picks and the stateful session. CLI adds
+  --undershoot-pct / --overshoot-pct / --max-intra-bitrate-pct /
+  --max-inter-bitrate-pct with usage refusals (out of range,
+  non-integer, or without --bitrate). Defaults are unchanged: the
+  probe reproduces the P4-12h baseline sizes and explicit
+  reference-default values are byte-identical to the default runs.
+  Tests: l15 cbr tuning max intra bitrate pct caps the keyframe target
+  and moves the pick (10-bit 128x128 1 Mbps default q16 vs
+  maxIntra100 above the floor; explicit defaults equal the default
+  calls); CLI P4-12i tuning knobs and usage refusals. RED: l15 C2660
+  pickKeyframeQindexCbr does not take 12 arguments (267/272) and
+  pickPframeQindexAndLambdaCbr does not take 14 (279); CLI
+  --max-intra-bitrate-pct unknown argument, runCli returned 2. GREEN:
+  focused P4-12i 1 case / 27 assertions; full l15 312/312 cases,
+  31,611 assertions; full CLI 79/79, 958,189; l19 57/57, 186,646; l6
+  577/577, 1,499,074; probe_cbr_tuning.py 8 cases ALL_OK (both
+  decoders match recon; keyframe 10-bit 1M default 6,654 B vs
+  maxIntra100 6,525 B; 50k 3,164 vs 1,517 B; ldp 420_10 300k default
+  13,418 / under100 13,393 / inter50 11,287 B; 50k 6,840 / 6,101 /
+  4,369 B; 8f 10-bit noise 1M 78,137 / 75,226 / 58,564 B; 420_8
+  300k 16,976 B, 50k 6,972 B); fixed-qp probes ALL_OK; part-3 (936
+  cases, 514.7 s) and part-4 (1,392 cases, 769.2 s) matrix reruns 0
+  failures in isolated output dirs. Full Release CTest 25/25 in
+  279.09 s; full Debug ASan CTest 25/25 in 1111.27 s; GATE
+  unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
