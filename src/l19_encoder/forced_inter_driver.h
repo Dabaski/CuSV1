@@ -392,6 +392,12 @@ struct F1FrameDecision {
     std::uint32_t gmApplied;
     std::int32_t gmWmtype;
     std::int32_t gmWmmat[6];
+    // P4-12l: the restoration pass-2 re-decision outcome for tile 0. Pass 2
+    // re-decides and re-emits the P tiles with restoration state and must use
+    // the same frame-level GM preset as pass 1 (the frame header carries it).
+    // Zero when no restoration pass ran.
+    std::uint32_t pass2GmApplied;
+    std::int32_t pass2Mode;
 };
 
 // P4-6 F1: the low-delay P session state (64x64 tile grid; 4:2:0/mono full-RD

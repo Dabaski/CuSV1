@@ -2673,10 +2673,20 @@ entUnits[p].data()
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12l: the restoration pass-2 re-decision uses the same
+                    // frame-level GM preset as pass 1 (the header carries it).
+                    if (gmWmtype != 0) {
+                        in.gmPresetWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    }
                     pipeline::cl::ClBlk blk2{};
                     pipeline::InterDecisionTrace tr2{};
                     std::vector<pipeline::InterCarriedState> carried2(1);
                     (void)pipeline::decideInterBlock64(in, &blk2, &tr2, carried2.data());
+                    if (t == 0 && result != nullptr) {
+                        result->pass2GmApplied = (gmWmtype != 0) ? 1u : 0u;
+                        result->pass2Mode = blk2.block_mi.mode;
+                    }
                     pipeline::encodeFrameInterQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,

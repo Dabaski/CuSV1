@@ -8597,6 +8597,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   matrix reruns 0 failures in isolated output dirs. Full Release
   CTest 25/25 in 280.87 s; full Debug ASan CTest 25/25 in
   1121.21 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- Restoration pass-2 low-delay P re-decision honours the frame-level GM
+  model (P4-12l) (2026-12-31): the restoration pass-2 re-decision (blk2)
+  now sets the same gmPresetWmtype/gmPresetWmmat as pass 1;
+  F1FrameDecision gains pass2GmApplied/pass2Mode. RED (pre-fix pass-2
+  preset removed): l19 P4-12l CHECK(d1.pass2Mode == 15) values 16 vs 15.
+  GREEN: focused 4 cases/27 assertions; full l19 61/61, 186,673; l6
+  578/578, 1,499,092; l15 312/312, 31,611; CLI 79/79, 958,189;
+  probe_ldp_gm.py 14 cases ALL_OK; probe_ldp_gm_rest.py 4 cases ALL_OK
+  (restoration translated 128x128 7,205 -> 6,638 B, 256x256 28,452 ->
+  26,342 B, deblock+CDEF+restoration 7,221 -> 6,656 B, changed and
+  decode; static 4,660 B unchanged and decodes); fixed-qp probes
+  ALL_OK; part-3 (936 cases, 513.2 s) and part-4 (1,392 cases,
+  767.6 s) matrix reruns 0 failures in isolated output dirs. Full
+  Release CTest 25/25 in 281.15 s; full Debug ASan CTest 25/25 in
+  1121.39 s; GATE unchanged; FATE PASS 32 / FAIL 0. 8-bit 4:4:4/4:2:2
+  GM explored and reverted (decoders rejected the changed streams);
+  4:4:4/4:2:2 and HBD stay identity GM.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

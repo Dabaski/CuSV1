@@ -3203,3 +3203,56 @@ TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid an
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12l: the restoration pass-2 low-delay P re-decision must use the same
+// frame-level GM preset as pass 1 (the frame header carries the model). On the
+// 128x128 translated fixture with restoration enabled, pass 1 selects
+// GLOBALMV (gmApplied 1, gmWmtype 1) and pass 2 must re-decide to GLOBALMV
+// too (pass2GmApplied 1, pass2Mode 15). Before the fix pass 2 re-decided with
+// the identity model and picked a non-GLOBALMV mode.
+TEST_CASE("P4-12l: restoration pass-2 low-delay P re-decision uses the frame-level GM model") {
+    const int W = 128, H = 128;
+    pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
+    pixels::Plane f1Y(W, H, 8), f1U(W / 2, H / 2, 8), f1V(W / 2, H / 2, 8);
+    std::uint32_t s = 24680u;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            s = s * 1664525u + 1013904223u;
+            f0Y.at(x, y) = (std::uint8_t)(s >> 24);
+        }
+    for (int y = 0; y < H / 2; ++y)
+        for (int x = 0; x < W / 2; ++x) {
+            f0U.at(x, y) = 120;
+            f0V.at(x, y) = 136;
+        }
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int sx = (x + 4 < W) ? x + 4 : W - 1;
+            const int sy = (y + 2 < H) ? y + 2 : H - 1;
+            f1Y.at(x, y) = f0Y.at(sx, sy);
+        }
+    for (int y = 0; y < H / 2; ++y)
+        for (int x = 0; x < W / 2; ++x)
+            f1U.at(x, y) = f0U.at(x, y);
+    for (int y = 0; y < H / 2; ++y)
+        for (int x = 0; x < W / 2; ++x)
+            f1V.at(x, y) = f0V.at(x, y);
+    l19_encoder::LowDelayPEncoder* enc =
+        l19_encoder::lowDelayPCreate(4, /*restoration*/ true, W, H, false, false, false, false,
+                                     false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> out(1u << 20, 0);
+    pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d0{}, d1{};
+    REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                enc, f0Y, f0U, f0V, out.data(), (std::uint32_t)out.size(), &recY, &recU, &recV,
+                &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+    REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU, &recV,
+                &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+    CHECK(d1.gmApplied == 1);
+    CHECK(d1.gmWmtype == 1);
+    CHECK(d1.pass2GmApplied == 1);
+    CHECK(d1.pass2Mode == 15);  // GLOBALMV
+    l19_encoder::lowDelayPDestroy(enc);
+}
