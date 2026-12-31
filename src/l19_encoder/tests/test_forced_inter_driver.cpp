@@ -1581,6 +1581,54 @@ TEST_CASE("HBD re-rank: TX search picks depth 1 when four TX_32X32 TUs beat one 
     }
 }
 
+// Steering item 1/3: the HBD 4:4:4/4:2:2 low-delay P leaf uses the HBD skip
+// decision from chooseInterHbdCandidate. A P frame identical to its reference
+// has zero residual (every TU eobs to zero), so the fullCost no-coefficient arm
+// selects skip=1 and the emitter codes the block as skip (recon stays the
+// prediction); F1FrameDecision reports the signalled skip flag.
+TEST_CASE("HBD 4:4:4/4:2:2 low-delay P: zero-residual P frame is coded as skip") {
+    for (int bd : {10, 12}) {
+        for (int f422 : {0, 1}) {
+            const int w = 64, h = 64;
+            const int cw = f422 ? 32 : 64, ch = 64;
+            const std::uint16_t value = static_cast<std::uint16_t>(512 * (1 << (bd - 10)));
+            std::vector<std::uint16_t> srcY((std::size_t)w * h, value);
+            std::vector<std::uint16_t> srcU((std::size_t)cw * ch, value);
+            std::vector<std::uint16_t> srcV((std::size_t)cw * ch, value);
+            l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+                4, false, w, h, false, true, false, false, f422 ? false : true, f422 ? true : false,
+                bd);
+            CAPTURE(bd);
+            CAPTURE(f422);
+            REQUIRE(enc != nullptr);
+            std::vector<std::uint8_t> dst(1u << 20);
+            std::vector<std::uint16_t> recY((std::size_t)w * h, 0);
+            std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
+            std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
+            l19_encoder::F1FrameDecision d0{};
+            const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY.data(), srcU.data(), srcV.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d0, 100, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu0 > 0u);
+            // P-frame source = frame-0 recon: the reference is identical, so the
+            // whole 64x64 block has zero residual.
+            const std::vector<std::uint16_t> srcY2 = recY;
+            const std::vector<std::uint16_t> srcU2 = recU;
+            const std::vector<std::uint16_t> srcV2 = recV;
+            l19_encoder::F1FrameDecision d1{};
+            const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY2.data(), srcU2.data(), srcV2.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d1, 100, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu1 > 0u);
+            CHECK(d1.skip == 1u);
+            CHECK(recY == srcY2);
+            l19_encoder::lowDelayPDestroy(enc);
+        }
+    }
+}
+
 // Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
 // must predict luma and both chroma planes at the searched MV with the real
 // chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where

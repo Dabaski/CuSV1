@@ -8266,6 +8266,30 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   cases, 730.5 s) matrix reruns 0 failures in isolated output
   dirs. Full Release CTest 25/25 in 264.25 s; full Debug ASan
   CTest 25/25 in 1067.32 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- HBD 4:4:4/4:2:2 low-delay P skip decision (steering item 1/3,
+  slice 4) (2026-12-31): the HBD 4:4:4/4:2:2 branch sets
+  hrIn.skipSearch=1, copies hr.candHbdSkip[hbdChosen] to
+  blk.block_mi.skip and F1FrameDecision.skip, and
+  encodeFrameInterZeroMvChromaHbd10Q honors skip (skip flag via
+  writeSearchedInterLeafSymbols, TX_MODE_SELECT tx-size with the
+  skip context, luma TX_64X64 + chroma TX_32X32 residual chains
+  skipped when skip=1 so recon stays the prediction; lossless and
+  the 8-bit leaf unchanged); the 10-bit deblock mi-grid and CDEF
+  blockSkip grid already follow tileDecisions[t].block_mi.skip.
+  New l19 test 'HBD 4:4:4/4:2:2 low-delay P: zero-residual P
+  frame is coded as skip' (10/12-bit 4:4:4/4:2:2, P frame =
+  frame-0 recon: F1FrameDecision.skip == 1, recon == source). RED:
+  CHECK(d1.skip == 1u) values 0==1 for all four cases
+  (red_hbd_skip_444.log). GREEN: focused 1 case/20 assertions; full
+  l19 50/50 cases, 186,430 assertions; l6 577/577, 1,499,074; CLI
+  74/74, 951,267; probe_hbd_skip444.py 74 cases ALL_OK (39 HBD
+  4:4:4/4:2:2 streams changed and mostly shrank, e.g. 422_10 ramp
+  128x128 q100 17,731 -> 5,155 bytes; 8-bit 4:4:4/4:2:2,
+  4:2:0/mono HBD and lossless controls byte-identical); 13 probes
+  ALL_OK; part-3 (936 cases, 500.5 s) and part-4 (1,392 cases,
+  753.9 s) matrix reruns 0 failures in isolated output dirs. Full
+  Release CTest 25/25 in 267.56 s; full Debug ASan CTest 25/25 in
+  1076.46 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
