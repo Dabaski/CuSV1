@@ -10,23 +10,22 @@
  *   - 64x64 8-bit 4:2:0/monochrome: the pinned l6 decision/keyframe walks
  *     (encodeFrameChromaQ / encodeFrameAuto64x64Q) - the committed 64x64
  *     artifacts stay byte-identical;
- *   - P4-3 generic all-NONE keyframe SB-grid walk (encodeFrameKeyframeGridQ)
- *     for other geometries, 8-bit 4:2:0 or monochrome: width/height multiples
- *     of 8, max(W,H) <= 256, and every 64x64 SB root with both halves in
- *     frame (full or >= 32-px partial edge SBs; 176x168 exercises partial
- *     right/bottom SBs). A partial edge with < 32 px remaining (176x144,
- *     1280x720) forces a partition split and is refused until the recursive
- *     partition tree / 16x16 leaves land;
+ *   - P4-3 generic keyframe tree walk (encodeFrameKeyframeGridQ) for other
+ *     geometries, 8-bit 4:2:0 or monochrome: width/height multiples of 8,
+ *     max(W,H) <= 4096; 64x64 SB roots, recursive 16x16 partial-edge leaves,
+ *     and, for lossless, 8x8 partial-edge leaves so every multiple-of-8
+ *     dimension is covered. Lossy geometries still require every reached
+ *     16x16 leaf to be complete;
  *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes and lossless low-delay P
  *     (coded_lossless/all_lossless q0 header, ONLY_4X4 4x4 WHT walk over the
- *     generic keyframe grid geometry including partial-edge 16x16 leaves and
- *     multi-tile keyframes);
+ *     generic keyframe grid geometry including partial-edge 16x16 and 8x8
+ *     leaves and multi-tile keyframes);
  *   - Checkpoint 1 4:4:4 slices 1-12: chroma AV1_GPU_CHROMA_444, 8-bit and
- *     10-bit keyframes (lossless and lossy) on the generic keyframe grid for
- *     single-tile and at width/height multiples of 64 for multi-tile
- *     (single-frame and all-intra multi-frame); HIGH profile, subsampling 0/0,
- *     C444/C444p10 y4m input; deblock is wired for lossy 4:4:4 keyframes on the
- *     generic grid and CDEF/restoration on 64-multiple dimensions.
+ *     10-bit keyframes (lossless and lossy) on the generic keyframe grid,
+ *     single-tile and multi-tile (single-frame and all-intra multi-frame);
+ *     HIGH profile, subsampling 0/0, C444/C444p10 y4m input; deblock, CDEF and
+ *     restoration are wired for lossy 4:4:4 keyframes on the generic grid and
+ *     on 64-multiple dimensions.
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless single-tile keyframes on the generic keyframe grid
  *     (64x64 roots and 16x16 partial-edge leaves; BLOCK_8X16 lossless chroma
@@ -45,7 +44,10 @@
  *     blocks at the frame edge; restoration uses ceil unit counts and a
  *     single search segment covering every unit of each plane. Deblock, CDEF
  *     and restoration are all wired on partial-edge 4:2:0, 4:4:4 and 4:2:2
- *     keyframes at both bit depths. Multi-tile keyframes also accept partial-
+ *     keyframes at both bit depths. Lossless keyframes additionally accept
+ *     every multiple-of-8 dimension via 8x8 partial-edge leaves (width/height
+ *     residues 8 or 24 mod 64); lossy keyframes still require complete 16x16
+ *     leaves. Multi-tile keyframes also accept partial-
  *     edge grids: tile boundaries sit on 64-px SB multiples, the last tile
  *     column/row is clamped to the frame edge, and partial SBs/leaves inside
  *     the last tiles use the same generic walk.

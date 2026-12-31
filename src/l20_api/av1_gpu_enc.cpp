@@ -1603,7 +1603,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // (64x64 and 16x16 leaves); 10-bit low-delay P is supported on 64x64 tile grids (up to 128 tiles); all-intra
         // multi-frame (gop_size == 0)
         // reuses the generic multi-frame TU assembly.
-        if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
+        const bool losslessCfg = cfg->qp == 0;
+        if (!(losslessCfg ? pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)
+                          : pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height))) {
             createError() =
                 "10-bit keyframe walk requires a valid generic keyframe grid geometry";
             return nullptr;
@@ -1613,7 +1615,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // other geometries route through the generic all-NONE SB-grid walk
         // (genericGeometrySupported). 64x64 is always accepted (the pinned path).
         std::string why;
-        if (!genericGeometrySupported(cfg->width, cfg->height, &why)) {
+        const bool losslessCfg = cfg->qp == 0;
+        if (losslessCfg) {
+            if (!pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)) {
+                createError() = "keyframe geometry must be positive multiples of 8 up to 4096";
+                return nullptr;
+            }
+        } else if (!genericGeometrySupported(cfg->width, cfg->height, &why)) {
             createError() = why;
             return nullptr;
         }
@@ -1730,10 +1738,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "deblock must be 0 or 1";
             return nullptr;
         }
-        if (!pipeline::keyframeGridGeometryValid(cfg->width, cfg->height, nullptr)) {
-            createError() =
-                "deblock requires a valid keyframe grid geometry (multiples of 8, every reached "
-                "16x16 leaf complete - the forced partition tree supplies the deblock mi-grid)";
+    const bool losslessFilterCfg = cfg->qp == 0;
+    if (!(losslessFilterCfg
+              ? pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)
+              : pipeline::keyframeGridGeometryValid(cfg->width, cfg->height, nullptr))) {
+        createError() =
+            "deblock requires a valid keyframe grid geometry (multiples of 8, every reached "
+            "16x16 leaf complete - the forced partition tree supplies the deblock mi-grid)";
             return nullptr;
         }
     }

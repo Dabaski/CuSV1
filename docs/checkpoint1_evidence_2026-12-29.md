@@ -41,7 +41,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit and 10-bit lossy 4:2:2 keyframes now cover the generic partial-edge keyframe grid. A 16x16 luma partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16 DCT_DCT TU per plane; the transforms library gained defaultScan8x16 and quantizeFp8x16 (128 coefficients, log_scale 0) for that path. Deblock and CDEF are wired for partial-edge lossy 4:2:2; restoration remains 64-multiple only there. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: restoration is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2 keyframes. The restoration drive now accepts non-64 frame dimensions with ceil unit counts and runs the search as one segment covering every unit of each plane; the single-segment change also fixed an ASan heap-buffer-overflow in searchNorestoreSeg that the first 4:2:0 128x96 --deblock --cdef --restoration probe hit. The full deblock -> CDEF -> restoration chain is wired on partial-edge geometries for all three chroma formats. FFmpeg/libdav1d and libaom-av1 decode to the exact filtered encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: multi-tile keyframes now cover the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2. keyframeUniformTiles accepts multiples of 8 with ceil SB counts and clamps the last tile column/row at the frame edge; the 8-bit tile walk loop bounds use ceil SB ends; the 10-bit tile walk accepts partial tile dimensions and its top-level 64-multiple guard is removed; the 4:4:4 partial-edge multi-tile guard is removed. The full deblock -> CDEF -> restoration chain is wired on partial-edge multi-tile lossy keyframes. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 239.97 s; full Debug ASan CTest 25/25 in 954.06 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,238 assertions.
+2026-12-30 update: lossless keyframes now cover every width/height multiple of 8 up to 4096. An incomplete 16x16 node splits into 8x8 leaves (width/height residues 8 or 24 mod 64, and small grids such as 24x24); 8x8 lossless leaves are wired for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and multi-tile, with lossless CFL allowed only for a 4x4 chroma block (the 4:2:0 8x8 luma leaf). Lossy keyframes still require complete 16x16 leaves and refuse geometries needing 8x8 leaves. FFmpeg/libdav1d and libaom-av1 decode every probed lossless stream to the exact encoder recon/source.
+2026-12-30 latest measured: full Release CTest 25/25 in 242.11 s; full Debug ASan CTest 25/25 in 965.21 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 68/68 cases, 950,386 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -401,8 +402,12 @@ This record lists the measured state at HEAD
    are wired on both the 64-multiple and partial-edge grids, and multi-tile
    keyframes cover the generic partial-edge grid (the last tile column/row
    is clamped to the frame edge) (4:2:2 slices 1-10, partial-edge restoration
-   slice and partial-edge multi-tile slice, 2026-12-30); lossy/low-delay P
-   4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+   slice and partial-edge multi-tile slice, 2026-12-30); lossless
+   keyframes accept 8x8 partial-edge leaves at every multiple-of-8 dimension
+   (residues 8 or 24 mod 64) for both bit depths and all three chroma formats,
+   single-tile and multi-tile (lossless 8x8-leaf slice, 2026-12-30); lossy/
+   low-delay P 4:2:2, 4:4:4 low-delay P, 8x8 lossy leaves and the full HBD
+   decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1115,3 +1120,55 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_pe_mt.log`
   - `build/n2_ref_probe/ctest_asan_pe_mt.log`
   - `build/n2_ref_probe/fate_pe_mt.log`
+
+### Lossless 8x8 partial-edge keyframe leaves (4:2:0, 4:4:4 and 4:2:2)
+
+- Geometry: `keyframeGridValidNode` gains an `allow8x8` mode. With it, an
+  incomplete 16x16 node splits into 8x8 children instead of being refused, and
+  an 8x8 node is a leaf when both halves lie inside the frame. `keyframeGridCountNode`
+  and `keyframeGridLeafCount` count the same tree. `keyframeLosslessGeometryValid`
+  enables the mode; `keyframeGridGeometryValid` (lossy) and
+  `keyframeHbdGeometryValid` (lossy 10-bit) keep the complete-16x16 rule.
+- Tree walks: 8-bit `encodeKeyframeGridNode` (shared by single-tile and
+  multi-tile) and the HBD `node` lambda split incomplete 16x16 nodes, emit the
+  8x8 partition symbol and dispatch to `encodeKeyframeGridLeaf8` / `leaf8`.
+- Emission: 8x8 lossless leaves code luma as four 4x4 WHT TUs with
+  `BLOCK_8X8`; chroma blocks are 4x4 (4:2:0, `BLOCK_4X4`), 8x8 (4:4:4,
+  `BLOCK_8X8`) and 4x8 (4:2:2, `BLOCK_4X8`), each covered by 4x4 WHT TUs.
+  Lossless CFL is gated on `cbw4 == 1 && cbh4 == 1` (dav1d's lossless CFL rule),
+  so only the 4:2:0 8x8 luma leaf writes `cfl_allowed = 1`.
+- Create: 8-bit and 10-bit lossless path use `keyframeLosslessGeometryValid`;
+  the lossless deblock flag check uses the lossless validator (lossless frames
+  bypass the filter). Lossy creates still refuse 72x64 / 24x24 with the
+  complete-16x16 requirement.
+- RED evidence (`build/n2_ref_probe/red_8x8_lossless.log` and
+  `red_8x8_lossless_l6.log`):
+  - P4-9 lossless create test failed at `tools/cli/tests/test_cli.cpp:3293`
+    with `REQUIRE_EQ(4, 0)` on 72x64 `--lossless`;
+  - the new `Checkpoint 1: lossless 8x8 partial-edge keyframe leaves` test
+    failed at `tools/cli/tests/test_cli.cpp:3464` with `REQUIRE_EQ(4, 0)` on the
+    first 72x64 case;
+  - l6 `P4-9: lossless geometry gate` failed at
+    `src/l6_pipeline/tests/test_p4_9_lossless.cpp:191`..`:195` (72x64, 88x64,
+    64x72, 24x24, 152x88 all `CHECK(false)`).
+- GREEN measured:
+  - Focused l6 geometry test: 1 case / 18 assertions; focused CLI tests:
+    2 cases / 158 assertions.
+  - Full `av1_cli_tests`: 68/68 cases, 950,386 assertions.
+  - External probe `build/n2_ref_probe/probe_ll_8x8.py` over 36 cases
+    (4:2:0/4:4:4/4:2:2, 8/10-bit; 72x64, 88x64, 24x24, 72x72 2f, 72x72 2x2
+    tiles, 72x64 2x1 tiles): enc=0 dec=0 aom=0 on every case and
+    FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder recon/source.
+  - FFmpeg acceptance adds `ll_8x8_72x64.obu`, `y444_ll_8x8_72x64.obu` and
+    `y422_ll_8x8_72x64.obu`.
+  - Full Release CTest 25/25 in 242.11 s; full Debug ASan CTest 25/25 in
+    965.21 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_8x8_lossless.log`
+  - `build/n2_ref_probe/red_8x8_lossless_l6.log`
+  - `build/n2_ref_probe/probe_ll_8x8.py`
+  - `build/n2_ref_probe/probe_ll_8x8.log`
+  - `build/n2_ref_probe/cli_after_ll8.log`
+  - `build/n2_ref_probe/ctest_release_ll8.log`
+  - `build/n2_ref_probe/ctest_asan_ll8.log`
+  - `build/n2_ref_probe/fate_ll8.log`

@@ -3262,10 +3262,9 @@ TEST_CASE("P4-9: CLI/C ABI lossless keyframes (64x64, 128x128) == committed loss
 }
 
 // P4-9: --lossless usage errors + lossless create refusals.
-// Lossless is single-tile and generic-grid-geometry; q0 low-delay P is
-// supported on the 64x64 fixture (2026-12-29), while multi-tile and invalid
-// 64x64 fixture (2026-12-29), while multi-tile and invalid geometry are
-// refused at create (exit 4).
+// Lossless covers the generic keyframe grid (including 8x8 partial-edge
+// leaves), single-tile and multi-tile; invalid geometry is refused at create
+// (exit 4).
 TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in64 = dir / "ll_bad64.y4m";
@@ -3285,8 +3284,20 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
                      "--qp", "1"}),
              2);
-    // create refusals (exit 4): invalid geometry
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in72.string(), "-o", out.string(), "--lossless"}), 4);
+    // 72x64 needs an 8x8 leaf at (64,0); lossless covers it.
+    {
+        const std::filesystem::path rec = dir / "ll_bad72.raw";
+        writeFile(in72.string(), fixtureGridY4m420(72, 64));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in72.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        std::vector<std::uint8_t> gotRec;
+        REQUIRE(readFile(rec.string(), &gotRec));
+        CHECK_EQ(gotRec.size(), (std::size_t)72 * 64 + 2u * 36u * 32u);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+    }
 
     Av1GpuCfg base;
     std::memset(&base, 0, sizeof(base));
@@ -3302,11 +3313,10 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
         const char* what;
         void (*mutate)(Av1GpuCfg*);
     };
-    static const BadCfg bad[] = {
-        {"qp 0 72x64", [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
-        {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
-        {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
-    };
+static const BadCfg bad[] = {
+    {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
+    {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
+};
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);
         Av1GpuCfg c = base;
@@ -3319,6 +3329,224 @@ TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
     std::filesystem::remove(in176);
     std::filesystem::remove(in72);
     std::filesystem::remove(out);
+}
+
+// Checkpoint 1: lossless keyframes whose partial edge needs 8x8 leaves
+// (width/height residues 8 or 24 mod 64, and the small 24x24 / 72x72 grids).
+// Covers 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and multi-tile.
+// Lossy grids still require full 16x16 leaves and stay refused at create.
+TEST_CASE("Checkpoint 1: lossless 8x8 partial-edge keyframe leaves") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "lossless8.y4m";
+    const std::filesystem::path out = dir / "lossless8.obu";
+    const std::filesystem::path rec = dir / "lossless8.raw";
+    auto make420 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h),
+                u((std::size_t)(w / 2) * (h / 2)), v((std::size_t)(w / 2) * (h / 2));
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    y[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+            for (int r = 0; r < h / 2; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::size_t i = (std::size_t)r * (w / 2) + c;
+                    u[i] = static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[i] = static_cast<std::uint8_t>(255 - u[i]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m420("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C420",
+                          ys, us, vs);
+    };
+    auto make444 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h), u((std::size_t)w * h),
+                v((std::size_t)w * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c) {
+                    const std::size_t i = (std::size_t)r * w + c;
+                    y[i] = static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+                    u[i] = static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[i] = static_cast<std::uint8_t>(255 - u[i]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C444",
+                          ys, us, vs);
+    };
+    auto make422 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h),
+                u((std::size_t)(w / 2) * h), v((std::size_t)(w / 2) * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    y[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::size_t i = (std::size_t)r * (w / 2) + c;
+                    u[i] = static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[i] = static_cast<std::uint8_t>(255 - u[i]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422",
+                          ys, us, vs);
+    };
+    auto make422p10 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y, u, v;
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    appendLe16(&y, static_cast<std::uint16_t>(
+                                       (c * 7 + r * 11 + f * 13 + 64) & 1023));
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::uint16_t uv =
+                        static_cast<std::uint16_t>((c * 13 + r * 5 + f * 7 + 200) & 1023);
+                    appendLe16(&u, uv);
+                    appendLe16(&v, static_cast<std::uint16_t>(1023 - uv));
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422p10",
+                          ys, us, vs);
+    };
+    auto check = [&](const char* what, const std::vector<std::uint8_t>& y4m,
+                     const std::vector<std::uint8_t>& raw, const char* tiles) {
+        CAPTURE(what);
+        writeFile(in.string(), y4m);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                                         "--lossless", "--recon", rec.string()};
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw);
+    };
+    {
+        // 8-bit 4:2:0: 72x64 (8x8 at x=64), 88x64 (16+8), 24x24 (all sides),
+        // 72x72 2-frame, and 72x72 2x2 tiles (8x8 at right, bottom and corner).
+        std::vector<std::uint8_t> raw;
+        check("420 8b 72x64", make420(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("420 8b 88x64", make420(88, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("420 8b 24x24", make420(24, 24, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("420 8b 72x72 2f", make420(72, 72, 2, &raw), raw, nullptr);
+        raw.clear();
+        check("420 8b 72x72 2x2", make420(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:2:0.
+        const std::vector<std::uint8_t> raw72 = hbdRaw420p10(72, 64);
+        check("420 10b 72x64", hbdY4m420p10(72, 64), raw72, nullptr);
+        const std::vector<std::uint8_t> raw88 = hbdRaw420p10(88, 64);
+        check("420 10b 88x64", hbdY4m420p10(88, 64), raw88, nullptr);
+        const std::vector<std::uint8_t> raw24 = hbdRaw420p10(24, 24);
+        check("420 10b 24x24", hbdY4m420p10(24, 24), raw24, nullptr);
+    }
+    {
+        // 8-bit 4:4:4.
+        std::vector<std::uint8_t> raw;
+        check("444 8b 72x64", make444(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("444 8b 88x64 2f", make444(88, 64, 2, &raw), raw, nullptr);
+        raw.clear();
+        check("444 8b 72x72 2x2", make444(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:4:4.
+        std::vector<std::uint8_t> raw72;
+        const std::vector<std::uint8_t> f72 = hbdRaw444p10(72, 64);
+        raw72.insert(raw72.end(), f72.begin(), f72.end());
+        check("444 10b 72x64", hbdY4m444p10(72, 64), raw72, nullptr);
+        std::vector<std::uint8_t> raw88;
+        const std::vector<std::uint8_t> f88 = hbdRaw444p10(88, 64);
+        raw88.insert(raw88.end(), f88.begin(), f88.end());
+        raw88.insert(raw88.end(), f88.begin(), f88.end());
+        check("444 10b 88x64 2f", hbdY4m444p10(88, 64, 2), raw88, nullptr);
+    }
+    {
+        // 8-bit 4:2:2.
+        std::vector<std::uint8_t> raw;
+        check("422 8b 72x64", make422(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("422 8b 88x64 2f", make422(88, 64, 2, &raw), raw, nullptr);
+        raw.clear();
+        check("422 8b 72x72 2x2", make422(72, 72, 1, &raw), raw, "2x2");
+    }
+    {
+        // 10-bit 4:2:2.
+        std::vector<std::uint8_t> raw;
+        check("422 10b 72x64", make422p10(72, 64, 1, &raw), raw, nullptr);
+        raw.clear();
+        check("422 10b 88x64 2f", make422p10(88, 64, 2, &raw), raw, nullptr);
+    }
+    {
+        // Lossy geometry is unchanged: 8x8 leaves are a lossless path here.
+        auto refused = [&](const std::vector<std::uint8_t>& y4m) {
+            writeFile(in.string(), y4m);
+            std::filesystem::remove(out);
+            CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                             "--qp", "100"}),
+                     4);
+        };
+        std::vector<std::uint8_t> raw;
+        refused(make420(72, 64, 1, &raw));
+        refused(make444(72, 64, 1, nullptr));
+        refused(make422(72, 64, 1, nullptr));
+        writeFile(in.string(), hbdY4m420p10(72, 64));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string()}), 4);
+    }
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
 }
 
 // P4-9: 2-frame all-intra lossless F0 cell (still_picture=0; frame 0 = CS4
@@ -5192,11 +5420,18 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp",
                  "--gop", "4"}),
              4);
     {
+        // 72x64 needs 8x8 leaves at the right edge; lossless 4:2:2 covers them.
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
         writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless"}),
-                 4);
+        std::filesystem::remove(out);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless",
+                           "--recon", rec.string()}),
+                   0);
+        CHECK(std::filesystem::exists(out));
+        std::vector<std::uint8_t> gotBad;
+        REQUIRE(readFile(rec.string(), &gotBad));
+        CHECK(gotBad == rawBad);
         std::filesystem::remove(inBad);
     }
     std::filesystem::remove(in64);
@@ -5456,18 +5691,29 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusals: 10-bit lossy low-delay P and grid-invalid 4:2:2 are not wired.
+// Refusals: 10-bit lossy low-delay P and lossy 72x64 4:2:2 (needs 8x8 leaves)
+// are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
+         4);
+{
+    const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
+    std::vector<std::uint8_t> rawBad;
+    writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
+    // Lossless 72x64 4:2:2 covers the 8x8 edge leaves.
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    std::vector<std::uint8_t> gotBad;
+    REQUIRE(readFile(rec.string(), &gotBad));
+    CHECK(gotBad == rawBad);
+    // Lossy 72x64 4:2:2 still requires full 16x16 leaves.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--qp", "100"}),
              4);
-    {
-        const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
-        std::vector<std::uint8_t> rawBad;
-        writeFile(inBad.string(), makeY4m(72, 64, 1, &rawBad));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--lossless"}),
-                 4);
-        std::filesystem::remove(inBad);
-    }
+    std::filesystem::remove(inBad);
+}
     std::filesystem::remove(in64);
     std::filesystem::remove(in128);
     std::filesystem::remove(inPe);

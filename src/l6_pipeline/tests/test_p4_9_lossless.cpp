@@ -186,10 +186,17 @@ TEST_CASE("P4-9: lossless geometry gate is the generic keyframe grid surface") {
     CHECK(pipeline::keyframeLosslessGeometryValid(256, 128));
     CHECK(pipeline::keyframeLosslessGeometryValid(16, 16));
     CHECK(pipeline::keyframeLosslessGeometryValid(48, 48));
-    CHECK(pipeline::keyframeLosslessGeometryValid(176, 144));
-    CHECK(pipeline::keyframeLosslessGeometryValid(64, 96));
-    CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(72, 64));
-    CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(0, 64));
+CHECK(pipeline::keyframeLosslessGeometryValid(176, 144));
+CHECK(pipeline::keyframeLosslessGeometryValid(64, 96));
+CHECK(pipeline::keyframeLosslessGeometryValid(72, 64));
+CHECK(pipeline::keyframeLosslessGeometryValid(88, 64));
+CHECK(pipeline::keyframeLosslessGeometryValid(64, 72));
+CHECK(pipeline::keyframeLosslessGeometryValid(24, 24));
+CHECK(pipeline::keyframeLosslessGeometryValid(152, 88));
+// Lossy grids still require full 16x16 leaves.
+CHECK_FALSE(pipeline::keyframeGridGeometryValid(72, 64, nullptr));
+CHECK_FALSE(pipeline::keyframeGridGeometryValid(24, 24, nullptr));
+CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(0, 64));
     CHECK_FALSE(pipeline::keyframeLosslessGeometryValid(4096 + 64, 64));
 }
 

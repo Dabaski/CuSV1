@@ -2601,21 +2601,30 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // Child order is reference SPLIT order: TL, TR, BL, BR; children outside the
 // frame (x >= W or y >= H) are skipped (:5497-5499).
 static bool keyframeGridValidNode(int px, int py, int size, int W, int H,
-                                  std::string* reason) {
+                                  std::string* reason, bool allow8x8) {
     if (px >= W || py >= H) return true;
     const int half = size / 2;
     const bool hasRows = (py + half) < H;
     const bool hasCols = (px + half) < W;
-    if (size == 16) {
+    if (size == 8) {
         if (hasRows && hasCols) return true;
         if (reason) {
+            *reason = "keyframe geometry needs a full 8x8 leaf at (" +
+                      std::to_string(px) + "," + std::to_string(py) + ") for " +
+                      std::to_string(W) + "x" + std::to_string(H);
+        }
+        return false;
+    }
+    if (size == 16) {
+        if (hasRows && hasCols) return true;
+        if (!allow8x8 && reason) {
             *reason = "keyframe geometry needs a full-has_rows/has_cols 16x16 leaf at (" +
                       std::to_string(px) + "," + std::to_string(py) + ") for " +
                       std::to_string(W) + "x" + std::to_string(H) +
                       "; frames whose partial edge leaves a 16x16 block with < 16 px "
                       "inside the frame need 8x8/4x4 leaves (not wired)";
         }
-        return false;
+        if (!allow8x8) return false;
     }
     const bool leafHere = (size == 64) && hasRows && hasCols;
     if (!leafHere) {
@@ -2623,13 +2632,13 @@ static bool keyframeGridValidNode(int px, int py, int size, int W, int H,
             const int cx = px + (i & 1) * half;
             const int cy = py + (i >> 1) * half;
             if (cx >= W || cy >= H) continue;
-            if (!keyframeGridValidNode(cx, cy, half, W, H, reason)) return false;
+            if (!keyframeGridValidNode(cx, cy, half, W, H, reason, allow8x8)) return false;
         }
     }
     return true;
 }
 
-bool keyframeGridGeometryValid(int w, int h, std::string* reason) {
+static bool keyframeGridGeometryValidInner(int w, int h, std::string* reason, bool allow8x8) {
     if (w <= 0 || h <= 0 || (w % 8) != 0 || (h % 8) != 0) {
         if (reason)
             *reason = "keyframe geometry must be positive multiples of 8 (got " +
@@ -2647,9 +2656,14 @@ bool keyframeGridGeometryValid(int w, int h, std::string* reason) {
     const int sbRows = (h + 63) / 64;
     for (int r = 0; r < sbRows; ++r)
         for (int c = 0; c < sbCols; ++c) {
-            if (!keyframeGridValidNode(c * 64, r * 64, 64, w, h, reason)) return false;
+            if (!keyframeGridValidNode(c * 64, r * 64, 64, w, h, reason, allow8x8))
+                return false;
         }
     return true;
+}
+
+bool keyframeGridGeometryValid(int w, int h, std::string* reason) {
+    return keyframeGridGeometryValidInner(w, h, reason, false);
 }
 
 static int keyframeGridCountNode(int px, int py, int size, int W, int H) {
@@ -2657,7 +2671,8 @@ static int keyframeGridCountNode(int px, int py, int size, int W, int H) {
     const int half = size / 2;
     const bool hasRows = (py + half) < H;
     const bool hasCols = (px + half) < W;
-    if (size == 16) return 1;
+    if (size == 8) return 1;
+    if (size == 16 && hasRows && hasCols) return 1;
     if (size == 64 && hasRows && hasCols) return 1;
     int n = 0;
     for (int i = 0; i < 4; ++i) {
@@ -2670,7 +2685,9 @@ static int keyframeGridCountNode(int px, int py, int size, int W, int H) {
 }
 
 int keyframeGridLeafCount(int w, int h) {
-    if (!keyframeGridGeometryValid(w, h, nullptr)) return 0;
+    // Count the full lossless tree (8x8 leaves allowed); for the strict lossy
+    // geometries the same count is produced because no 8x8 leaf is reached.
+    if (!keyframeGridGeometryValidInner(w, h, nullptr, true)) return 0;
     int n = 0;
     const int sbCols = (w + 63) / 64;
     const int sbRows = (h + 63) / 64;
@@ -2682,7 +2699,7 @@ int keyframeGridLeafCount(int w, int h) {
 // P4-9: lossless keyframes use the generic keyframe grid surface, including
 // partial-edge 64x64 and 16x16 leaves, bounded by the 4096-px walk limit.
 bool keyframeLosslessGeometryValid(int w, int h) {
-    return keyframeGridGeometryValid(w, h, nullptr);
+    return keyframeGridGeometryValidInner(w, h, nullptr, true);
 }
 
 // P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
@@ -3542,9 +3559,71 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
                                       g.chromaMiRows);
         }
         transforms::invTxfm2dAdd8x8(cDq, cPred, 8, transforms::TxType::DCT_DCT);
-        for (int y = 0; y < uvh; ++y)
-            for (int x = 0; x < uvw; ++x) crecon.at(uvX + x, uvY + y) = cPred[y * 8 + x];
+    for (int y = 0; y < uvh; ++y)
+        for (int x = 0; x < uvw; ++x) crecon.at(uvX + x, uvY + y) = cPred[y * 8 + x];
+}
+}
+
+// Checkpoint 1: 8x8 leaf at the partial edge (width/height residues 8 or 24
+// mod 64). Lossless only for now: luma is four 4x4 WHT TUs, chroma is 4x4
+// (4:2:0), 8x8 (4:4:4) or 4x8 (4:2:2) covered by 4x4 WHT TUs. Lossless CFL
+// is allowed only for a 4x4 chroma block (cbw4 == 1 && cbh4 == 1), i.e. the
+// 4:2:0 8x8 luma leaf.
+static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
+    const int miRow = py / 4, miCol = px / 4;
+    const int idx = g.leafIdx++;
+    const bool hasTop = py > g.tileY0;
+    const bool hasLeft = px > g.tileX0;
+    if (g.emit) {
+        int topCtx = 0, leftCtx = 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                               hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+                               &leftCtx);
+        entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
+                                 leftCtx, 0);
+        if (!g.monochrome) {
+            const int cflAllowed = (!g.chroma444 && !g.chroma422) ? 1 : 0;
+            entropy::writeUvMode(g.w, g.fc, cflAllowed, entropy::DC_PRED,
+                                 entropy::UV_DC_PRED);
+        }
+        if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
+                                        static_cast<std::uint32_t>(entropy::DC_PRED))) {
+            entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
+        }
     }
+    if (g.eobsY) g.eobsY[idx] = 0xFFFF;
+    for (int ty = 0; ty < 8; ty += 4)
+        for (int tx = 0; tx < 8; tx += 4)
+            emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty, miRow + ty / 4,
+                              miCol + tx / 4, entropy::BLOCK_8X8, entropy::COMPONENT_LUMA,
+                              g.naY, g.lumaMiCols, g.lumaMiRows, g.tileX0, g.tileY0, false);
+    if (g.monochrome) {
+        if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+        if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+        return;
+    }
+    const int uvX = g.chroma444 ? px : px / 2;
+    const int uvY = (g.chroma444 || g.chroma422) ? py : py / 2;
+    const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+    const int uvW = g.chroma444 ? 8 : 4;
+    const int uvH = (g.chroma444 || g.chroma422) ? 8 : 4;
+    const entropy::BlockSize cbs = g.chroma444 ? entropy::BLOCK_8X8
+                                             : (g.chroma422 ? entropy::BLOCK_4X8
+                                                            : entropy::BLOCK_4X4);
+    const int tileX0c = g.chroma444 ? g.tileX0 : g.tileX0 / 2;
+    const int tileY0c = (g.chroma444 || g.chroma422) ? g.tileY0 : g.tileY0 / 2;
+    for (int comp = 0; comp < 2; ++comp) {
+        const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+        pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+        entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+        for (int ty = 0; ty < uvH; ty += 4)
+            for (int tx = 0; tx < uvW; tx += 4)
+                emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty, uvmiRow + ty / 4,
+                                  uvmiCol + tx / 4, cbs, entropy::COMPONENT_CHROMA, cna,
+                                  g.chromaMiCols, g.chromaMiRows, tileX0c, tileY0c, true);
+    }
+    if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+    if (g.eobsV) g.eobsV[idx] = 0xFFFF;
 }
 
 static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size) {
@@ -3555,10 +3634,14 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
     const bool hasCols = (px + half) < W;
     const int miRow = py / 4, miCol = px / 4;
     const entropy::BlockSize bs = (size == 64)   ? entropy::BLOCK_64X64
-                                  : (size == 32) ? entropy::BLOCK_32X32
-                                                 : entropy::BLOCK_16X16;
-    // Forced tree: 64 -> NONE iff both halves in frame; 32 -> SPLIT; 16 -> NONE.
-    const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
+                                    : (size == 32) ? entropy::BLOCK_32X32
+                                    : (size == 16) ? entropy::BLOCK_16X16
+                                                   : entropy::BLOCK_8X8;
+    // Forced tree: 64/16 -> NONE iff both halves in frame; 32 -> SPLIT; an
+    // incomplete 16 splits into 8x8 leaves (lossless geometry only: strict
+    // lossy geometry keeps every 16x16 leaf complete).
+    const bool leafHere = (size == 64 && hasRows && hasCols) ||
+                          (size == 16 && hasRows && hasCols) || size == 8;
     const entropy::PartitionType part =
         leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
     // CDEF-4c-4c: the restoration block of svt_aom_write_modes_sb
@@ -3583,8 +3666,10 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
         if (g.emit) entropy::writeSkip(g.w, g.fc, 0, 0);
         if (size == 64)
             encodeKeyframeGridLeaf64(g, px, py);
-        else
+        else if (size == 16)
             encodeKeyframeGridLeaf16(g, px, py);
+        else
+            encodeKeyframeGridLeaf8(g, px, py);
     } else {
         // reference write_modes_sb SPLIT child order: TL, TR, BL, BR (:5494-5502).
         for (int i = 0; i < 4; ++i) {
@@ -3629,8 +3714,11 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     if (!monochrome && (srcU == nullptr || srcV == nullptr || reconU == nullptr ||
                          reconV == nullptr))
         return;
-    if (!keyframeHbdGeometryValid(width, height) || qindex < 0 || qindex > 255) return;
+    if (qindex < 0 || qindex > 255) return;
     const bool lossless = (qindex == 0);
+    if (!(lossless ? keyframeLosslessGeometryValid(width, height)
+                   : keyframeHbdGeometryValid(width, height)))
+        return;
     // Checkpoint 1: 10-bit 4:4:4 keyframes use full-size chroma planes at
     // 64-multiple dimensions (lossless leaf64 x4 WHT on the chroma planes;
     // lossy four TX_32X32 DCT_DCT TUs per plane).
@@ -4209,6 +4297,62 @@ const int uvX = px / 2, uvY = py / 2;
         }
     };
 
+    // Checkpoint 1: 8x8 lossless leaf for partial-edge lossless geometries.
+    // Lossless CFL is allowed only for a 4x4 chroma block, i.e. the 4:2:0
+    // 8x8 luma leaf.
+    auto leaf8 = [&](int px, int py) {
+        const int miRow = py / 4, miCol = px / 4;
+        const bool hasTop = py > 0;
+        const bool hasLeft = px > 0;
+        int topCtx = 0, leftCtx = 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                               hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+                               &leftCtx);
+        entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
+                                 leftCtx, 0);
+        if (!monochrome) {
+            const int cflAllowed = (!chroma444 && !chroma422) ? 1 : 0;
+            entropy::writeUvMode(writer, fc, cflAllowed, entropy::DC_PRED,
+                                 entropy::UV_DC_PRED);
+        }
+        if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
+                                        static_cast<std::uint32_t>(entropy::DC_PRED))) {
+            entropy::odEcWriteSymbol(writer, 0, fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
+        }
+        if (lossless) {
+            for (int ty = 0; ty < 8; ty += 4)
+                for (int tx = 0; tx < 8; tx += 4)
+                    emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
+                                         miRow + ty / 4, miCol + tx / 4,
+                                         entropy::BLOCK_8X8, entropy::COMPONENT_LUMA, naY,
+                                         lumaMiCols, lumaMiRows, writer, fc, scan4);
+            if (!monochrome) {
+                const int uvX = chroma444 ? px : px / 2;
+                const int uvY = (chroma444 || chroma422) ? py : py / 2;
+                const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+                const int uvW = chroma444 ? 8 : 4;
+                const int uvH = (chroma444 || chroma422) ? 8 : 4;
+                const entropy::BlockSize cbs = chroma444 ? entropy::BLOCK_8X8
+                                                         : (chroma422 ? entropy::BLOCK_4X8
+                                                                      : entropy::BLOCK_4X4);
+                for (int comp = 0; comp < 2; ++comp) {
+                    const std::uint16_t* csrc = comp ? srcV : srcU;
+                    std::uint16_t* crecon = comp ? reconV : reconU;
+                    entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                    for (int ty = 0; ty < uvH; ty += 4)
+                        for (int tx = 0; tx < uvW; tx += 4)
+                            emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
+                                                 uvmiRow + ty / 4, uvmiCol + tx / 4, cbs,
+                                                 entropy::COMPONENT_CHROMA, cna, chromaMiCols,
+                                                 chromaMiRows, writer, fc, scan4);
+                }
+            }
+            return;
+        }
+        // Lossy 8x8 leaves are not wired; the strict lossy geometry validator
+        // never produces an incomplete 16x16 node.
+    };
+
     auto node = [&](auto&& self, int px, int py, int size) -> void {
         if (px >= width || py >= height) return;
         const int half = size / 2;
@@ -4216,8 +4360,10 @@ const int uvX = px / 2, uvY = py / 2;
         const bool hasCols = (px + half) < width;
         const entropy::BlockSize bs = (size == 64)   ? entropy::BLOCK_64X64
                                       : (size == 32) ? entropy::BLOCK_32X32
-                                                      : entropy::BLOCK_16X16;
-        const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
+                                      : (size == 16) ? entropy::BLOCK_16X16
+                                                     : entropy::BLOCK_8X8;
+        const bool leafHere = (size == 64 && hasRows && hasCols) ||
+                              (size == 16 && hasRows && hasCols) || size == 8;
         const entropy::PartitionType part =
             leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
         if (size == 64 && rst != nullptr) {
@@ -4233,8 +4379,10 @@ const int uvX = px / 2, uvY = py / 2;
             entropy::writeSkip(writer, fc, 0, 0);
             if (size == 64)
                 leaf64(px, py);
-            else
+            else if (size == 16)
                 leaf16(px, py);
+            else
+                leaf8(px, py);
         } else {
             for (int i = 0; i < 4; ++i) {
                 const int cx = px + (i & 1) * half;

@@ -7818,6 +7818,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   FFmpeg acceptance includes `y420_pe_tiles_176x144.obu`,
   `y444_pe_tiles_176x144.obu`, `y444p10_pe_tiles_176x144.obu`,
   `y422_pe_tiles_176x144.obu` and `y422p10_pe_tiles_176x144.obu`.
+- Lossless 8x8 partial-edge keyframe leaves (2026-12-30):
+  `keyframeGridValidNode` gains an `allow8x8` mode used by
+  `keyframeLosslessGeometryValid`; an incomplete 16x16 node splits into 8x8
+  children and 8x8 becomes a leaf. The 8-bit `encodeKeyframeGridNode` and the
+  HBD `node` lambda split incomplete 16x16 nodes and dispatch to
+  `encodeKeyframeGridLeaf8` / `leaf8`; the 8x8 lossless leaf codes luma as four
+  4x4 WHT TUs (`BLOCK_8X8`) and chroma as 4x4 (4:2:0, `BLOCK_4X4`), 8x8 (4:4:4,
+  `BLOCK_8X8`) or 4x8 (4:2:2, `BLOCK_4X8`), each covered by 4x4 WHT TUs.
+  Lossless CFL is written only for the 4:2:0 8x8 luma leaf (4x4 chroma).
+  Every width/height multiple of 8 up to 4096 is now covered for lossless
+  keyframes at 8/10-bit and all three chroma formats, single-tile and
+  multi-tile; lossy frames still require complete 16x16 leaves. External probe
+  over 36 cases (4:2:0/4:4:4/4:2:2, 8/10-bit; 72x64, 88x64, 24x24, 72x72 2f,
+  72x72 2x2 tiles, 72x64 2x1 tiles): FFmpeg/libdav1d and libaom-av1 decode raw
+  equal to encoder recon. FFmpeg acceptance includes `ll_8x8_72x64.obu`,
+  `y444_ll_8x8_72x64.obu` and `y422_ll_8x8_72x64.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

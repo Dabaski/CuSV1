@@ -298,18 +298,23 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // forced tree: 64x64 -> PARTITION_NONE iff has_rows && has_cols, else
 // PARTITION_SPLIT (gathered 2-symbol alias when one flag is false, symbol-less
 // forced SPLIT when both are false); 32x32 -> PARTITION_SPLIT; 16x16 ->
-// PARTITION_NONE (full 10-symbol CDF; the geometry rule guarantees both flags).
-// keyframeGridGeometryValid walks that tree and accepts W/H multiples of 8,
-// max(W,H) <= 4096 (DcSignLevelCoeffNa / partition-context arrays hold 1024
-// mi units), and only geometries whose every reached 16x16 leaf has both
-// flags; reason (optional) gets the first rejection. keyframeGridLeafCount is
-// the exact number of leaves in that tree.
+// PARTITION_NONE when both flags hold, else PARTITION_SPLIT. The lossless
+// grid additionally splits an incomplete 16x16 node into 8x8 leaves (8x8 ->
+// PARTITION_NONE); lossy grids keep every reached 16x16 leaf complete.
+// keyframeGridGeometryValid walks the strict lossy tree and accepts W/H
+// multiples of 8, max(W,H) <= 4096 (DcSignLevelCoeffNa / partition-context
+// arrays hold 1024 mi units), and only geometries whose every reached 16x16
+// leaf has both flags; reason (optional) gets the first rejection.
+// keyframeLosslessGeometryValid walks the same tree with 8x8 leaves allowed.
+// keyframeGridLeafCount is the exact number of leaves in the lossless tree
+// (the same count as the strict tree for lossy geometries).
 // monochrome != 0: luma only (srcU/srcV, reconU/reconV, coeffsU/V, eobsU/V,
 // naU/naV may be null). Outputs are indexed PER LEAF in tree (DFS) order:
 // coeffsY[leaf*1024..] = luma qcoeff (compact 32x32 token domain for a 64x64
 // leaf, 16x16 raster for a 16x16 leaf), eobsY[leaf]; coeffsU/V[leaf*1024..] +
 // eobsU/V[leaf] for 4:2:0 (each leaf slot holds up to 1024 luma + 1024 chroma
-// entries; 16x16 leaves use the low 256 / 64). Buffers must hold
+// entries; 16x16 leaves use the low 256 / 64; 8x8 lossless leaves write no
+// coeffs and set eobsY/U/V = 0xFFFF). Buffers must hold
 // keyframeGridLeafCount(W,H) slots. reconY holds the visible WxH frame,
 // reconU/V the (W/2)x(H/2) chroma. Emits nothing when w/fc are null
 // (recon/coeffs still produced). Does not refactor encodeFrameChromaQ (the
@@ -317,13 +322,14 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 bool keyframeGridGeometryValid(int w, int h, std::string* reason);
 int keyframeGridLeafCount(int w, int h);
 // P4-9: lossless surface.
-// Lossless keyframes use the same forced recursive
-// keyframe tree and generic grid geometry as lossy keyframes.
-// Each leaf codes
-// its visible area as TX_4X4 units (ONLY_4X4 derived from coded_lossless; the
-// header writes no tx_mode bit and no tx_type symbol): a 64x64 leaf codes up to
-// its visible 64x64 luma / 32x32 chroma extent and a 16x16 partial-edge leaf
-// codes 16x16 luma / 8x8 chroma.
+// Lossless keyframes use the forced recursive keyframe tree and the generic
+// grid geometry, extended with 8x8 partial-edge leaves so every multiple-of-8
+// dimension up to 4096 is covered.
+// Each leaf codes its visible area as TX_4X4 units (ONLY_4X4 derived from
+// coded_lossless; the header writes no tx_mode bit and no tx_type symbol): a
+// 64x64 leaf codes up to its visible 64x64 luma / 32x32 chroma extent, a 16x16
+// leaf codes 16x16 luma / 8x8 chroma, and an 8x8 leaf codes 8x8 luma and 4x4
+// (4:2:0), 8x8 (4:4:4) or 4x8 (4:2:2) chroma.
 // Each TU is a reversible 4x4 WHT (reference
 // svt_aom_estimate_transform lossless branch, transforms.c:3440-3451) with the
 // qindex-0 quantizer output levels = transposed fwdFwht4x4 / 4 and dequant
