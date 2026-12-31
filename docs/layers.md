@@ -8026,6 +8026,16 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   Coverage boundaries: keyframe matrices unfiltered; shapes above 128
   sampled; 4096x4096 not run; exhaustive 129..4096/filter/frame proof
   remains open.
+- Bounded size-matrix proof part 2 (2026-12-30): `tools/probe_size_matrix.py`
+  extended with `--mindim` and `--filter-set`; 5,136 more cases, 0
+  failures, 912.7 s: full-chain filtered keyframes over all 64
+  16-multiple shapes up to 128 x 12 formats x ll/q100 (1,536); single
+  filters deblock/CDEF/restoration on 64x64, 128x128, 176x144, 192x128 x
+  12 formats (96 each); exhaustive shapes 136..256 x 6 formats x ll/q100
+  (3,072); all-intra 4 frames (96); low-delay P 8 frames gop4 full chain
+  (96); 8 frames gop3 full chain (48). Cumulative bounded matrix 13,680
+  cases, 0 failures. Boundaries: 264..4096 sampled only; 4096x4096 not
+  run; no matrix beyond 8 frames; single-filter matrices cover 4 shapes.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

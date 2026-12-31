@@ -18,6 +18,13 @@ Typical invocations (from the repo root, ffmpeg on PATH or --ffmpeg):
   python tools/probe_size_matrix.py --fmts 420_8,444_10,422_12 \
       --shapes 64x64,128x128,192x128 --frames 4 --gop 4 --filters
   python tools/probe_size_matrix.py --shapes 8x4096,4096x8,1280x720
+  python tools/probe_size_matrix.py --fmts 420_8,444_12 --mindim 136 --maxdim 256 --step 8
+  python tools/probe_size_matrix.py --fmts 420_8,444_12 --shapes 128x128,176x144 \
+      --filter-set deblock        # deblock | cdef | restoration | full | none
+
+--mindim bounds the regular grid from below (default: --step); --filter-set
+selects a single filter (deblock/cdef/restoration), the full chain, or none
+(--filters is an alias for --filter-set full).
 
 Artifacts are removed for passing cases and kept under --out for failures.
 """
@@ -98,8 +105,14 @@ def case(out_dir, cli, ffmpeg, fmt, w, h, n, lossless, gop, tiles, filters, qp, 
     args += ['--lossless'] if lossless else ['--qp', str(qp)]
     if tiles:
         args += ['--tiles', tiles]
-    if filters:
+    if filters == 'full':
         args += ['--deblock', '--cdef', '--restoration']
+    elif filters == 'deblock':
+        args += ['--deblock']
+    elif filters == 'cdef':
+        args += ['--cdef']
+    elif filters == 'restoration':
+        args += ['--restoration']
     e0 = run(args, out_dir / (tag + '.log'))
     r0 = a0 = -1
     if e0 == 0:
@@ -148,11 +161,13 @@ def main():
     ap.add_argument('--out', default=str(ROOT / 'build' / 'n2_ref_probe' / 'size_matrix'))
     ap.add_argument('--fmts', default='420_8')
     ap.add_argument('--maxdim', type=int, default=96)
+    ap.add_argument('--mindim', type=int, default=0, help='lower grid bound (default: step)')
     ap.add_argument('--step', type=int, default=8, help='first grid step')
     ap.add_argument('--step2', type=int, default=0, help='if set, second grid step instead')
     ap.add_argument('--shapes', default='', help='comma list of WxH overriding the grid')
     ap.add_argument('--tiles', default='')
-    ap.add_argument('--filters', action='store_true')
+    ap.add_argument('--filter-set', default='none', choices=['none', 'deblock', 'cdef', 'restoration', 'full'])
+    ap.add_argument('--filters', action='store_true', help='alias for --filter-set full')
     ap.add_argument('--gop', default='')
     ap.add_argument('--frames', type=int, default=1)
     ap.add_argument('--qp', type=int, default=100)
@@ -164,11 +179,13 @@ def main():
         if f not in FMTS:
             print('unknown format', f)
             return 2
-    shapes = [(w, h) for w in range(args.step, args.maxdim + 1, args.step)
-              for h in range(args.step, args.maxdim + 1, args.step)]
+    lo = args.mindim if args.mindim > 0 else args.step
+    shapes = [(w, h) for w in range(lo, args.maxdim + 1, args.step)
+              for h in range(lo, args.maxdim + 1, args.step)]
     if args.step2:
-        shapes = [(w, h) for w in range(args.step2, args.maxdim + 1, args.step2)
-                  for h in range(args.step2, args.maxdim + 1, args.step2)]
+        lo2 = args.mindim if args.mindim > 0 else args.step2
+        shapes = [(w, h) for w in range(lo2, args.maxdim + 1, args.step2)
+                  for h in range(lo2, args.maxdim + 1, args.step2)]
     if args.shapes:
         shapes = [(int(a.split('x')[0]), int(a.split('x')[1])) for a in args.shapes.split(',')]
     t0 = time.time()
@@ -178,10 +195,11 @@ def main():
     for fmt in fmts:
         for (w, h) in shapes:
             for lossless in (True, False):
+                fset = 'full' if args.filters else args.filter_set
                 tag = '%s_%dx%d_%s%s' % (fmt, w, h, 'll' if lossless else 'q%d' % args.qp,
-                                         'f' if args.filters else '')
+                                         ('_' + fset) if fset != 'none' else '')
                 ok = case(out_dir, args.cli, args.ffmpeg, fmt, w, h, args.frames, lossless,
-                          args.gop, args.tiles or None, args.filters, args.qp, tag)
+                          args.gop, args.tiles or None, fset, args.qp, tag)
                 total += 1
                 if not ok:
                     failed += 1

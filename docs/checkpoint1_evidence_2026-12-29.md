@@ -47,7 +47,7 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
 2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0 keyframes are now wired as well (C420p12 input, PROFESSIONAL profile for every 12-bit format): lossless and lossy, single-frame and all-intra multi-frame, single/multi-tile on the generic grid with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P is now wired as well: encodeHbd10InterLeaf and encodeFrameInterHbd10Q take a trailing bitDepth (default 10) used for the inter prediction carrier bit depth, the quant tables, the HBD forward/inverse transforms and the lossless WHT; the 4:2:0 branch of lowDelayPEncodeFrame10 shifts 16-bit planes to 8-bit decision planes by >> (bitDepth - 8) and passes enc->bitDepth to the HBD inter leaf; the low-delay P driver StreamConfig selects PROFESSIONAL profile for 12-bit 4:2:0 (with profile 0 frame assembly failed with rc=-4). 12-bit 4:2:0 P keeps the named 8-bit-downshifted P decision. 12-bit monochrome is now wired as well: Cmono12 input, PROFESSIONAL profile, keyframes and low-delay P through the HBD 4:2:0/mono walker and leaf with monochrome plane count and the deblock/CDEF/restoration chain. The create bit-depth check is tightened to exactly 8, 10 or 12 (hbd10 = bit_depth >= 10 had admitted 11/13-bit, caught by the stale ABI bad-config test). FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain, 4:2:0 keyframes and low-delay P, monochrome keyframes and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
-2026-12-30 latest measured: full Release CTest 25/25 in 253.72 s; full Debug ASan CTest 25/25 in 1041.62 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 74/74 cases, 951,267 assertions; bounded size-matrix probe 8,544 decoder-verified cases, 0 failures.
+2026-12-30 latest measured: full Release CTest 25/25 in 253.70 s; full Debug ASan CTest 25/25 in 1042.66 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 74/74 cases, 951,267 assertions; bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -1850,3 +1850,47 @@ Notes and coverage boundaries:
   `build/n2_ref_probe/size_edges.log`,
   `build/n2_ref_probe/size_large.log`,
   `build/n2_ref_probe/size_toolcheck.log`.
+
+### Bounded size-matrix proof, part 2 (2026-12-30)
+
+The same committed instrument (`tools/probe_size_matrix.py`, extended with
+`--mindim` and `--filter-set`) was run over the remaining matrix boundaries.
+All cases below passed (0 failures; decoded raw == encoder recon from both
+FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy recon !=
+source, matching byte length):
+
+| Matrix | Formats | Shapes / frames / flags | Cases | Time |
+|---|---|---|---|---|
+| Filtered keyframes, full chain (`--deblock --cdef --restoration`), lossless + q100 | all 12 | every (w,h) multiple of 16 up to 128 (64 shapes), 1 frame | 1,536 | 230.1 s |
+| Single-filter keyframes, lossless + q100: deblock only | all 12 | 64x64, 128x128, 176x144, 192x128 | 96 | 16.7 s |
+| Single-filter keyframes, lossless + q100: CDEF only | all 12 | 64x64, 128x128, 176x144, 192x128 | 96 | 16.5 s |
+| Single-filter keyframes, lossless + q100: restoration only | all 12 | 64x64, 128x128, 176x144, 192x128 | 96 | 17.6 s |
+| Exhaustive keyframes, lossless + q100 | 6: 420_8, 444_8, 422_8, 420_10, 444_12, 422_12 | every (w,h) in {136,144,...,256}^2 (256 shapes), 1 frame | 3,072 | 539.1 s |
+| All-intra multi-frame, lossless + q100 | all 12 | 64x64, 128x128, 192x128, 256x256, 4 frames | 96 | 22.9 s |
+| Low-delay P, lossless + q100 full chain, 8 frames gop 4 | all 12 | 64x64, 128x128, 192x128, 256x256 | 96 | 54.4 s |
+| Low-delay P, lossless + q100 full chain, 8 frames gop 3 | all 12 | 64x64, 128x128 | 48 | 15.4 s |
+| **Part 2 total** | | | **5,136** | **912.7 s** |
+
+Cumulative bounded matrix (part 1 + part 2): **13,680 cases, 0 failures**.
+
+Updated coverage boundaries:
+
+- Exhaustive shape grids now cover every width/height multiple of 8 in
+  8..128 for all 12 format/depth combinations (keyframes, lossless + q100)
+  and in 136..256 for 6 formats (420_8/10, 444_8/12, 422_8/12).
+- Keyframe filters: full chain over all 16-multiple shapes up to 128 for all
+  12 formats; single filters (deblock, CDEF, restoration) on 64x64, 128x128,
+  176x144 and 192x128 for all 12 formats.
+- Multi-frame depth exercised: 2 frames (all-intra, 16-multiple grid), 4 frames
+  (all-intra and gop4 P), 8 frames gop4 and gop3 P (full chain).
+- Still open: exhaustive shape coverage for 264..4096 (sampled by the part-1
+  thin/4096-extent and large-shape matrices); 4096x4096 is not run; no matrix
+  beyond 8 frames; single-filter matrices cover 4 shapes only.
+- Evidence logs: `build/n2_ref_probe/size2_filtered.log`,
+  `build/n2_ref_probe/size2_only_deblock.log`,
+  `build/n2_ref_probe/size2_only_cdef.log`,
+  `build/n2_ref_probe/size2_only_restoration.log`,
+  `build/n2_ref_probe/size2_136_256.log`,
+  `build/n2_ref_probe/size2_ai4f.log`,
+  `build/n2_ref_probe/size2_p8f_gop4.log`,
+  `build/n2_ref_probe/size2_p8f_gop3.log`.
