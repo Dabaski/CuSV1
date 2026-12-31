@@ -13,6 +13,7 @@
 // ransac model (the reference gates npoints >= minpts * 5), so the estimate
 // stays identity; the CORNERS wiring is pinned by numCorrespondences > 0.
 #include <doctest.h>
+#include <corner_detect.h>
 
 #include <cstdint>
 #include <vector>
@@ -125,4 +126,69 @@ TEST_CASE("estimateGlobalMotion (CORNERS) wired: frm_corners threaded -> non-zer
     // estimate.wmtype=0). The task's non-identity-estimate assertion cannot
     // be satisfied with this fixture without fabricating corners; the
     // numCorrespondences > 0 check pins the frm_corners wiring.
+}
+
+// P4-12j: the reference ENC_MR global-motion control set is gm_level 2
+// (enc_mode_config.c:2555-2572): CORNERS correspondence, search TRANSLATION..
+// ROTZOOM, corners 2, match_sz 7, identity exit. This test pins the control
+// set and the CORNERS estimation over a full frame pair: a textured 128x128
+// frame-1 source shifted by (-4,-2) pixels against the frame-0 source yields a
+// non-identity translation model.
+TEST_CASE("P4-12j: gm_level 2 controls + CORNERS estimation recover a frame translation") {
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> f0((size_t)w * h), f1((size_t)w * h);
+    std::uint32_t s = 12345u;
+    for (int i = 0; i < w * h; ++i) {
+        s = s * 1664525u + 1013904223u;
+        f0[(size_t)i] = (std::uint8_t)(s >> 24);
+    }
+    // frame 1 content at (x, y) is frame 0 at (x + 4, y + 2): a translation.
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int sx = (x + 4 < w) ? x + 4 : w - 1;
+            const int sy = (y + 2 < h) ? y + 2 : h - 1;
+            f1[(size_t)y * w + x] = f0[(size_t)sy * w + sx];
+        }
+    }
+    pipeline::GmControls gmc{};
+    pipeline::setGmControlsLevel2(&gmc, /*allowHighPrecisionMv*/ 1);
+    CHECK(gmc.enabled == 1);
+    CHECK(gmc.identityExit == 1);
+    CHECK(gmc.searchStartModel == 1);   // TRANSLATION
+    CHECK(gmc.searchEndModel == 2);     // ROTZOOM
+    CHECK(gmc.skipIdentity == 0);
+    CHECK(gmc.bypassBasedOnMe == 0);
+    CHECK(gmc.paramsRefinementSteps == 5);
+    CHECK(gmc.downsampleLevel == 0);    // GM_FULL
+    CHECK(gmc.corners == 2);
+    CHECK(gmc.matchSz == 7);
+    CHECK(gmc.correspondenceMethod == 4);  // CORNERS
+    CHECK(gmc.allowHighPrecisionMv == 1);
+
+    int frmCorners[2 * 4096];
+    const int numFrmCorners = l10_filters::corner_detect::fastCornerDetect(
+        f1.data(), w, h, w, frmCorners, 4096);
+    CHECK(numFrmCorners > 0);
+
+    pipeline::GmMeView me{};
+    me.maxCand = 1;
+    me.maxRefs = 1;
+    me.maxL0 = 1;
+    me.b64Size = 64;
+    me.alignedWidth = w;
+    me.alignedHeight = h;
+    me.b64TotalCount = 4;
+    pipeline::GmResult gr{};
+    // totalMeSad sized so the ME-SAD level gate runs the search (avg >= 10).
+    pipeline::estimateGlobalMotion(f1.data(), w, f0.data(), w, w, h,
+                                   /*totalMeSad*/ 100 * (std::int64_t)w * h,
+                                   /*b64TotalCount*/ 4, me, gmc, &gr,
+                                   /*frmCorners*/ frmCorners,
+                                   /*numFrmCorners*/ numFrmCorners);
+    CHECK(gr.numCorrespondences > 0);
+    CHECK(gr.applied == 1);
+    CHECK(gr.estimate.wmtype == 1);  // TRANSLATION
+    CHECK(gr.field.wmtype == 1);     // TRANSLATION
+    const bool gmNonZero = (gr.field.wmmat[0] != 0) || (gr.field.wmmat[1] != 0);
+    CHECK(gmNonZero);
 }

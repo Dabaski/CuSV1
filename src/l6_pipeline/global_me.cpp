@@ -442,6 +442,26 @@ void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv) {
     c->allowHighPrecisionMv = allowHighPrecisionMv;
 }
 
+void setGmControlsLevel2(GmControls* c, int allowHighPrecisionMv) {
+    // enc_mode_config.c:2555-2572 (case 2, the ENC_MR low-delay P level).
+    *c = GmControls{};
+    c->enabled = 1;
+    c->identityExit = 1;
+    c->searchStartModel = (int)motion::WmTypeTranslation;
+    c->searchEndModel = (int)motion::WmTypeRotzoom;
+    c->skipIdentity = 0;
+    c->bypassBasedOnMe = 0;
+    c->paramsRefinementSteps = 5;
+    c->downsampleLevel = kGmFull;
+    c->corners = 2;
+    c->chessRfn = 0;
+    c->matchSz = 7;
+    c->injPsqGlb = 0;
+    c->rfnEarlyExit = 0;
+    c->correspondenceMethod = 4;  // CORNERS
+    c->allowHighPrecisionMv = allowHighPrecisionMv;
+}
+
 void setGlobalMotionField(const motion::amvp::WarpedMotionParams& estimate, std::uint8_t allowHp,
                           motion::amvp::WarpedMotionParams* out) {
     *out = identityParams();
@@ -505,7 +525,16 @@ void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::ui
     }
     if (level == 0) return;
 
-    std::vector<l17_inter::Correspondence> correspondences((size_t)64 * b64TotalCount);
+    // Correspondence / inlier capacity: the reference sizes them by
+    // num_frm_corners for the CORNERS method (global_me.c:344-353, 371) and by
+    // the MV-block count x b64_total_count for the MV methods (64 for MV_8x8).
+    int sizeCorrespondence = (int)(64u * b64TotalCount);
+    if (ctrls.correspondenceMethod == 4) {
+        sizeCorrespondence = (numFrmCorners > 0) ? numFrmCorners : 0;
+        if (sizeCorrespondence > 4096) sizeCorrespondence = 4096;
+    }
+    if (sizeCorrespondence < 1) sizeCorrespondence = 1;
+    std::vector<l17_inter::Correspondence> correspondences((size_t)sizeCorrespondence);
     out->numCorrespondences =
         (ctrls.correspondenceMethod == 4 && frmCorners != nullptr) ?
             gmComputeCorrespondence(ctrls.correspondenceMethod, me, correspondences.data(),
@@ -533,7 +562,7 @@ void estimateGlobalMotion(const std::uint8_t* frmY, int frmStride, const std::ui
     // svt_aom_ransac writes the inlier point pairs into model.inliers
     // (ransac.c:461-465); the reference allocates 2*size_correspondence ints
     // per motion (global_me.c:369-372).
-    const std::size_t inliersPerMotion = (std::size_t)2 * 64 * b64TotalCount;
+    const std::size_t inliersPerMotion = (std::size_t)2 * (std::size_t)sizeCorrespondence;
     std::vector<int> inlierStore((std::size_t)kRansacNumMotions * inliersPerMotion);
     for (int m = 0; m < kRansacNumMotions; ++m) {
         paramsByMotion[m].inliers = &inlierStore[(std::size_t)m * inliersPerMotion];

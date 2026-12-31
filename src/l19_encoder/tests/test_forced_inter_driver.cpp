@@ -2965,3 +2965,133 @@ TEST_CASE("HBD re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane
         }
     }
 }
+
+// P4-12j: the preset global-motion model. A fixed frame-level GM model (the
+// P2-14a TRANSLATION field model: wmmat (-131072,-262144,65536,0,0,65536),
+// i.e. a (-4,-2) px translation) is handed to the single-leaf decision through
+// the new InterDecisionInput preset fields; the injector must emit a GLOBALMV
+// candidate at the corresponding global MV (-32,-16) at 1/8-pel precision.
+TEST_CASE("P4-12j: a preset global-motion model injects a GLOBALMV candidate at the global MV") {
+    pixels::Plane sY(64, 64, 8), sU(32, 32, 8), sV(32, 32, 8);
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    std::uint32_t st = 4321u;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            st = st * 1664525u + 1013904223u;
+            sY.at(x, y) = (std::uint8_t)(st >> 24);
+        }
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            sU.at(x, y) = 120;
+            sV.at(x, y) = 136;
+        }
+    // The reference is the same texture shifted by (+4,+2): a perfect
+    // translation match at MV (-32,-16) (1/8-pel units).
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const int sx = (x + 4 < 64) ? x + 4 : 63;
+            const int sy = (y + 2 < 64) ? y + 2 : 63;
+            rY.at(x, y) = sY.at(sx, sy);
+        }
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const int sx = (x + 2 < 32) ? x + 2 : 31;
+            const int sy = (y + 1 < 32) ? y + 1 : 31;
+            rU.at(x, y) = sU.at(sx, sy);
+            rV.at(x, y) = sV.at(sx, sy);
+        }
+    extendBorders8(rY);
+    extendBorders8(rU);
+    extendBorders8(rV);
+    pipeline::InterDecisionInput in{};
+    in.srcY = &sY.at(0, 0);
+    in.srcStrideY = (std::uint32_t)sY.stride();
+    in.srcU = &sU.at(0, 0);
+    in.srcStrideU = (std::uint32_t)sU.stride();
+    in.srcV = &sV.at(0, 0);
+    in.srcStrideV = (std::uint32_t)sV.stride();
+    in.refY = &rY.at(0, 0);
+    in.refStrideY = (std::uint32_t)rY.stride();
+    in.refU = &rU.at(0, 0);
+    in.refStrideU = (std::uint32_t)rU.stride();
+    in.refV = &rV.at(0, 0);
+    in.refStrideV = (std::uint32_t)rV.stride();
+    in.qindex = 100;
+    in.fullLambda = 33847u;
+    in.allowHighPrecisionMv = 1;
+    in.distToCostTh = 0xFFFF;
+    in.gmPresetWmtype = 1;  // TRANSLATION
+    static const std::int32_t kWm[6] = {-131072, -262144, 65536, 0, 0, 65536};
+    for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = kWm[k];
+    pipeline::cl::ClBlk blk{};
+    pipeline::InterDecisionTrace tr{};
+    std::vector<pipeline::InterCarriedState> carried(1);
+    (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+    bool foundGlobal = false;
+    int gx = 0, gy = 0;
+    for (std::uint32_t ci = 0; ci < tr.numCands; ++ci) {
+        if (tr.cands[ci].mode == 15 /* GLOBALMV */) {
+            foundGlobal = true;
+            gx = (int)(std::int16_t)(tr.cands[ci].mv[0] & 0xFFFF);
+            gy = (int)(std::int16_t)((tr.cands[ci].mv[0] >> 16) & 0xFFFF);
+        }
+    }
+    CHECK(foundGlobal);
+    if (foundGlobal) {
+        CHECK(gx == -32);
+        CHECK(gy == -16);
+    }
+}
+
+// P4-12j: the production 128x128 8-bit 4:2:0 low-delay P session (multi-tile
+// path): the frame-level CORNERS global motion is estimated over the current
+// source vs the previous source and reported on F1FrameDecision; the keyframe
+// reports no GM, the translated P frame reports the applied model.
+TEST_CASE("P4-12j: low-delay P 8-bit 4:2:0 estimates frame-level global motion") {
+    const int W = 128, H = 128;
+    pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
+    pixels::Plane f1Y(W, H, 8), f1U(W / 2, H / 2, 8), f1V(W / 2, H / 2, 8);
+    std::uint32_t s = 987654321u;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            s = s * 1664525u + 1013904223u;
+            f0Y.at(x, y) = (std::uint8_t)(s >> 24);
+        }
+    for (int y = 0; y < W / 2; ++y)
+        for (int x = 0; x < W / 2; ++x) {
+            f0U.at(x, y) = 120;
+            f0V.at(x, y) = 136;
+        }
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int sx = (x + 4 < W) ? x + 4 : W - 1;
+            const int sy = (y + 2 < H) ? y + 2 : H - 1;
+            f1Y.at(x, y) = f0Y.at(sx, sy);
+        }
+    for (int y = 0; y < W / 2; ++y)
+        for (int x = 0; x < W / 2; ++x) {
+            const int sx = (x + 2 < W / 2) ? x + 2 : W / 2 - 1;
+            const int sy = (y + 1 < H / 2) ? y + 1 : H / 2 - 1;
+            f1U.at(x, y) = f0U.at(sx, sy);
+            f1V.at(x, y) = f0V.at(sx, sy);
+        }
+    l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+        4, false, W, H, false, false, false, false, false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> out(1 << 20, 0);
+    pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d0{};
+    l19_encoder::F1FrameDecision d1{};
+    const std::uint32_t n0 = l19_encoder::lowDelayPEncodeFrame(
+        enc, f0Y, f0U, f0V, out.data(), (std::uint32_t)out.size(), &recY, &recU, &recV, &d0,
+        100, 33847u, 30.0, W, H, 0);
+    REQUIRE(n0 > 0);
+    CHECK(d0.gmApplied == 0);
+    const std::uint32_t n1 = l19_encoder::lowDelayPEncodeFrame(
+        enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU, &recV, &d1,
+        100, 33847u, 30.0, W, H, 0);
+    REQUIRE(n1 > 0);
+    CHECK(d1.gmApplied == 1);
+    CHECK(d1.gmWmtype == 1);  // TRANSLATION
+    l19_encoder::lowDelayPDestroy(enc);
+}

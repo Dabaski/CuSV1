@@ -130,6 +130,13 @@ struct FrameConfig {
     // (0 IDENTITY, 1 TRANSLATION, 2 ROTZOOM, 3 AFFINE) and wmmat[6].
     int gmWmtype[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     int gmWmmat[8][6] = {{0}};
+    // P4-12j: the reference picture's global motion (pcs->ref_global_motion),
+    // the predictor write_global_motion uses when primary_ref_frame != NONE
+    // (entropy_coding.c:3070-3073). In the low-delay P chain the reference
+    // picture is the previous frame, whose LAST model is the previous frame's
+    // gmWmtype[1]/gmWmmat[1]; the keyframe reference has identity GM (zeros).
+    int refGmWmtype[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int refGmWmmat[8][6] = {{0}};
     // P4-4: per-frame uniform tile override. -1 = use StreamConfig's
     // tileColsLog2/tileRowsLog2; >= 0 overrides (the tile layout is a frame
     // header property; the SPS is unaffected).

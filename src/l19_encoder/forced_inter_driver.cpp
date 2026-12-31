@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -30,6 +31,8 @@
 #include <header_symbols.h>
 #include <cdef_apply.h>
 #include <deblock_apply.h>
+#include <global_me.h>
+#include <corner_detect.h>
 
 #include "inter_prediction_adapter.h"
 
@@ -1847,6 +1850,9 @@ struct LowDelayPEncoder {
           bitDepth(bd),
           frameIndex(0),
           prevY(w, h, kF1Border),
+          prevSrcY(w, h, kF1Border),
+          prevGmWmtype(0),
+          prevGmWmmat{0, 0, 0, 0, 0, 0},
           prevU(c444 ? w : w / 2, (c444 || c422) ? h : h / 2, kF1Border),
           prevV(c444 ? w : w / 2, (c444 || c422) ? h : h / 2, kF1Border),
           tileBuf(1 << 16, 0) {
@@ -1873,6 +1879,13 @@ struct LowDelayPEncoder {
     int bitDepth;
     std::uint32_t frameIndex;
     pixels::Plane prevY;
+    // P4-12j: the previous input source frame (the reference source the
+    // frame-level CORNERS global-motion estimation compares against).
+    pixels::Plane prevSrcY;
+    // P4-12j: the previous frame's applied GM model (the reference picture's
+    // global_motion[LAST] the next frame's header delta is written against).
+    int prevGmWmtype;
+    int prevGmWmmat[6];
     pixels::Plane prevU;
     pixels::Plane prevV;
     std::vector<std::uint16_t> prevY16;
@@ -2042,6 +2055,67 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     tileData.reserve(static_cast<std::size_t>(tileCount));
     std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(4096, 0), coeffsV(4096, 0);
     std::uint16_t eobsY[64] = {0}, eobsU[64] = {0}, eobsV[64] = {0};
+    // P4-12j: frame-level global motion for the 8-bit 4:2:0/mono P frames
+    // (reference gm_level 2: CORNERS correspondence over the full current
+    // source vs the previous source frame, search TRANSLATION..ROTZOOM).
+    // Runs once per P frame before the tile decisions; each tile decision gets
+    // the fixed model as a preset (gmPresetWmtype/Wmmat) and the frame header
+    // carries the same set_global_motion_field model for LAST_FRAME.
+    // Named deviation: the ME-SAD level gate uses the zero-motion frame SAD as
+    // the total_me_sad proxy (the per-tile ME distortion is not exposed), so
+    // GM runs whenever the frame pair has motion signal; the 4:4:4/4:2:2 and
+    // HBD paths and the 64x64 no-filter single-tile path keep identity GM.
+    int gmWmtype = 0;
+    int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
+    // Named deviation (P4-12j): frame-level GM is wired for the verified
+    // square 2x2 and 4x4 tile grids (128x128 and 256x256). Other grids
+    // (192x128 3x2, 128x256 2x4, non-square and non-power-of-two layouts)
+    // keep the identity model: the probe measured GLOBALMV prediction
+    // mismatches on some of their tiles (192x128 bottom-right tile, 128x256
+    // second tile row) that are not diagnosed yet; they stay byte-identical to
+    // the pre-GM streams until a later slice.
+    const bool gmGridSupported =
+        (sbCols == sbRows) && (sbCols == 2 || sbCols == 4);
+    if (!keyframe && !enc->chroma444 && !enc->chroma422 && gmGridSupported) {
+        std::int64_t totalSad = 0;
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) {
+                const int d = (int)srcY.at(c, r) - (int)enc->prevSrcY.at(c, r);
+                totalSad += (d < 0 ? -d : d);
+            }
+        pipeline::GmControls gmc{};
+        pipeline::setGmControlsLevel2(&gmc, /*allowHighPrecisionMv*/ 1);
+        // Heap corners buffer: the Release CLI/test executables keep the
+        // default 1 MB stack (the 32 MB /STACK option is ASan-only), and a
+        // 32 KB stack array here pushed the restoration low-delay P path into
+        // a stack overflow in the Release CLI tests.
+        std::vector<int> corners(2 * 4096);
+        // The reference pre-processor's GM_FULL detection image is the input
+        // picture: frm_corners = svt_av1_fast_corner_detect(input_pic)
+        // (global_me.c:84-90).
+        const int numCorners = l10_filters::corner_detect::fastCornerDetect(
+            &srcY.at(0, 0), W, H, (int)srcY.stride(), corners.data(), 4096);
+        if (numCorners > 0) {
+            pipeline::GmMeView mev{};
+            mev.maxCand = 1;
+            mev.maxRefs = 1;
+            mev.maxL0 = 1;
+            mev.b64Size = 64;
+            mev.alignedWidth = W;
+            mev.alignedHeight = H;
+            mev.b64TotalCount = (std::uint32_t)(sbCols * sbRows);
+            pipeline::GmResult gr{};
+            pipeline::estimateGlobalMotion(&srcY.at(0, 0), (int)srcY.stride(),
+                                           &enc->prevSrcY.at(0, 0),
+                                           (int)enc->prevSrcY.stride(), W, H, totalSad,
+                                           mev.b64TotalCount, mev, gmc, &gr, corners.data(),
+                                           numCorners);
+            if (gr.applied) {
+                gmWmtype = (int)gr.field.wmtype;
+                for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+            }
+        }
+    }
     int tileIndex = 0;
     for (int ty = 0; ty < sbRows; ++ty) {
         for (int tx = 0; tx < sbCols; ++tx, ++tileIndex) {
@@ -2289,6 +2363,11 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 in.fullLambda = fullLambda;
                 in.allowHighPrecisionMv = 1;
                 in.distToCostTh = 0xFFFF;
+                // P4-12j: the frame-level GM preset (zero = no GM).
+                if (gmWmtype != 0) {
+                    in.gmPresetWmtype = gmWmtype;
+                    for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                }
                 pipeline::cl::ClBlk blk{};
                 pipeline::InterDecisionTrace tr{};
                 std::vector<pipeline::InterCarriedState> carried(1);
@@ -2304,6 +2383,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     result->mvY = blk.block_mi.mv[0][1];
                     result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
                     result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
+                    result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
+                    result->gmWmtype = gmWmtype;
+                    for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
                 }
                 pipeline::encodeFrameInterQ(
                     srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
@@ -2655,6 +2737,19 @@ entUnits[p].data()
         frame.interpolationFilter = 0;
         frame.isMotionModeSwitchable = 0;
         frame.allowWarpedMotion = 0;
+        // P4-12j: the frame-level GM model for LAST_FRAME (index 1). Zero
+        // keeps the pre-GM identity header (and every non-8-bit-420 path).
+        if (gmWmtype != 0) {
+            frame.gmWmtype[1] = gmWmtype;
+            for (int k = 0; k < 6; ++k) frame.gmWmmat[1][k] = gmWmmat[k];
+        }
+        // P4-12j: the reference picture's GM model the header delta is written
+        // against (child_pcs->ref_global_motion[LAST]): the previous frame's
+        // applied model, or identity when the reference is a keyframe.
+        if (enc->prevGmWmtype != 0) {
+            frame.refGmWmtype[1] = enc->prevGmWmtype;
+            for (int k = 0; k < 6; ++k) frame.refGmWmmat[1][k] = enc->prevGmWmmat[k];
+        }
     }
     std::vector<const std::uint8_t*> tilePtrs;
     std::vector<std::uint32_t> tileSizes;
@@ -2673,6 +2768,11 @@ entUnits[p].data()
         if (hs.refresh_frame_mask & (1 << s))
             enc->dpbPictureNumber[s] = static_cast<std::uint64_t>(enc->frameIndex);
     copyReconToPrev(*reconY, *reconU, *reconV, &enc->prevY, &enc->prevU, &enc->prevV);
+    // P4-12j: the current source becomes the next frame's GM reference source,
+    // and this frame's applied model becomes the next frame's ref_global_motion.
+    enc->prevSrcY = srcY;
+    enc->prevGmWmtype = gmWmtype;
+    for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
     enc->frameIndex++;
     return tuSize;
 }

@@ -114,6 +114,14 @@ struct InterDecisionInput {
     std::uint8_t enableGm;
     const std::uint8_t* gmRefY;
     std::uint32_t gmRefStrideY;
+    // P4-12j: a frame-level GM model preset by the caller (wmtype 1..3 +
+    // wmmat[6], the set_global_motion_field model used by the frame header).
+    // A non-zero wmtype seeds the same state the in-driver estimation seeds
+    // (s.gmApplied / s.gmGlobal / the ppcs global_motion entry the GLOBALMV
+    // injector and fillClBlk read) instead of running estimateGlobalMotion;
+    // enableGm / gmRefY remain the in-driver estimation path. Zero = none.
+    std::int32_t gmPresetWmtype;
+    std::int32_t gmPresetWmmat[6];
     // P2-15: interpolation filter search at MDS0 (IFS_MDS0). enableIfs = 1
     // sets the frame-header interpolation_filter to SWITCHABLE (4), runs
     // interpolation_filter_search inside the l17 dispatcher for every

@@ -8543,6 +8543,37 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   failures in isolated output dirs. Full Release CTest 25/25 in
   279.09 s; full Debug ASan CTest 25/25 in 1111.27 s; GATE
   unchanged; FATE PASS 32 / FAIL 0.
+- Frame-level global motion for 8-bit 4:2:0/mono low-delay P (P4-12j)
+  (2026-12-31): production multi-tile low-delay P now runs the reference
+  ENC_MR gm_level 2 CORNERS estimation (enc_mode_config.c:2555-2572)
+  over current vs previous source on the square 2x2/4x4 grids
+  (128x128, 256x256). global_me: setGmControlsLevel2;
+  estimateGlobalMotion CORNERS buffers sized by num_frm_corners
+  (global_me.c:344-353, 371). inter_decision: InterDecisionInput.
+  gmPresetWmtype/gmPresetWmmat seeds GLOBALMV injection and the wm[0]
+  carrier. stream_writer: FrameConfig.refGmWmtype/refGmWmmat feeds
+  pcs->ref_global_motion (the write_global_motion delta predictor).
+  forced_inter_driver: LowDelayPEncoder prevSrcY/prevGm*; per-frame GM
+  preset per tile; frame header gm and refGm for LAST; F1FrameDecision
+  gmApplied/gmWmtype/gmWmmat; heap corners buffer (Release 1 MB stack).
+  Named deviation: 64x64 single-tile, 4:4:4/4:2:2, HBD and
+  non-square/non-power-of-two grids keep identity GM; ME-SAD level
+  gate uses the zero-motion frame SAD proxy. Tests: l6 P4-12j gm_level
+  2 controls + CORNERS estimation recover a frame translation; l19
+  P4-12j preset GM injects GLOBALMV at (-32,-16) and low-delay P
+  8-bit 4:2:0 estimates frame-level GM. RED: l6 C2039
+  setGmControlsLevel2; l19 C2039 gmPresetWmtype/gmPresetWmmat/
+  gmApplied/gmWmtype. GREEN: focused l6 1 case/18 assertions, l19 2
+  cases/9 assertions; full l6 578/578, 1,499,092; l19 59/59, 186,655;
+  l15 312/312, 31,611; CLI 79/79, 958,189; probe_ldp_gm.py 8 cases
+  ALL_OK (old = c518858 CLI: 128x128 translated 7,043 -> 6,527 B,
+  256x256 28,058 -> 25,901 B, mono 7,025 -> 6,506 B changed and both
+  decoders match recon; static 2,486 B, 4:4:4 25,748 B, 10-bit
+  18,230 B, 192x128 10,536 B, 128x256 14,119 B unchanged and decode);
+  fixed-qp probes ALL_OK; part-3 (936 cases, 503.9 s) and part-4
+  (1,392 cases, 755.1 s) matrix reruns 0 failures in isolated output
+  dirs. Full Release CTest 25/25 in 276.40 s; full Debug ASan CTest
+  25/25 in 1115.11 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

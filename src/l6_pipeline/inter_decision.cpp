@@ -4503,6 +4503,20 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
     std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
 
     runMeB64(s, in);
+    // P4-12j: a frame-level GM model from the caller (the production low-delay
+    // P multi-tile path estimates it once per frame over the whole frame).
+    // Seed the same state the in-driver estimateGlobalMotion block seeds
+    // (s.gmApplied / s.gmGlobal -> runInjection's s.gmMd, gmWmtype, icPcs and
+    // nsCtrls) so the GLOBALMV injection and the wm[0] carrier use it.
+    if (in.gmPresetWmtype != 0) {
+        s.gmApplied = 1;
+        s.gmGlobal = motion::amvp::WarpedMotionParams{};
+        s.gmGlobal.wmtype = (motion::amvp::TransformationType)in.gmPresetWmtype;
+        for (int k = 0; k < 6; ++k) s.gmGlobal.wmmat[k] = in.gmPresetWmmat[k];
+        s.gmWmtype[1] = in.gmPresetWmtype;
+        s.icPcs.gm_wmtype[1] = in.gmPresetWmtype;
+        s.nsCtrls.gmTypeRf0 = (l16_rdo::TransformationType)in.gmPresetWmtype;
+    }
     refineLeafMe(s, in);
     runInjection(s, in);
     if (s.refListMode == 1 && s.enableMaskedCompound != 0) prepareMaskedCompound(s, in);

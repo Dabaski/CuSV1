@@ -67,7 +67,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (P4-12g): one-pass CBR rate control now covers 10-bit and 12-bit sessions. `av1_gpu_enc_create` no longer refuses `bitrate != 0` when `bit_depth != 8`; the l15 pick entries (`pickKeyframeQindexCbr`, `pickPframeQindexAndLambdaCbr`) already take the session bit depth through their RC carriers and `lambdaAssign` (8/10/12-bit SAD lambda tables and rd-mult), so the keyframe and P-frame qindex picks were already bit-depth aware. In `emitLowDelayFrame` the HBD low-delay P path runs the 8-bit-downshifted proxy decision and re-ranks on the HBD planes; its 8-bit proxy `fullLambda` keeps the fixed-qp value `lowDelayPFullLambda(frameQIdx)` (the pick's MD lambda is consumed on the 8-bit path only), so an HBD CBR stream is byte-identical to the fixed-qp stream at the picked qindex, exactly like the fixed-qp path. CLI `--bitrate` help updated to 8/10/12-bit single-frame, all-intra multi-frame and low-delay P. P4-12e stays the design label for CRF (still refused: needs the TPL r0 state). Test: CLI `P4-12g: CLI --bitrate one-pass CBR 10-bit and 12-bit keyframe == --qp picked-q stream` (10-bit 128x128 4:2:0 and 12-bit 64x64 4:4:4, 1 Mbps == --qp 16 byte-identical) and `P4-12g: CLI --bitrate low-delay P 10-bit produces an RC-regulated stream` (4-frame 128x128 10-bit 4:2:0, gop 4, 1 Mbps accepted and differs from --qp 100); the old P4-12b refusal test drops the 10-bit refusal expectation. RED: both new cases failed on the pre-slice code (`test_cli.cpp` in the log: `(4666)` case `REQUIRE_EQ( runCli({... "--bitrate", "1000000"}), 0 )` values `REQUIRE_EQ( 4, 0 )`; `(4722)` low-delay P case same 4 vs 0), stderr `av1_gpu_cli: encode error: bitrate rate control is 8-bit only (P4-12b)`; 2 cases, 6 assertions, 2 failed (`red_hbd_cbr_behavior.log`). The tests were written as P4-12e and renamed P4-12g before commit (P4-12e is the CRF design label). GREEN: focused `P4-12g:*,P4-12b:*` 4 cases / 48,470 assertions; full CLI 76/76 cases, 958,142 assertions; full l19 57/57 cases, 186,646 assertions; full l6 577/577 cases, 1,499,074 assertions; `probe_hbd_cbr.py` 46 cases ALL_OK (24 keyframes across 8 HBD formats x 1/50/20 kbps; 18 low-delay P 4-frame cases across 8 formats; 4 all-intra multi-frame; every stream decoded by FFmpeg/libdav1d and libaom-av1 to the encoder recon; every 1 Mbps stream byte-identical to --qp 16; the 10-bit 4:2:0 keyframe at 50 kbps byte-identical to the picked --qp 93 stream; the 50 kbps low-delay P streams differ from both --qp 16 and --qp 100); 17 probes ALL_OK; proof-matrix part 3 (936 cases, 502.4 s) and part 4 (1,392 cases, 755.7 s) re-run with 0 failures. Full Release CTest 25/25 in 270.44 s; full Debug ASan CTest 25/25 in 1099.47 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 2026-12-31 update (P4-12h): one-pass CBR low-delay P now carries a stateful RC session across frames. The per-call pick entries rebuilt the RC state every frame, so the buffer level never saw the bits actually spent and the P-frame target was independent of the stream history; at 1 Mbps the 8-frame 128x128 8-bit ramp and the 8-frame 10-bit noise low-delay P streams were byte-identical to the fixed --qp 16 stream (44,022 B and 150,930 B). `l15_rc::CbrSession` (rc_wiring.h/.cpp) now holds the reference RATE_CONTROL / rc_cfg / ppcs state: `cbrSessionInit` runs the reference rc_init once with the resolved CBR config defaults (under/over_shoot_pct 25, enc_handle.c:4539-4549; buffer 600/600/1000 ms, enc_settings.c:981-983); `cbrSessionPickKeyframe` / `cbrSessionPickPframe` pick over the carried state (`calcPframeTargetSizeOnePassCbr` reads the carried `rc.bufferLevel`; the P pick still assigns the MD lambda over the same state); `cbrSessionPostEncode` runs the reference `postencodeUpdate` + `updateRcCounts` with the frame's actual coded bits (`out.size() * 8`). `av1_gpu_enc.cpp` seeds the session at create for low-delay P + bitrate (`cbrStateful`) and updates it after every emitted frame (keyframes included). Keyframe-only and all-intra CBR keep the stateless single keyframe pick; keyframe CBR streams are byte-identical old vs new in the probe. Fix-forwards in the same slice: the CRF create refusal message is restored to the P4-12e design label (the P4-12g label cleanup had renamed it to P4-12g; regression test `P4-12e: CRF create refusal names the P4-12e design label`), and the CLI help text is corrected for the landed surface (8/10/12-bit 4:2:0/mono/4:4:4/4:2:2; searched 4:4:4/4:2:2 and 10/12-bit low-delay P leaves; full deblock/CDEF/restoration coverage; power-of-two tile grids and the low-delay P 64x64 tile grid; the stateful CBR session). Test: new l15 `stateful CBR session carries the buffer level and q history across low-delay P frames` (the carried first P pick equals the stateless entry; after two 70,000-bit overshoots the next carried pick rises above the q16 floor; a fresh session keeps the floor) and new CLI `P4-12h: CLI --bitrate low-delay P CBR regulates away from the fixed-qp floor` (8-frame 10-bit noise and 8-frame 8-bit ramp at --gop 4 --bitrate 1000000 must differ from and be smaller than the --qp 16 stream). RED: l15 build `error C2039: 'CbrSession': is not a member of 'l15_rc'` (red_cbr_state_l15_build.log); CRF label test `why.find("P4-12e")` false and `why.find("P4-12g")` == 35 (red_cbr_state_behavior.log); CLI stateful test `CHECK( bw != q16 )` failed with 65,590 vs 65,590 B (10-bit noise 4f) and 21,998 vs 21,998 B (8-bit ramp 4f), and the final 8-frame fixtures on the old CLI measured old CBR == --qp 16 (10-bit noise 8f 150,930 B; 8-bit ramp 8f 44,022 B) (red_cbr_state_behavior.log). GREEN: focused P4-12e:CRF*,P4-12h:* 2 cases / 20 assertions; all rate-control CLI tests 6 cases / 48,490 assertions; full l15 311/311 cases, 31,606 assertions; full CLI 78/78 cases, 958,162 assertions; l19 57/57, 186,646; l6 577/577, 1,499,074; `probe_cbr_state.py` 47 cases ALL_OK (12 keyframe cases byte-identical old vs new; 27 low-delay P format x bitrate cases; 8 larger-8-frame/noise cases; both FFmpeg/libdav1d and libaom-av1 decode every new stream to the encoder recon); fixed-qp probes re-run; proof-matrix part 3 (936 cases, 525.5 s) and part 4 (1,392 cases, 784.3 s) re-run with 0 failures. Full Release CTest 25/25 in 279.17 s; full Debug ASan CTest 25/25 in 1114.19 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 2026-12-31 update (P4-12i): the reference CBR tuning knobs are now exposed through the C ABI and the CLI. `Av1GpuCfg` gains `undershoot_pct`, `overshoot_pct`, `max_intra_bitrate_pct` and `max_inter_bitrate_pct` (0 = unset -> the reference-resolved defaults 25 / 25 / 300 / 0; under/over_shoot_pct 25 from enc_handle.c:4539-4549, max_intra_bitrate_pct 300 and max_inter_bitrate_pct 0 from enc_settings.c:978-979; enc_settings.c:2264-2268 options). Create validates the ranges (under/overshoot 0..100, max-intra 0..1000, max-inter 0..100) and refuses tuning options when bitrate == 0 (CBR-only reference options); the resolved values thread through the l15 CBR builders, the stateless picks (`pickKeyframeQindexCbr`, `pickPframeQindexCbr`, `pickPframeQindexAndLambdaCbr` take four trailing tuning parameters) and the stateful session (`cbrSessionInit` stores them in its RcConfig). CLI adds `--undershoot-pct N`, `--overshoot-pct N`, `--max-intra-bitrate-pct N`, `--max-inter-bitrate-pct N` (usage error 2 outside the ranges, on non-integers, and when no --bitrate is active); the help text documents them. Defaults are unchanged: the probe reproduces the P4-12h baseline sizes and explicit reference-default values are byte-identical to the default runs (e.g. keyframe 10-bit 128x128 1 Mbps 6,654 B; low-delay P 420_10 4-frame ramp 1M/300k/50k 28,503 / 13,418 / 6,840 B; 420_8 ramp 300k/50k 16,976 / 6,972 B). Tests: new l15 `cbr tuning: max intra bitrate pct caps the keyframe target and moves the pick` (10-bit 128x128 1 Mbps: default q16, --max-intra-bitrate-pct 100 moves q above the floor; explicit 25/25/300/0 equals the default calls for the keyframe and P picks and lambda); new CLI `P4-12i: CLI --bitrate CBR tuning knobs and usage refusals` (keyframe 1M default vs --max-intra-bitrate-pct 100 differ and the capped stream is smaller; low-delay P 10-bit noise 8f 1M default vs --undershoot-pct 100 and --max-inter-bitrate-pct 50 differ; usage refusals 101/1001/101/abc/without --bitrate). RED: l15 build `error C2660: 'l15_rc::pickKeyframeQindexCbr': function does not take 12 arguments` (test_rc_wiring.cpp(267), (272)) and `pickPframeQindexAndLambdaCbr` does not take 14 arguments (279) (`red_cbr_tuning_l15_build.log`); CLI test `REQUIRE_EQ(runCli({... "--max-intra-bitrate-pct", "100"}), 0)` values 2 vs 0, stderr `av1_gpu_cli: unknown argument: --max-intra-bitrate-pct` (`red_cbr_tuning_behavior.log`). GREEN: focused P4-12i 1 case / 27 assertions; full l15 312/312 cases, 31,611 assertions; full CLI 79/79 cases, 958,189 assertions; l19 57/57, 186,646; l6 577/577, 1,499,074; `probe_cbr_tuning.py` 8 cases ALL_OK (decoder-verified with FFmpeg/libdav1d and libaom-av1); fixed-qp probes re-run; proof-matrix part 3 (936 cases, 514.7 s) and part 4 (1,392 cases, 769.2 s) re-run with 0 failures. Full Release CTest 25/25 in 279.09 s; full Debug ASan CTest 25/25 in 1111.27 s; GATE unchanged; FATE PASS 32 / FAIL 0.
-2026-12-31 latest measured: full Release CTest 25/25 in 279.09 s; full Debug ASan CTest 25/25 in 1111.27 s; FATE PASS 32 / FAIL 0; full l15 rc suite 312/312 cases, 31,611 assertions; full l19 encoder suite 57/57 cases, 186,646 assertions; `av1_cli_tests` 79/79 cases, 958,189 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the CBR tuning-knob code with isolated output directories).
+2026-12-31 update (P4-12j): frame-level global motion is wired into the production 8-bit 4:2:0/mono low-delay P multi-tile path (reference gm_level 2 for ENC_MR: CORNERS correspondence, search TRANSLATION..ROTZOOM, enc_mode_config.c:2555-2572; the reference estimates GM over the current source vs the reference picture's source input and writes the header differential against the reference picture's stored model, global_me.c:137-299, entropy_coding.c:3064-3097, pic_manager_process.c:831-833). global_me.h/.cpp: new `setGmControlsLevel2`; `estimateGlobalMotion` now sizes the correspondence and inlier buffers by `num_frm_corners` for CORNERS (was 64*b64TotalCount, which overflowed the heap on textured frames; reference global_me.c:344-353, 371) while the MV methods keep their 64-b64 sizing. inter_decision.h/.cpp: `InterDecisionInput` gains `gmPresetWmtype` / `gmPresetWmmat[6]`; a non-zero preset seeds the same state (gmApplied/gmGlobal, gmWmtype, icPcs, nsCtrls) the in-driver estimate seeds, so GLOBALMV injection and the wm[0] carrier use the frame model. stream_writer.h/.cpp: `FrameConfig` gains `refGmWmtype` / `refGmWmmat` and populates `pcs->ref_global_motion[1..7]` (write_global_motion's differential predictor). forced_inter_driver.cpp: `LowDelayPEncoder` keeps `prevSrcY` (previous source frame) and `prevGmWmtype/prevGmWmmat`; the 8-bit 4:2:0/mono P path estimates GM once per frame before the tile decisions (fast corner detect on the current source + estimateGlobalMotion over the full frame), passes the model as a preset to every tile decision, writes `frame.gmWmtype[1]/gmWmmat[1]` and `frame.refGmWmtype[1]/refGmWmmat[1]` (previous frame's model), and reports gmApplied/gmWmtype/gmWmmat on F1FrameDecision. Scope (named deviation): GM is applied on the square 2x2 and 4x4 tile grids (128x128, 256x256); the 64x64 no-filter single-tile path (golden-pinned), 4:4:4/4:2:2, HBD, and non-square / non-power-of-two grids (192x128, 128x256) keep the identity model; the ME-SAD level gate uses the zero-motion frame SAD as its total_me_sad proxy. Tests: l6 `P4-12j: gm_level 2 controls + CORNERS estimation recover a frame translation` (control set fields; 128x128 textured frame shifted (-4,-2) px yields numCorrespondences>0, applied=1, wmtype TRANSLATION, nonzero wmmat); l19 `P4-12j: a preset global-motion model injects a GLOBALMV candidate at the global MV` (mode 15 candidate at mv (-32,-16)); l19 `P4-12j: low-delay P 8-bit 4:2:0 estimates frame-level global motion` (128x128 shifted fixture: keyframe gmApplied=0; translated P frame gmApplied=1, gmWmtype=1). RED: l6 build `error C2039: 'setGmControlsLevel2': is not a member of 'pipeline'`; l19 build `error C2039: 'gmPresetWmtype': is not a member of 'pipeline::InterDecisionInput'`, `'gmPresetWmmat'`, `'gmApplied'/'gmWmtype': is not a member of 'l19_encoder::F1FrameDecision'` (`red_gm_build.log`, `red_gm_l19_build.log`). GREEN: focused l6 1 case / 18 assertions and l19 2 cases / 9 assertions; full l6 578/578 cases, 1,499,092 assertions; full l19 59/59, 186,655; l15 312/312, 31,611; CLI 79/79, 958,189; `probe_ldp_gm.py` 8 cases ALL_OK (old = CLI from c518858, `av1_gpu_cli_pre_gm.exe`): 128x128 and 256x256 translated 8-bit 4:2:0 and 128x128 mono translated change and both FFmpeg/libdav1d and libaom-av1 decode to the encoder recon (128x128 7,043 -> 6,527 B; 256x256 28,058 -> 25,901 B; mono 7,025 -> 6,506 B); static 128x128 (2,486 B), 4:4:4 (25,748 B), 10-bit 4:2:0 (18,230 B) and the out-of-scope 192x128 / 128x256 grids are byte-identical old vs new and decode; fixed-qp probes; proof-matrix part 3 (936 cases, 503.9 s) and part 4 (1,392 cases, 755.1 s) re-run with 0 failures. Full Release CTest 25/25 in 276.40 s; full Debug ASan CTest 25/25 in 1115.11 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+2026-12-31 latest measured: full Release CTest 25/25 in 276.40 s; full Debug ASan CTest 25/25 in 1115.11 s; FATE PASS 32 / FAIL 0; full l15 rc suite 312/312 cases, 31,611 assertions; full l19 encoder suite 59/59 cases, 186,655 assertions; `av1_cli_tests` 79/79 cases, 958,189 assertions; full l6 pipeline suite 578/578 cases, 1,499,092 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the global-motion code with isolated output directories).
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -3743,3 +3744,125 @@ cap" (0). Tuning options without `--bitrate` are refused at create/CLI rather
 than silently ignored. The CBR session/state deviations of P4-12h and the
 codec deviations of slices 1-10 are unchanged; CRF (P4-12e) stays refused and
 two-pass (P4-12f) stays deferred.
+
+
+## Frame-level global motion for 8-bit 4:2:0/mono low-delay P (P4-12j) (2026-12-31)
+
+The reference enables global motion for ENC_MR low-delay P at gm_level 2
+(svt_aom_derive_gm_level / svt_aom_set_gm_controls, enc_mode_config.c:2555-2572:
+CORNERS correspondence, search TRANSLATION..ROTZOOM, corners 2/4, match_sz 7,
+identity exit, pp enabled). CuSV1's production low-delay P decision ran with
+enableGm = 0, so GLOBALMV only ever carried the identity model. The CORNERS
+estimation path was already ported and tested (P2/A3); the missing pieces were
+the level-2 controls, the single-leaf preset plumbing, the CORNERS buffer
+sizing and the reference-picture GM delta in the header writer.
+
+- `src/l6_pipeline/global_me.h/.cpp`:
+  - new `setGmControlsLevel2` (reference case 2 fields).
+  - `estimateGlobalMotion`: the correspondence and inlier buffers are now sized
+    by `num_frm_corners` for the CORNERS method (reference global_me.c:344-353,
+    371); the MV methods keep the 64*b64TotalCount capacity. Before the fix
+    CORNERS on a textured 128x128 frame wrote past the 64*b64TotalCount buffer
+    (heap corruption / crash in the first test run).
+- `src/l6_pipeline/inter_decision.h/.cpp`: `InterDecisionInput` gains
+  `gmPresetWmtype` / `gmPresetWmmat[6]`; a non-zero model seeds the same state
+  the in-driver estimation seeds (gmApplied/gmGlobal -> runInjection's gmMd,
+  gmWmtype, icPcs, nsCtrls) before injection. GLOBALMV candidates then carry
+  the global MV / wm carrier and fillClBlk records wm[0].
+- `src/l8_bitstream/stream_writer.h/.cpp`: `FrameConfig` gains
+  `refGmWmtype[8]` / `refGmWmmat[8][6]`; `writeFrameHeader` populates
+  `pcs->ref_global_motion[1..7]`, the predictor write_global_motion uses when
+  primary_ref_frame != NONE (entropy_coding.c:3064-3097). Without it the
+  second P frame signalled a doubled delta on top of the reference picture's
+  stored model and decoded wrong.
+- `src/l19_encoder/forced_inter_driver.cpp`:
+  - `LowDelayPEncoder` adds `prevSrcY` (the previous input source frame, the
+    reference source GM compares against: global_me.c:137-299) and
+    `prevGmWmtype` / `prevGmWmmat` (the previous frame's applied model, the
+    reference picture's global_motion[LAST], pic_manager_process.c:831-833).
+  - `lowDelayPEncodeMultiTile`: for 8-bit 4:2:0/mono P frames on the supported
+    grid, run fast corner detection on the current source and
+    `estimateGlobalMotion` over the full frame (gm_level 2 controls, current
+    source vs previous source); pass the resulting field model as the preset
+    to every tile's `decideInterBlock64`; write `frame.gmWmtype[1]` /
+    `frame.gmWmmat[1]` and `frame.refGmWmtype[1]` / `frame.refGmWmmat[1]`;
+    report `gmApplied` / `gmWmtype` / `gmWmmat` on `F1FrameDecision`. Copy the
+    current source into `prevSrcY` and the applied model into `prevGm*` at the
+    end of the frame.
+  - The corners buffer is a heap vector: the Release CLI/test executables keep
+    the default 1 MB stack (the 32 MB /STACK option is ASan-only), and a 32 KB
+    stack array here overflowed the stack on the restoration P path.
+- Scope (named deviation): GM is applied on the square 2x2 and 4x4 tile grids
+  (128x128 and 256x256). The 64x64 no-filter single-tile path (pinned by the
+  committed `structural_f1_4frame.obu` golden), 4:4:4/4:2:2, HBD, and
+  non-square / non-power-of-two grids (192x128 3x2, 128x256 2x4) keep the
+  identity model. The probe measured GLOBALMV prediction mismatches on some
+  tiles of 192x128 (bottom-right tile) and 128x256 (second tile row); those
+  grids stay byte-identical to the pre-GM streams until the mismatch is
+  diagnosed. The ME-SAD level gate uses the zero-motion frame SAD as the
+  total_me_sad proxy (the per-tile ME distortion is not exposed); GM therefore
+  runs whenever the frame pair has motion signal.
+- Tests:
+  - l6 `P4-12j: gm_level 2 controls + CORNERS estimation recover a frame
+    translation`: pins the level-2 control fields; a 128x128 textured frame
+    shifted (-4,-2) px against its reference gives numCorrespondences > 0,
+    applied = 1, wmtype TRANSLATION and a nonzero wmmat.
+  - l19 `P4-12j: a preset global-motion model injects a GLOBALMV candidate at
+    the global MV`: the P2-14a TRANSLATION field model yields a mode-15
+    candidate at MV (-32,-16).
+  - l19 `P4-12j: low-delay P 8-bit 4:2:0 estimates frame-level global motion`:
+    128x128 shifted fixture through `lowDelayPEncodeFrame`: keyframe
+    gmApplied 0; translated P frame gmApplied 1, gmWmtype 1 (TRANSLATION).
+
+- RED:
+  - l6 build: `test_corners_wiring.cpp(153): error C2039: 'setGmControlsLevel2':
+    is not a member of 'pipeline'` (`red_gm_build.log`).
+  - l19 build: `test_forced_inter_driver.cpp(3023): error C2039:
+    'gmPresetWmtype': is not a member of 'pipeline::InterDecisionInput'`;
+    `(3025)` `'gmPresetWmmat'`; `(3089)/(3094)` `'gmApplied'` and `(3095)`
+    `'gmWmtype': is not a member of 'l19_encoder::F1FrameDecision'`
+    (`red_gm_l19_build.log`).
+- GREEN:
+  - Focused l6 `P4-12j:*` 1 case / 18 assertions (`green_gm_l6.log`); focused
+    l19 `P4-12j:*` 2 cases / 9 assertions (`green_gm_l19.log`).
+  - Full l6 578/578 cases, 1,499,092 assertions (`l6_after_gm.log`); full l19
+    59/59 cases, 186,655 assertions (`l19_after_gm.log`); l15 312/312, 31,611
+    (`l15_after_gm.log`); full CLI 79/79 cases, 958,189 assertions
+    (`cli_after_gm.log`), including the restoration low-delay P test that had
+    exposed the Release stack overflow.
+  - `probe_ldp_gm.py` 8 cases ALL_OK (`probe_ldp_gm.log`); old = CLI from
+    `c518858` (`av1_gpu_cli_pre_gm.exe`), new = current; every new stream
+    decodes with both FFmpeg/libdav1d and libaom-av1 to the encoder recon:
+    - 8-bit 4:2:0 128x128 4-frame translated noise: old 7,043 -> new 6,527 B
+      (changed, both decode); 256x256: 28,058 -> 25,901 B (changed, both
+      decode); 128x128 mono: 7,025 -> 6,506 B (changed, both decode).
+    - 128x128 static: 2,486 B unchanged; 4:4:4 128x128: 25,748 B unchanged;
+      10-bit 4:2:0: 18,230 B unchanged; 192x128 translated: 10,536 B unchanged;
+      128x256 translated: 14,119 B unchanged (out-of-scope grids keep identity
+      GM); all decode.
+  - Fixed-qp probes re-run ALL_OK (`probes_after_gm.log`).
+  - Proof-matrix part 3 (936 cases, 503.9 s) and part 4 (1,392 cases,
+    755.1 s) re-run on the new code in isolated `--out` directories: both
+    0 failures (`size3_all_gm2.log`, `size4_all_gm2.log`).
+  - Full Release CTest 25/25 in 276.40 s (`ctest_release_gm2.log`); full
+    Debug ASan CTest 25/25 in 1115.11 s (`ctest_asan_gm2.log`); GATE
+    unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_gm_build.log`,
+  `build/n2_ref_probe/red_gm_l19_build.log`,
+  `build/n2_ref_probe/green_gm_l6.log`,
+  `build/n2_ref_probe/green_gm_l19.log`,
+  `build/n2_ref_probe/probe_ldp_gm.log`,
+  `build/n2_ref_probe/size3_all_gm2.log`,
+  `build/n2_ref_probe/size4_all_gm2.log`.
+
+NAMED DEVIATION remaining: frame-level GM covers the 8-bit 4:2:0/mono
+low-delay P multi-tile path on the 2x2 and 4x4 square grids only; the
+64x64 single-tile path stays identity (golden-pinned), 4:4:4/4:2:2 and HBD
+stay identity, and non-square / non-power-of-two grids stay identity after
+the measured tile-prediction mismatches on 192x128 and 128x256. The ME-SAD
+level gate uses the zero-motion frame SAD proxy; only the reference source
+frame (not the reference recon) is kept for GM. The CBR session/tuning and
+codec deviations of slices 1-11 are unchanged; CRF (P4-12e) stays refused,
+two-pass (P4-12f) deferred.

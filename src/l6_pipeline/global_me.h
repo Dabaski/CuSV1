@@ -67,6 +67,12 @@ struct GmControls {
 // 480p-or-below MV_8x8 arm).
 void setGmControlsLevel4(GmControls* c, int allowHighPrecisionMv);
 
+// P4-12j: the reference gm_level 2 control set (enc_mode_config.c:2555-2572,
+// the ENC_MR low-delay P level): CORNERS correspondence (image-only, no ME
+// view needed), search TRANSLATION..ROTZOOM, identity exit, corners 2/4,
+// match_sz 7, params refinement 5 steps, GM_FULL, pp enabled.
+void setGmControlsLevel2(GmControls* c, int allowHighPrecisionMv);
+
 // The reference span is global_me.c:73-135 (the detection half, this slice)
 // and :41-60 (the fill, the landed slice 1). The fill writes ONLY the fields
 // the reference writes; skip_identity and allow_high_precision_mv (and any

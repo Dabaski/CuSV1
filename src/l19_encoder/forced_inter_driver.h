@@ -387,6 +387,11 @@ struct F1FrameDecision {
     std::int32_t mvY;
     std::uint32_t skip;
     std::uint32_t txDepth;
+    // P4-12j: the frame-level global-motion model applied to this P frame
+    // (0 = none; wmtype 1 TRANSLATION / 2 ROTZOOM; wmmat[6] the header model).
+    std::uint32_t gmApplied;
+    std::int32_t gmWmtype;
+    std::int32_t gmWmmat[6];
 };
 
 // P4-6 F1: the low-delay P session state (64x64 tile grid; 4:2:0/mono full-RD

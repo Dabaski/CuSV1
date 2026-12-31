@@ -401,6 +401,10 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     for (int r = 1; r <= 7; ++r) {
         pcs->global_motion[r].wmtype = (entropy::TransformationType)frame.gmWmtype[r];
         for (int k = 0; k < 6; ++k) pcs->global_motion[r].wmmat[k] = frame.gmWmmat[r][k];
+        // P4-12j: the reference picture's GM model the header delta is written
+        // against (write_global_motion, entropy_coding.c:3070-3073).
+        pcs->ref_global_motion[r].wmtype = (entropy::TransformationType)frame.refGmWmtype[r];
+        for (int k = 0; k < 6; ++k) pcs->ref_global_motion[r].wmmat[k] = frame.refGmWmmat[r][k];
     }
     entropy::HdrFrameHeader& fh = pcs->frm_hdr;
     fh.show_existing_frame = 0;
