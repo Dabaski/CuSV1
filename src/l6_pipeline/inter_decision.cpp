@@ -3806,7 +3806,7 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
 bool losslessTuBits(const std::int16_t res[16], const std::int16_t* scan4,
                     std::int32_t levels[16], l16_rdo::TxbEstimateCtx* tc,
                     std::uint8_t* levelsBuf, int levelsBufBytes, std::int8_t* coeffContexts,
-                    int plane, std::uint64_t* bitsOut) {
+                    int plane, std::uint64_t* bitsOut, bool* blockHasCoeffOut) {
     std::int32_t fwd[16];
     transforms::fwdFwht4x4(res, fwd, 4);
     std::int32_t buf[16];
@@ -3816,6 +3816,7 @@ bool losslessTuBits(const std::int16_t res[16], const std::int16_t* scan4,
     int eob = 0;
     for (int k = 0; k < 16; ++k)
         if (levels[scan4[k]] != 0) eob = k + 1;
+    if (eob > 0) *blockHasCoeffOut = true;
     std::memset(levelsBuf, 0, static_cast<std::size_t>(levelsBufBytes));
     std::memset(coeffContexts, 0, static_cast<std::size_t>(l16_rdo::kMaxTxSquare));
     l16_rdo::TxbCoeffBufs bufs{
@@ -3872,7 +3873,8 @@ bool estimateLosslessBits8(const InterDecisionCand& c, const InterRerankInput& i
                            const std::uint8_t* predY, const std::uint8_t* predU,
                            const std::uint8_t* predV,
                            const l16_rdo::MdRateEstimationContext& me,
-                           RerankScratch8* scratch, std::uint64_t* bitsOut) {
+                           RerankScratch8* scratch, std::uint64_t* bitsOut,
+                           bool* blockHasCoeffOut) {
     const int cw = in.chroma444 ? 64 : 32;
     const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
     std::int16_t scan4[16];
@@ -3880,6 +3882,7 @@ bool estimateLosslessBits8(const InterDecisionCand& c, const InterRerankInput& i
     l16_rdo::TxbEstimateCtx tc{};
     initLosslessTxbCtx(&tc, me, c.mode, scratch->levelsBuf, scratch->coeffContexts);
     std::uint64_t bits = 0;
+    bool hasCoeff = false;
     std::int16_t res[16];
     std::int32_t levels[16];
     for (int ty = 0; ty < 64; ty += 4) {
@@ -3892,7 +3895,7 @@ bool estimateLosslessBits8(const InterDecisionCand& c, const InterRerankInput& i
             std::uint64_t b = 0;
             losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
                            static_cast<int>(sizeof(scratch->levelsBuf)), scratch->coeffContexts,
-                           0, &b);
+                           0, &b, &hasCoeff);
             bits += b;
         }
     }
@@ -3910,12 +3913,13 @@ bool estimateLosslessBits8(const InterDecisionCand& c, const InterRerankInput& i
                 std::uint64_t b = 0;
                 losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
                                static_cast<int>(sizeof(scratch->levelsBuf)),
-                               scratch->coeffContexts, plane + 1, &b);
+                               scratch->coeffContexts, plane + 1, &b, &hasCoeff);
                 bits += b;
             }
         }
     }
     *bitsOut = bits;
+    *blockHasCoeffOut = hasCoeff;
     return true;
 }
 
@@ -3924,7 +3928,8 @@ bool estimateLosslessBitsHbd(const InterDecisionCand& c, const InterHbdRerankInp
                              const std::uint16_t* predY, const std::uint16_t* predU,
                              const std::uint16_t* predV,
                              const l16_rdo::MdRateEstimationContext& me,
-                             HbdRerankScratch* scratch, std::uint64_t* bitsOut) {
+                             HbdRerankScratch* scratch, std::uint64_t* bitsOut,
+                             bool* blockHasCoeffOut) {
     const int cw = in.chroma444 ? 64 : 32;
     const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
     const bool hasUv = !in.monochrome;
@@ -3933,6 +3938,7 @@ bool estimateLosslessBitsHbd(const InterDecisionCand& c, const InterHbdRerankInp
     l16_rdo::TxbEstimateCtx tc{};
     initLosslessTxbCtx(&tc, me, c.mode, scratch->levelsBuf, scratch->coeffContexts);
     std::uint64_t bits = 0;
+    bool hasCoeff = false;
     std::int16_t res[16];
     std::int32_t levels[16];
     for (int ty = 0; ty < 64; ty += 4) {
@@ -3945,7 +3951,7 @@ bool estimateLosslessBitsHbd(const InterDecisionCand& c, const InterHbdRerankInp
             std::uint64_t b = 0;
             losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
                            static_cast<int>(sizeof(scratch->levelsBuf)), scratch->coeffContexts,
-                           0, &b);
+                           0, &b, &hasCoeff);
             bits += b;
         }
     }
@@ -3964,13 +3970,14 @@ bool estimateLosslessBitsHbd(const InterDecisionCand& c, const InterHbdRerankInp
                     std::uint64_t b = 0;
                     losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
                                    static_cast<int>(sizeof(scratch->levelsBuf)),
-                                   scratch->coeffContexts, plane + 1, &b);
+                                   scratch->coeffContexts, plane + 1, &b, &hasCoeff);
                     bits += b;
                 }
             }
         }
     }
     *bitsOut = bits;
+    *blockHasCoeffOut = hasCoeff;
     return true;
 }
 
@@ -4021,14 +4028,17 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
         std::uint8_t skip = 0;
         std::uint8_t txDepth = 0;
         std::uint64_t coeffBitsOut = 0;
+        // Reference fullCost base components (rd_cost.c:1409-1417): both the
+        // lossy and the lossless qindex == 0 arms charge fastLumaRate +
+        // fastChromaRate plus skip_factor_bits[0][skip].
+        const std::uint64_t fastRate = static_cast<std::uint64_t>(c.fastLumaRate) +
+                                       static_cast<std::uint64_t>(c.fastChromaRate);
+        const std::uint64_t skipFacCoded =
+            static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][0]);
+        const std::uint64_t skipFacSkip =
+            static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][1]);
         if (lossy) {
             const int maxTxDepth = in.txSearch ? 1 : 0;
-            const std::uint64_t fastRate = static_cast<std::uint64_t>(c.fastLumaRate) +
-                                           static_cast<std::uint64_t>(c.fastChromaRate);
-            const std::uint64_t skipFacCoded =
-                static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][0]);
-            const std::uint64_t skipFacSkip =
-                static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][1]);
             std::uint64_t bestOptionCost = (std::uint64_t)~0;
             bool haveOption = false;
             for (int td = 0; td <= maxTxDepth; ++td) {
@@ -4089,16 +4099,31 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
             }
             if (!haveOption) continue;
         } else {
-            // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
-            // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
-            // The fullCost rate components apply to lossy qindex > 0 only.
+            // Lossless qindex == 0: exact reconstruction (SSE 0). Reference
+            // full_cost (rd_cost.c:1372, 1380-1415) still charges fastLumaRate +
+            // fastChromaRate plus skip_factor_bits; svt_aom_tx_size_bits
+            // (:1754-1755) returns 0 bits for a lossless segment. A coded
+            // residual takes the non-skip arm (the lossless-segment gate forbids
+            // skip over coded coefficients); a block whose WHT TUs all eob to
+            // zero has block_has_coeff == 0 and is signalled skip=1
+            // (mode_decision.c:3819, adaptive_mv_pred.c:1463) with the
+            // no-coefficient rate.
             std::uint64_t coeffBits = 0;
+            bool blockHasCoeff = false;
             if (!estimateLosslessBits8(c, in, scratch->predY, scratch->predU, scratch->predV,
-                                       rateTables->me, scratch.get(), &coeffBits))
+                                       rateTables->me, scratch.get(), &coeffBits,
+                                       &blockHasCoeff))
                 continue;
             sse = 0;
-            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
-            coeffBitsOut = coeffBits;
+            if (!blockHasCoeff) {
+                skip = 1;
+                rate = fastRate + skipFacSkip;
+                coeffBitsOut = 0;
+            } else {
+                skip = 0;
+                rate = fastRate + coeffBits + skipFacCoded;
+                coeffBitsOut = coeffBits;
+            }
         }
         const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
                                                          (std::int64_t)rate,
@@ -4173,14 +4198,14 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
         std::uint8_t skip = 0;
         std::uint8_t txDepth = 0;
         std::uint64_t coeffBitsOut = 0;
+        const std::uint64_t fastRate = static_cast<std::uint64_t>(c.fastLumaRate) +
+                                       static_cast<std::uint64_t>(c.fastChromaRate);
+        const std::uint64_t skipFacCoded =
+            static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][0]);
+        const std::uint64_t skipFacSkip =
+            static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][1]);
         if (lossy) {
             const int maxTxDepth = in.txSearch ? 1 : 0;
-            const std::uint64_t fastRate = static_cast<std::uint64_t>(c.fastLumaRate) +
-                                           static_cast<std::uint64_t>(c.fastChromaRate);
-            const std::uint64_t skipFacCoded =
-                static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][0]);
-            const std::uint64_t skipFacSkip =
-                static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][1]);
             std::uint64_t bestOptionCost = (std::uint64_t)~0;
             bool haveOption = false;
             for (int td = 0; td <= maxTxDepth; ++td) {
@@ -4246,16 +4271,30 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
             }
             if (!haveOption) continue;
         } else {
-            // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
-            // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
-            // The fullCost rate components apply to lossy qindex > 0 only.
+            // Lossless qindex == 0: exact reconstruction (SSE 0). Reference
+            // full_cost (rd_cost.c:1372, 1380-1415) still charges fastLumaRate +
+            // fastChromaRate plus skip_factor_bits; svt_aom_tx_size_bits
+            // (:1754-1755) returns 0 bits for a lossless segment. A coded
+            // residual takes the non-skip arm (the lossless-segment gate forbids
+            // skip over coded coefficients); a block whose WHT TUs all eob to
+            // zero has block_has_coeff == 0 and is signalled skip=1
+            // (mode_decision.c:3819, adaptive_mv_pred.c:1463) with the
+            // no-coefficient rate.
             std::uint64_t coeffBits = 0;
+            bool blockHasCoeff = false;
             if (!estimateLosslessBitsHbd(c, in, predY, predU, predV, rateTables->me,
-                                         scratch.get(), &coeffBits))
+                                         scratch.get(), &coeffBits, &blockHasCoeff))
                 continue;
             sse = 0;
-            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
-            coeffBitsOut = coeffBits;
+            if (!blockHasCoeff) {
+                skip = 1;
+                rate = fastRate + skipFacSkip;
+                coeffBitsOut = 0;
+            } else {
+                skip = 0;
+                rate = fastRate + coeffBits + skipFacCoded;
+                coeffBitsOut = coeffBits;
+            }
         }
         const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
                                                          (std::int64_t)rate,

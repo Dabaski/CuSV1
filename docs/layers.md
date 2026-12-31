@@ -8398,6 +8398,48 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   757.7 s) matrix reruns 0 failures in isolated output dirs.
   Full Release CTest 25/25 in 268.75 s; full Debug ASan CTest
   25/25 in 1078.63 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- Lossless low-delay P fullCost lossless rate arms and skip=1 for
+  zero-coefficient blocks (steering item 3, slice 8) (2026-12-31):
+  reference svt_aom_full_cost (rd_cost.c:1372, 1409-1417) charges
+  fastLumaRate + fastChromaRate + skip_factor_bits at lossless as
+  well (svt_aom_tx_size_bits :1754-1755 returns 0 for a lossless
+  segment); the skip comparison is gated on
+  !svt_av1_is_lossless_segment and mode_decision.c:3819 /
+  adaptive_mv_pred.c:1463 set block_mi.skip = !block_has_coeff.
+  inter_decision.cpp: losslessTuBits reports whether any WHT TU
+  has a non-zero level; estimateLosslessBits8 /
+  estimateLosslessBitsHbd return blockHasCoeff; both re-rank
+  lossless arms price a coded residual at fastLumaRate +
+  fastChromaRate + coefficient bits + skipFacBits[0][0] (skip=0)
+  and a zero-coefficient block at fastLumaRate + fastChromaRate +
+  skipFacBits[0][1] (skip=1, coefficient bits dropped; sse 0;
+  tx depth 0). pipeline.cpp: lossless emission honours skip=1:
+  encodeFrameInterQ (8-bit 4:2:0/mono) no longer forces
+  carrySkip = 0 at qindex 0 and runs its WHT loops only when
+  carrySkip == 0; encodeHbd10InterLeaf (HBD 4:2:0/mono),
+  encodeFrameInterZeroMvChromaQ and
+  encodeFrameInterZeroMvChromaHbd10Q (4:4:4/4:2:2) use skip =
+  block_mi.skip != 0 for all qindex and run the WHT loops only
+  when !skip, leaving recon = prediction. Tests: lossless
+  low-delay P zero-residual P frame is coded as skip (8-bit
+  4:4:4/4:2:2 and 4:2:0/mono; 10/12-bit 4:2:0/mono and
+  4:4:4/4:2:2; skip == 1, recon == source); the two lossless WHT
+  oracle tests now assert the fullCost lossless arms. RED:
+  CHECK(d1.skip == 1u) values 0==1 for all ten 4:4:4/4:2:2 and
+  HBD 4:2:0/mono cases (red_lossless_skip_behavior.log); 8-bit
+  4:2:0/mono already reported skip=1 from the 8-bit full-RD path
+  but its emitter forced skip=0. GREEN: full l19 57/57 cases,
+  186,646 assertions; l6 577/577, 1,499,074; CLI 74/74, 951,267;
+  probe_lossless_skip.py 22 static lossless cases ALL_OK (both
+  decoders, recon == source; all 22 streams changed: P-frame
+  bytes 18 -> 15 for HBD and 8-bit 4:4:4/4:2:2, 16 -> 15 for 8-bit
+  4:2:0/mono, e.g. 444_8 checker 8,701 -> 8,698, 420_10 ramp
+  2,820 -> 2,817, mono_8 checker 3,377 -> 3,376) plus 6 moving
+  lossless controls byte-identical; 17 probes ALL_OK; part-3
+  (936 cases, 508.3 s) and part-4 (1,392 cases, 759.1 s) matrix
+  reruns 0 failures in isolated output dirs. Full Release CTest
+  25/25 in 268.40 s; full Debug ASan CTest 25/25 in 1075.07 s;
+  GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

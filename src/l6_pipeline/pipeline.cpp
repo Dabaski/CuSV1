@@ -5138,10 +5138,11 @@ static bool encodeHbd10InterLeaf(
     cl::ClBlk blk = *searchedDecision;
     // Steering item 1: the 4:2:0/mono HBD low-delay P leaf honors the HBD
     // skip and TX-depth decisions (chooseInterHbdCandidate with skipSearch /
-    // txSearch): lossy blocks emit skip=1, or a TX_64X64 (depth 0) / four
-    // TX_32X32 (depth 1) luma residual; lossless (qindex == 0) and the
-    // 4:4:4/4:2:2 leaf keep skip=0 and tx_depth=0.
-    const bool skip = qindex != 0 && searchedDecision->block_mi.skip != 0;
+    // txSearch): skip=1 blocks (lossy or the lossless fullCost no-coeff arm)
+    // write no coefficients and recon stays the prediction; a coded residual
+    // emits skip=0 with a TX_64X64 (depth 0) / four TX_32X32 (depth 1) luma
+    // residual, and lossless qindex == 0 keeps tx_depth=0 (4x4 WHT TUs).
+    const bool skip = searchedDecision->block_mi.skip != 0;
     const int txDepth =
         (!skip && qindex != 0 && searchedDecision->block_mi.tx_depth == 1) ? 1 : 0;
     blk.block_mi.skip = skip ? 1 : 0;
@@ -5204,27 +5205,29 @@ static bool encodeHbd10InterLeaf(
         (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1,
         skip ? 1 : 0);
     if (qindex == 0) {
-        std::int16_t scan4[16];
-        transforms::defaultScan4x4(scan4);
-        for (int ty = 0; ty < 64; ty += 4)
-            for (int tx = 0; tx < 64; tx += 4)
-                emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
-                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA,
-                                           naY, 16, 16, w, fc, scan4, bd);
-        if (!monochrome) {
-            for (int comp = 0; comp < 2; ++comp) {
-                const std::uint16_t* csrc = comp ?
+        if (!skip) {
+            std::int16_t scan4[16];
+            transforms::defaultScan4x4(scan4);
+            for (int ty = 0; ty < 64; ty += 4)
+                for (int tx = 0; tx < 64; tx += 4)
+                    emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
+                                               entropy::BLOCK_64X64, entropy::COMPONENT_LUMA,
+                                               naY, 16, 16, w, fc, scan4, bd);
+            if (!monochrome) {
+                for (int comp = 0; comp < 2; ++comp) {
+                    const std::uint16_t* csrc = comp ?
 srcV : srcU;
-                std::uint16_t* crecon = comp ?
+                    std::uint16_t* crecon = comp ?
 reconV : reconU;
-                entropy::DcSignLevelCoeffNa* cna = comp ?
+                    entropy::DcSignLevelCoeffNa* cna = comp ?
 naV : naU;
-                for (int ty = 0; ty < 32; ty += 4)
-                    for (int tx = 0; tx < 32; tx += 4)
-                        emitHbdLosslessInter4x4TU(csrc, 32, crecon, 32, tx, ty, ty / 4,
-                                                   tx / 4, entropy::BLOCK_32X32,
-                                                   entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
-                                                   scan4, bd);
+                    for (int ty = 0; ty < 32; ty += 4)
+                        for (int tx = 0; tx < 32; tx += 4)
+                            emitHbdLosslessInter4x4TU(csrc, 32, crecon, 32, tx, ty, ty / 4,
+                                                       tx / 4, entropy::BLOCK_32X32,
+                                                       entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
+                                                       scan4, bd);
+                }
             }
         }
         entropy::odEcStopEncode(w);
@@ -5450,9 +5453,10 @@ void encodeFrameInterZeroMvChromaQ(
     w->pos = 0;
     const bool searched = searchedDecision != nullptr && interPredictionFn != nullptr;
     // Steering item 3: the 8-bit 4:4:4/4:2:2 leaf honors the skip decision
-    // (chooseInterCandidate with skipSearch); lossless qindex == 0 always
-    // codes the 4x4 WHT residual chain with skip=0.
-    const bool skip = qindex != 0 && searched && searchedDecision->block_mi.skip != 0;
+    // (chooseInterCandidate with skipSearch / the lossless fullCost no-coeff
+    // arm); a lossless skip=1 block writes no WHT coefficients and recon stays
+    // the prediction.
+    const bool skip = searched && searchedDecision->block_mi.skip != 0;
     // TX depth 0 (one TX_64X64 luma TU) or depth 1 (four TX_32X32 luma TUs), the
     // depths chooseInterCandidate's txSearch evaluates for this leaf.
     const int txDepth =
@@ -5503,23 +5507,25 @@ void encodeFrameInterZeroMvChromaQ(
     transforms::defaultScan32x32(lscan);
     transforms::defaultScan4x4(scan4);
     if (qindex == 0) {
-        for (int ty = 0; ty < 64; ty += 4)
-            for (int tx = 0; tx < 64; tx += 4)
-                emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
-                                       entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
-                                       16, 16, w, fc, qindex, scan4);
-        const entropy::BlockSize cbs =
-            chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
-        const int planeMiCols = cw / 4, planeMiRows = ch / 4;
-        for (int comp = 0; comp < 2; ++comp) {
-            const pixels::Plane& csrc = comp ? srcV : srcU;
-            pixels::Plane& crecon = comp ? reconV : reconU;
-            entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
-            for (int ty = 0; ty < ch; ty += 4)
-                for (int tx = 0; tx < cw; tx += 4)
-                    emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4, cbs,
-                                           entropy::COMPONENT_CHROMA, cna, planeMiCols,
-                                           planeMiRows, w, fc, qindex, scan4);
+        if (!skip) {
+            for (int ty = 0; ty < 64; ty += 4)
+                for (int tx = 0; tx < 64; tx += 4)
+                    emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
+                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
+                                           16, 16, w, fc, qindex, scan4);
+            const entropy::BlockSize cbs =
+                chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
+            const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+            for (int comp = 0; comp < 2; ++comp) {
+                const pixels::Plane& csrc = comp ? srcV : srcU;
+                pixels::Plane& crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+                for (int ty = 0; ty < ch; ty += 4)
+                    for (int tx = 0; tx < cw; tx += 4)
+                        emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4, cbs,
+                                               entropy::COMPONENT_CHROMA, cna, planeMiCols,
+                                               planeMiRows, w, fc, qindex, scan4);
+            }
         }
     } else if (!skip) {
         transforms::QuantTables qt;
@@ -5651,9 +5657,10 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     const std::uint32_t rSV = refStrideV != 0 ? refStrideV : static_cast<std::uint32_t>(uvW);
     const bool searched = searchedDecision != nullptr && interPredictionFn != nullptr;
     // Steering item 1/3: the HBD 4:4:4/4:2:2 leaf honors the HBD skip decision
-    // (chooseInterHbdCandidate with skipSearch); lossless qindex == 0 always
-    // codes the 4x4 WHT residual chain with skip=0.
-    const bool skip = qindex != 0 && searched && searchedDecision->block_mi.skip != 0;
+    // (chooseInterHbdCandidate with skipSearch / the lossless fullCost
+    // no-coeff arm); a lossless skip=1 block writes no WHT coefficients and
+    // recon stays the prediction.
+    const bool skip = searched && searchedDecision->block_mi.skip != 0;
     // TX depth 0 (one TX_64X64 luma TU) or depth 1 (four TX_32X32 luma TUs), the
     // depths chooseInterHbdCandidate's txSearch evaluates for this leaf.
     const int txDepth =
@@ -5706,25 +5713,27 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     transforms::QuantTables qt;
     transforms::buildQuantTablesBd(qindex, bd, qt);
     if (qindex == 0) {
-        for (int ty = 0; ty < 64; ty += 4)
-            for (int tx = 0; tx < 64; tx += 4)
-                emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
-                                           entropy::BLOCK_64X64,
-                                           entropy::COMPONENT_LUMA, naY, 16, 16, w, fc,
-                                           scan4, bd);
-        const entropy::BlockSize cbs =
-            chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
-        const int planeMiCols = cw / 4, planeMiRows = ch / 4;
-        for (int comp = 0; comp < 2; ++comp) {
-            const std::uint16_t* csrc = comp ? srcV : srcU;
-            std::uint16_t* crecon = comp ? reconV : reconU;
-            entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
-            for (int ty = 0; ty < ch; ty += 4)
-                for (int tx = 0; tx < cw; tx += 4)
-                    emitHbdLosslessInter4x4TU(csrc, cw, crecon, cw, tx, ty, ty / 4,
-                                               tx / 4, cbs, entropy::COMPONENT_CHROMA,
-                                               cna, planeMiCols, planeMiRows, w, fc,
+        if (!skip) {
+            for (int ty = 0; ty < 64; ty += 4)
+                for (int tx = 0; tx < 64; tx += 4)
+                    emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
+                                               entropy::BLOCK_64X64,
+                                               entropy::COMPONENT_LUMA, naY, 16, 16, w, fc,
                                                scan4, bd);
+            const entropy::BlockSize cbs =
+                chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
+            const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+                for (int ty = 0; ty < ch; ty += 4)
+                    for (int tx = 0; tx < cw; tx += 4)
+                        emitHbdLosslessInter4x4TU(csrc, cw, crecon, cw, tx, ty, ty / 4,
+                                                   tx / 4, cbs, entropy::COMPONENT_CHROMA,
+                                                   cna, planeMiCols, planeMiRows, w, fc,
+                                                   scan4, bd);
+            }
         }
     } else if (!skip) {
         if (txDepth == 0) {
@@ -6187,7 +6196,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     }
 
     // ---- the decoder-order symbol block, then the three coefficient chains ----
-    if (qindex == 0) carrySkip = 0;
+    // Lossless blocks follow the same reference skip rule as lossy blocks
+    // (mode_decision.c:3819: block_mi.skip = !block_has_coeff; the lossless
+    // gate only forbids skipping a coded residual): carrySkip rides the symbol
+    // writer and a lossless skip=1 block writes no WHT coefficients.
     if (w && fc) {
         // CDEF-4d R9: the restoration block of svt_aom_write_modes_sb
         // (entropy_coding.c:5440-:5463) runs per top-level SB BEFORE the
@@ -6217,23 +6229,25 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             writeForcedInterLeafSymbols(w, fc);
         }
         if (qindex == 0) {
-            for (int ty = 0; ty < 64; ty += 4)
-                for (int tx = 0; tx < 64; tx += 4)
-                    emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
-                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
-                                           16, 16, w, fc, qindex, lscan4);
-            if (!monochrome) {
-            for (int comp = 0; comp < 2; ++comp) {
-                const pixels::Plane& csrc = comp ? srcV : srcU;
-                pixels::Plane& crecon = comp ? reconV : reconU;
-                entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
-                for (int ty = 0; ty < 32; ty += 4)
-                    for (int tx = 0; tx < 32; tx += 4)
-                        emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4,
-                                               entropy::BLOCK_32X32,
-                                               entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
-                                               qindex, lscan4);
-            }
+            if (carrySkip == 0) {
+                for (int ty = 0; ty < 64; ty += 4)
+                    for (int tx = 0; tx < 64; tx += 4)
+                        emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
+                                               entropy::BLOCK_64X64, entropy::COMPONENT_LUMA,
+                                               naY, 16, 16, w, fc, qindex, lscan4);
+                if (!monochrome) {
+                    for (int comp = 0; comp < 2; ++comp) {
+                        const pixels::Plane& csrc = comp ? srcV : srcU;
+                        pixels::Plane& crecon = comp ? reconV : reconU;
+                        entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+                        for (int ty = 0; ty < 32; ty += 4)
+                            for (int tx = 0; tx < 32; tx += 4)
+                                emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4,
+                                                       entropy::BLOCK_32X32,
+                                                       entropy::COMPONENT_CHROMA, cna, 8, 8, w,
+                                                       fc, qindex, lscan4);
+                    }
+                }
             }
             if (w) entropy::odEcStopEncode(w);
             if (keepCdfState) interCdfEndCarryFrame();

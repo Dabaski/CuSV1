@@ -364,10 +364,15 @@ struct InterHbdRerankResult {
 // candHbdSkip records the choice. With in.txSearch set, each candidate also
 // evaluates TX depth 1 (four TX_32X32 luma TUs) against depth 0 (one
 // TX_64X64) at HBD (each depth's rate includes its own TX-size bits) and
-// candHbdTxDepth records the cheaper depth. Lossless qindex == 0 keeps the
-// real-plane WHT coefficient-bit model. Returns the chosen index, or
-// kInterDecisionMaxCands when nothing could be evaluated (the caller then
-// keeps its 8-bit decision).
+// candHbdTxDepth records the cheaper depth. Lossless qindex == 0 uses the
+// real-plane 4x4 WHT coefficient bits with the same fullCost rate arms: a
+// coded residual costs fastLumaRate + fastChromaRate + coefficient bits +
+// skipFacBits[0][0] (TX-size bits are 0 at lossless; the lossless-segment gate
+// forbids skipping a coded residual) and a block whose WHT TUs all eob to zero
+// costs fastLumaRate + fastChromaRate + skipFacBits[0][1] with skip=1 (then
+// the leaf emits skip=1 and recon stays the prediction). Returns the chosen
+// index, or kInterDecisionMaxCands when nothing could be evaluated (the
+// caller then keeps its 8-bit decision).
 std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                       const InterHbdRerankInput& in,
                                       InterHbdRerankResult* out = nullptr);
@@ -443,9 +448,15 @@ struct InterRerankResult {
 // when strictly cheaper. With in.txSearch the lossy path also scores luma TX
 // depth 1 (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) and keeps the
 // cheaper RDCOST option (candTxDepth; skip always reports depth 0). Lossless
-// qindex == 0 keeps the real-plane WHT coefficient-bit model and depth 0.
-// Returns the chosen index, or kInterDecisionMaxCands when nothing could be
-// evaluated (the caller then keeps its proxy decision).
+// qindex == 0 uses the real-plane 4x4 WHT coefficient bits with the same
+// fullCost rate arms: a coded residual costs fastLumaRate + fastChromaRate +
+// coefficient bits + skipFacBits[0][0] (TX-size bits are 0 at lossless; the
+// lossless-segment gate forbids skipping a coded residual) and a block whose
+// WHT TUs all eob to zero costs fastLumaRate + fastChromaRate +
+// skipFacBits[0][1] with skip=1 (then the leaf emits skip=1 and recon stays
+// the prediction); depth stays 0. Returns the chosen index, or
+// kInterDecisionMaxCands when nothing could be evaluated (the caller then
+// keeps its proxy decision).
 std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
                                    const InterRerankInput& in,
                                    InterRerankResult* out = nullptr);

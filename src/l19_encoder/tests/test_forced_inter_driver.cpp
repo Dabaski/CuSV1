@@ -1686,6 +1686,186 @@ TEST_CASE("8-bit 4:4:4/4:2:2 low-delay P: zero-residual P frame is coded as skip
     }
 }
 
+// Reference full_cost (rd_cost.c:1372, 1380-1415, :1754-1755) plus
+// mode_decision.c:3819 / adaptive_mv_pred.c:1463: at lossless qindex == 0 a
+// coded residual is never signalled skip (the lossless-segment gate), while a
+// block with no coefficients is signalled skip=1 with no coefficient symbols
+// and reconstruction = prediction. A P frame identical to its reference has
+// zero residual, so the lossless low-delay P leaf must emit skip=1 with
+// recon == source, and its re-rank prices the block with the fullCost
+// no-coefficient rate (fastLumaRate + fastChromaRate + skipFacBits[0][1]).
+TEST_CASE("lossless low-delay P: zero-residual P frame is coded as skip") {
+    // 8-bit 4:4:4 / 4:2:2: chooseInterCandidate lossless re-rank.
+    for (int f422 : {0, 1}) {
+        const int w = 64, h = 64;
+        const int cw = f422 ? 32 : 64, ch = 64;
+        const std::uint8_t value = 128;
+        pixels::Plane srcY(w, h, 8), srcU(cw, ch, 8), srcV(cw, ch, 8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY.at(x, y) = value;
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU.at(x, y) = value;
+                srcV.at(x, y) = value;
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, w, h, false, false, false, false, f422 ? false : true, f422 ? true : false, 8);
+        CAPTURE(f422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20);
+        pixels::Plane recY(w, h, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d0{};
+        const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY, srcU, srcV, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY, &recU,
+            &recV, &d0, 0, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu0 > 0u);
+        pixels::Plane srcY2(w, h, 8), srcU2(cw, ch, 8), srcV2(cw, ch, 8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY2.at(x, y) = recY.at(x, y);
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU2.at(x, y) = recU.at(x, y);
+                srcV2.at(x, y) = recV.at(x, y);
+            }
+        l19_encoder::F1FrameDecision d1{};
+        const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY2, srcU2, srcV2, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY,
+            &recU, &recV, &d1, 0, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu1 > 0u);
+        CHECK(d1.skip == 1u);
+        bool reconOk = true;
+        for (int y = 0; y < h && reconOk; ++y)
+            for (int x = 0; x < w; ++x)
+                if (recY.at(x, y) != srcY2.at(x, y)) reconOk = false;
+        CHECK(reconOk);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+    // 8-bit 4:2:0 / monochrome: the 8-bit full-RD searched path.
+    for (int mono : {0, 1}) {
+        const int w = 64, h = 64;
+        const int cw = 32, ch = 32;  // geometry check requires 32x32 chroma planes
+        const std::uint8_t value = 128;
+        pixels::Plane srcY(w, h, 8), srcU(cw, ch, 8), srcV(cw, ch, 8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY.at(x, y) = value;
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU.at(x, y) = value;
+                srcV.at(x, y) = value;
+            }
+        l19_encoder::LowDelayPEncoder* enc =
+            l19_encoder::lowDelayPCreate(4, false, w, h, mono != 0, false, false, false, false, false, 8);
+        CAPTURE(mono);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20);
+        pixels::Plane recY(w, h, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d0{};
+        const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY, srcU, srcV, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY, &recU,
+            &recV, &d0, 0, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu0 > 0u);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY.at(x, y) = recY.at(x, y);
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU.at(x, y) = recU.at(x, y);
+                srcV.at(x, y) = recV.at(x, y);
+            }
+        l19_encoder::F1FrameDecision d1{};
+        const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY, srcU, srcV, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY, &recU,
+            &recV, &d1, 0, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu1 > 0u);
+        CHECK(d1.skip == 1u);
+        bool reconOk = true;
+        for (int y = 0; y < h && reconOk; ++y)
+            for (int x = 0; x < w; ++x)
+                if (recY.at(x, y) != srcY.at(x, y)) reconOk = false;
+        CHECK(reconOk);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+    // 10/12-bit 4:2:0 / monochrome and 4:4:4 / 4:2:2: chooseInterHbdCandidate.
+    for (int bd : {10, 12}) {
+        const int factor = 1 << (bd - 10);
+        const std::uint16_t value = static_cast<std::uint16_t>(512 * factor);
+        for (int f422 : {0, 1}) {
+            const int w = 64, h = 64;
+            const int cw = f422 ? 32 : 64, ch = 64;
+            std::vector<std::uint16_t> srcY((std::size_t)w * h, value);
+            std::vector<std::uint16_t> srcU((std::size_t)cw * ch, value);
+            std::vector<std::uint16_t> srcV((std::size_t)cw * ch, value);
+            l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+                4, false, w, h, false, true, false, false, f422 ? false : true, f422 ? true : false,
+                bd);
+            CAPTURE(bd);
+            CAPTURE(f422);
+            REQUIRE(enc != nullptr);
+            std::vector<std::uint8_t> dst(1u << 20);
+            std::vector<std::uint16_t> recY((std::size_t)w * h, 0);
+            std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
+            std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
+            l19_encoder::F1FrameDecision d0{};
+            const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY.data(), srcU.data(), srcV.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d0, 0, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu0 > 0u);
+            const std::vector<std::uint16_t> srcY2 = recY;
+            const std::vector<std::uint16_t> srcU2 = recU;
+            const std::vector<std::uint16_t> srcV2 = recV;
+            l19_encoder::F1FrameDecision d1{};
+            const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY2.data(), srcU2.data(), srcV2.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d1, 0, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu1 > 0u);
+            CHECK(d1.skip == 1u);
+            CHECK(recY == srcY2);
+            CHECK(recU == srcU2);
+            CHECK(recV == srcV2);
+            l19_encoder::lowDelayPDestroy(enc);
+        }
+        for (int mono : {0, 1}) {
+            const int w = 64, h = 64;
+            const int cw = 32, ch = 32;  // geometry check requires 32x32 chroma planes
+            std::vector<std::uint16_t> srcY((std::size_t)w * h, value);
+            std::vector<std::uint16_t> srcU((std::size_t)cw * ch, value);
+            std::vector<std::uint16_t> srcV((std::size_t)cw * ch, value);
+            l19_encoder::LowDelayPEncoder* enc =
+                l19_encoder::lowDelayPCreate(4, false, w, h, mono != 0, true, false, false, false, false, bd);
+            CAPTURE(bd);
+            CAPTURE(mono);
+            REQUIRE(enc != nullptr);
+            std::vector<std::uint8_t> dst(1u << 20);
+            std::vector<std::uint16_t> recY((std::size_t)w * h, 0);
+            std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
+            std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
+            l19_encoder::F1FrameDecision d0{};
+            const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY.data(), srcU.data(), srcV.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d0, 0, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu0 > 0u);
+            const std::vector<std::uint16_t> srcY2 = recY;
+            const std::vector<std::uint16_t> srcU2 = recU;
+            const std::vector<std::uint16_t> srcV2 = recV;
+            l19_encoder::F1FrameDecision d1{};
+            const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY2.data(), srcU2.data(), srcV2.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d1, 0, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu1 > 0u);
+            CHECK(d1.skip == 1u);
+            CHECK(recY == srcY2);
+            if (!mono) {
+                CHECK(recU == srcU2);
+                CHECK(recV == srcV2);
+            }
+            l19_encoder::lowDelayPDestroy(enc);
+        }
+    }
+}
+
 // Steering item 1/3: the HBD 4:4:4/4:2:2 low-delay P leaf uses the HBD TX-depth
 // decision from chooseInterHbdCandidate. A P frame whose residual is a 64x64
 // checkerboard has its energy at the Nyquist corner, which the compacted 32x32
@@ -2164,10 +2344,15 @@ TEST_CASE("8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-pla
         const std::vector<std::uint8_t> padU = makeBytePaddedRef(refU, cw, ch, 16, &strideC);
         const std::vector<std::uint8_t> padV = makeBytePaddedRef(refV, cw, ch, 16, &strideC);
         const auto oracle = std::make_unique<LosslessBitOracle>();
-        // Lossless recon is exact (SSE 0). The rate is the candidate's luma
-        // symbol rate plus the real-plane WHT coefficient bits of every 4x4 TU:
-        // candidate 0 keeps the zero-MV copy (chroma residual), candidate 1
-        // predicts src exactly (zero residual on all planes).
+        // Lossless recon is exact (SSE 0). Reference full_cost still charges
+        // fastLumaRate + fastChromaRate plus skipFacBits (rd_cost.c:1372,
+        // 1409-1417; svt_aom_tx_size_bits returns 0 at lossless): candidate 0
+        // keeps the zero-MV copy (chroma residual -> coded arm, skip=0, rate =
+        // fastLumaRate + fastChromaRate + WHT bits + skipFacBits[0][0]);
+        // candidate 1 predicts src exactly (every WHT TU eobs to zero ->
+        // block_has_coeff 0 -> skip=1, rate = fastLumaRate + fastChromaRate +
+        // skipFacBits[0][1], no coefficient bits: the per-TU txb-skip estimate
+        // bits1 is not coded and is dropped by the no-coefficient arm).
         const std::uint64_t bitsY = oracle->plane8(srcY.data(), 64, refYv.data(), 64, 64, 64, 0);
         const std::uint64_t bits0 = bitsY + oracle->plane8(srcU.data(), cw, refU.data(), cw, cw, ch, 1) +
                                     oracle->plane8(srcV.data(), cw, refV.data(), cw, cw, ch, 2);
@@ -2177,6 +2362,12 @@ TEST_CASE("8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-pla
         tr.numCands = 2;
         tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
         tr.cands[1] = makeHbdCand(15 /* NEWMV */, mvX, 0, 1000, 2000);
+        tr.cands[0].fastChromaRate = 37;
+        tr.cands[1].fastChromaRate = 41;
+        std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+        pipeline::buildDefaultInterRateTables(tables.get(), 0, 1);
+        const std::uint64_t skipFacCoded = (std::uint64_t)tables->me.skipFacBits[0][0];
+        const std::uint64_t skipFacSkip = (std::uint64_t)tables->me.skipFacBits[0][1];
         pipeline::InterRerankInput in{};
         in.srcY = srcY.data();
         in.srcStrideY = 64;
@@ -2203,8 +2394,12 @@ TEST_CASE("8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-pla
         CHECK(rr.evaluated == 2u);
         CHECK(rr.candSse[0] == 0u);
         CHECK(rr.candSse[1] == 0u);
-        CHECK(rr.candRate[0] == tr.cands[0].fastLumaRate + bits0);
-        CHECK(rr.candRate[1] == tr.cands[1].fastLumaRate + bits1);
+        CHECK(rr.candSkip[0] == 0u);
+        CHECK(rr.candSkip[1] == 1u);
+        CHECK(rr.candCoeffBits[0] == bits0);
+        CHECK(rr.candCoeffBits[1] == 0u);
+        CHECK(rr.candRate[0] == tr.cands[0].fastLumaRate + 37u + bits0 + skipFacCoded);
+        CHECK(rr.candRate[1] == tr.cands[1].fastLumaRate + 41u + skipFacSkip);
         CHECK(bits0 > bits1);
         for (std::uint32_t i = 0; i < 2; ++i) {
             CHECK(rr.candCost[i] ==
@@ -2719,6 +2914,12 @@ TEST_CASE("HBD re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane
             tr.numCands = 2;
             tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
             tr.cands[1] = makeHbdCand(15 /* NEWMV */, mvX, 0, 1000, 2000);
+            tr.cands[0].fastChromaRate = 37;
+            tr.cands[1].fastChromaRate = 41;
+            std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+            pipeline::buildDefaultInterRateTables(tables.get(), 0, 1);
+            const std::uint64_t skipFacCoded = (std::uint64_t)tables->me.skipFacBits[0][0];
+            const std::uint64_t skipFacSkip = (std::uint64_t)tables->me.skipFacBits[0][1];
             pipeline::InterHbdRerankInput in{};
             in.srcY = srcY.data();
             in.srcStrideY = 64;
@@ -2748,8 +2949,12 @@ TEST_CASE("HBD re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane
             CHECK(rr.evaluated == 2u);
             CHECK(rr.candHbdSse[0] == 0u);
             CHECK(rr.candHbdSse[1] == 0u);
-            CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate + bits0);
-            CHECK(rr.candHbdRate[1] == tr.cands[1].fastLumaRate + bits1);
+                CHECK(rr.candHbdSkip[0] == 0u);
+            CHECK(rr.candHbdSkip[1] == 1u);
+            CHECK(rr.candHbdCoeffBits[0] == bits0);
+            CHECK(rr.candHbdCoeffBits[1] == 0u);
+            CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate + 37u + bits0 + skipFacCoded);
+            CHECK(rr.candHbdRate[1] == tr.cands[1].fastLumaRate + 41u + skipFacSkip);
             CHECK(bits0 > bits1);
             for (std::uint32_t i = 0; i < 2; ++i) {
                 CHECK(rr.candCost[i] ==
