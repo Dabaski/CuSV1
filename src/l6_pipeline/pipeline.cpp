@@ -5137,12 +5137,15 @@ static bool encodeHbd10InterLeaf(
     ed.blk_org_y = 0;
     cl::ClBlk blk = *searchedDecision;
     // Steering item 1: the 4:2:0/mono HBD low-delay P leaf honors the HBD
-    // skip decision (searchInterHbdCandidate with skipSearch); lossless
-    // (qindex == 0) and the 4:4:4/4:2:2 leaf keep skip=0. The leaf still codes
-    // TX_64X64 luma / TX_32X32 chroma (tx_depth 0) when it is not skipped.
+    // skip and TX-depth decisions (chooseInterHbdCandidate with skipSearch /
+    // txSearch): lossy blocks emit skip=1, or a TX_64X64 (depth 0) / four
+    // TX_32X32 (depth 1) luma residual; lossless (qindex == 0) and the
+    // 4:4:4/4:2:2 leaf keep skip=0 and tx_depth=0.
     const bool skip = qindex != 0 && searchedDecision->block_mi.skip != 0;
+    const int txDepth =
+        (!skip && qindex != 0 && searchedDecision->block_mi.tx_depth == 1) ? 1 : 0;
     blk.block_mi.skip = skip ? 1 : 0;
-    blk.block_mi.tx_depth = 0;
+    blk.block_mi.tx_depth = static_cast<std::uint8_t>(txDepth);
 
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
@@ -5228,7 +5231,7 @@ naV : naU;
         if (keepCdfState) interCdfEndCarryFrame();
         return true;
     }
-    writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, skip ? 1 : 0, 16, 16);
+    writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, txDepth, skip ? 1 : 0, 16, 16);
 
     if (!skip) {
     transforms::QuantTables qt;
@@ -5236,36 +5239,77 @@ naV : naU;
     std::int16_t scan32[1024];
     transforms::defaultScan32x32(scan32);
 
-    std::int16_t lres[4096];
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x)
-            lres[y * 64 + x] = static_cast<std::int16_t>(
-                srcY[y * 64 + x] - reconY[y * 64 + x]);
-    transforms::TxfmParamHb tp{};
-    tp.txType = transforms::TxType::DCT_DCT;
-    tp.txSize = transforms::TxSize::TX_64X64;
-    tp.lossless = 0;
-    tp.bd = bd;
-    tp.isHbd = 1;
-    tp.eob = 0;
-    std::int32_t coeff64[4096] = {0};
-    transforms::highbdFwdTxfmHb(lres, coeff64, 64, tp);
-    std::int32_t coeffTok[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
-    for (int r = 0; r < 32; ++r)
-        for (int c = 0; c < 32; ++c) coeffTok[r * 32 + c] = coeff64[r * 64 + c];
-    std::uint16_t eob = 0;
-    transforms::quantizeFpHb(coeffTok, qt, scan32, 1024, 2, qc, dq, &eob);
-    entropy::writeBlockCoeffs(w, fc, naY, qc, scan32, entropy::TX_64X64,
-                               entropy::BLOCK_64X64, eob, 0, 0, 1, entropy::DC_PRED,
-                               entropy::COMPONENT_LUMA, entropy::DCT_DCT, qindex, 0, 16, 16);
-    std::uint16_t blkOut[4096];
-    std::memcpy(blkOut, reconY, sizeof(blkOut));
-    std::int32_t dq64[4096] = {0};
-    for (int r = 0; r < 32; ++r)
-        for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
-    transforms::invTxfm2dAddHb64x64(dq64, blkOut, 64, blkOut, 64,
-                                     transforms::TxType::DCT_DCT, bd);
-    std::memcpy(reconY, blkOut, sizeof(blkOut));
+    if (txDepth == 0) {
+        std::int16_t lres[4096];
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                lres[y * 64 + x] = static_cast<std::int16_t>(
+                    srcY[y * 64 + x] - reconY[y * 64 + x]);
+        transforms::TxfmParamHb tp{};
+        tp.txType = transforms::TxType::DCT_DCT;
+        tp.txSize = transforms::TxSize::TX_64X64;
+        tp.lossless = 0;
+        tp.bd = bd;
+        tp.isHbd = 1;
+        tp.eob = 0;
+        std::int32_t coeff64[4096] = {0};
+        transforms::highbdFwdTxfmHb(lres, coeff64, 64, tp);
+        std::int32_t coeffTok[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) coeffTok[r * 32 + c] = coeff64[r * 64 + c];
+        std::uint16_t eob = 0;
+        transforms::quantizeFpHb(coeffTok, qt, scan32, 1024, 2, qc, dq, &eob);
+        entropy::writeBlockCoeffs(w, fc, naY, qc, scan32, entropy::TX_64X64,
+                                   entropy::BLOCK_64X64, eob, 0, 0, 1, entropy::DC_PRED,
+                                   entropy::COMPONENT_LUMA, entropy::DCT_DCT, qindex, 0, 16, 16);
+        std::uint16_t blkOut[4096];
+        std::memcpy(blkOut, reconY, sizeof(blkOut));
+        std::int32_t dq64[4096] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
+        transforms::invTxfm2dAddHb64x64(dq64, blkOut, 64, blkOut, 64,
+                                         transforms::TxType::DCT_DCT, bd);
+        std::memcpy(reconY, blkOut, sizeof(blkOut));
+    } else {
+        // TX depth 1: four TX_32X32 DCT_DCT luma TUs in txOrg[64x64][inter]
+        // order, each transformed/quantized/reconstructed per TU (log_scale 1).
+        buildTxOrg();
+        const entropy::TxSize txSize = entropy::txDepthToTxSize[1][entropy::BLOCK_64X64];
+        const int tuCount = entropy::txBlocksPerDepth[entropy::BLOCK_64X64][1];
+        for (int ti = 0; ti < tuCount; ++ti) {
+            const int ox = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].x);
+            const int oy = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].y);
+            std::int16_t lres[1024];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    lres[y * 32 + x] = static_cast<std::int16_t>(
+                        srcY[(oy + y) * 64 + ox + x] - reconY[(oy + y) * 64 + ox + x]);
+            transforms::TxfmParamHb tp{};
+            tp.txType = transforms::TxType::DCT_DCT;
+            tp.txSize = transforms::TxSize::TX_32X32;
+            tp.lossless = 0;
+            tp.bd = bd;
+            tp.isHbd = 1;
+            tp.eob = 0;
+            std::int32_t coeff[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
+            transforms::highbdFwdTxfmHb(lres, coeff, 32, tp);
+            std::uint16_t eob = 0;
+            transforms::quantizeFpHb(coeff, qt, scan32, 1024, 1, qc, dq, &eob);
+            entropy::writeBlockCoeffs(w, fc, naY, qc, scan32, txSize,
+                                      entropy::BLOCK_64X64, eob, oy / 4, ox / 4, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                      entropy::DCT_DCT, qindex, 1);
+            std::uint16_t blkOut[1024];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    blkOut[y * 32 + x] = reconY[(oy + y) * 64 + ox + x];
+            transforms::invTxfm2dAddHb32x32(dq, blkOut, 32, blkOut, 32,
+                                            transforms::TxType::DCT_DCT, bd);
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    reconY[(oy + y) * 64 + ox + x] = blkOut[y * 32 + x];
+        }
+    }
 
     if (!monochrome) {
         for (int comp = 0; comp < 2; ++comp) {

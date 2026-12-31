@@ -329,6 +329,12 @@ struct InterHbdRerankInput {
     // this: its leaf emits skip=1 blocks. The 4:4:4/4:2:2 HBD leaf keeps
     // skip=0 and leaves this 0.
     int skipSearch;
+    // Steering item 1, slice 2: when set, lossy scoring evaluates the two TX
+    // depths the ENC_MR TXS inter class admits for a 64x64 block (depth 0 =
+    // one TX_64X64 luma TU; depth 1 = four TX_32X32 luma TUs) and the result
+    // records the cheaper depth in candHbdTxDepth. The HBD leaf emits the
+    // chosen depth. The 4:4:4/4:2:2 HBD leaf stays depth 0.
+    int txSearch;
 };
 
 struct InterHbdRerankResult {
@@ -338,6 +344,7 @@ struct InterHbdRerankResult {
     std::uint64_t candHbdSse[kInterDecisionMaxCands];   // distortion used in the cost
     std::uint64_t candHbdRate[kInterDecisionMaxCands];  // rate used in the cost (fac bits)
     std::uint8_t candHbdSkip[kInterDecisionMaxCands];   // 1 = skip option chosen for the candidate
+    std::uint8_t candHbdTxDepth[kInterDecisionMaxCands];  // luma TX depth of the cost (0 or 1)
     std::uint32_t evaluated;
 };
 
@@ -347,9 +354,11 @@ struct InterHbdRerankResult {
 // win. For lossy qindex > 0 with in.skipSearch set, each candidate also
 // evaluates the skip option (reconstruction = prediction, distortion =
 // prediction SSE, rate = fastLumaRate) and candHbdSkip records whether it beat
-// the coded-residual RDCOST. Returns the chosen index, or
-// kInterDecisionMaxCands when nothing could be evaluated (the caller then
-// keeps its 8-bit decision).
+// the coded-residual RDCOST. With in.txSearch set, each candidate also
+// evaluates TX depth 1 (four TX_32X32 luma TUs) against depth 0 (one
+// TX_64X64) at HBD and candHbdTxDepth records the cheaper depth. Returns the
+// chosen index, or kInterDecisionMaxCands when nothing could be evaluated
+// (the caller then keeps its 8-bit decision).
 std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                       const InterHbdRerankInput& in,
                                       InterHbdRerankResult* out = nullptr);

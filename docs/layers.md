@@ -8211,6 +8211,35 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   (936) and part-4 (1,392) matrix reruns 0 failures with isolated
   output dirs. Full Release CTest 25/25 in 271.57 s; full Debug
   ASan CTest 25/25 in 1095.11 s; FATE PASS 32 / FAIL 0.
+- HBD low-delay P decision slice 2: HBD TX-depth decision and
+  depth-1 HBD leaf emission (2026-12-31): InterHbdRerankInput gains
+  int txSearch and InterHbdRerankResult gains candHbdTxDepth.
+  evaluateHbdLossy takes txDepth: depth 0 keeps the TX_64X64 chain
+  (log_scale 2), depth 1 transforms/quantizes/inverse-reconstructs
+  and coefficient-bit-estimates four TX_32X32 luma TUs (log_scale
+  1). chooseInterHbdCandidate evaluates both depths per candidate
+  with the skip option per depth and picks the lowest HBD RDCOST;
+  encodeHbd10InterLeaf honors tx_depth 0/1 (depth 1: tx-size
+  symbol 1 and four TX_32X32 luma TUs in txOrg[64x64][inter] order
+  through highbdFwdTxfmHb / quantizeFpHb / invTxfm2dAddHb32x32; chroma
+  stays TX_32X32; lossless and 4:4:4/4:2:2 keep depth 0). The
+  driver sets hrIn.txSearch=1, copies the winning depth into
+  ClBlk/tileDecisions/F1FrameDecision and the 10-bit deblock
+  mi-grid carries the signalled txDepth (deblock level selection
+  uses the block TX size). New l19 test: TX search picks depth 1
+  for a 10/12-bit checkerboard residual at qindex 10 (txSearch
+  off keeps depth 0; on picks depth 1 with lower candHbdSse and
+  candCost). RED: C2039 candHbdTxDepth (1445, 1451), txSearch
+  (1447), red_hbd_tx_build.log. GREEN: focused 1 case/16
+  assertions; full l19 48/48 cases, 186,374 assertions; full l6
+  577/577, 1,499,074; CLI 74/74, 951,267; probe_hbd_tx.py 36 cases
+  ALL_OK (14 high-frequency HBD streams changed where depth 1
+  wins; ramp, qp180/qp220 checker, lossless, 8-bit and
+  4:4:4/4:2:2 controls byte-identical); 10 probes ALL_OK;
+  part-3 (936 cases, 496.2 s) and part-4 (1,392 cases, 734.6 s)
+  matrix reruns 0 failures in isolated output dirs. Full Release
+  CTest 25/25 in 277.71 s; full Debug ASan CTest 25/25 in
+  1071.77 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

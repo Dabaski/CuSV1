@@ -57,7 +57,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 3, slice 4): lossless qindex == 0 on 4:4:4/4:2:2 low-delay P no longer scores prediction SSE with the trace candidate's totalRate. Lossless recon is exact (candidate distortion 0), so chooseInterCandidate / chooseInterHbdCandidate now estimate the real-plane 4x4 WHT coefficient bits of every TU: the same levels the lossless inter TU emitter codes (fwht4x4, reference transpose, /4) on the real luma and chroma planes (4:4:4 64x64, 4:2:2 32x64; HBD 10/12-bit residual), estimated with txbEstimateCoeffBits over buildDefaultInterRateTables(qindex 0, allowHighPrecisionMv 1) at TX_4X4. Rate = fastLumaRate + WHT coefficient bits; cost = RDCOST(fullLambda, rate, 0). The trace candidate's totalRate is no longer read by the re-rank. NAMED DEVIATION remaining for item 3: the candidate set still comes from the 4:2:0-proxy decision.
 2026-12-31 update (steering item 4, proof-matrix part 4 + 8-bit low-delay P CDEF fidelity fix): the bounded decoder-verified matrix gains 1,392 low-delay P cases (details below): exhaustive 64-multiple shapes 64..384 (36 shapes) x all 12 formats x lossless/q100 4 frames gop 4 full chain (864), single-filter P matrices for deblock, CDEF and restoration on 4 shapes x all 12 formats (96 each), `--qp 20` and `--qp 220` full chain (96 each), and 16-frame gop 4 full chain on 2 shapes x 12 formats (48); 1,392 cases, 0 failures after the fix below, cumulative bounded matrix 14,808 + 1,392 = 16,200 cases. The `--qp 220` run exposed a real 8-bit low-delay P CDEF encoder bug: on a fully skipped 64x64 tile the encoder applied CDEF while the decoder excludes skipped blocks from its CDEF list (the frame header carries the skip bits). applyCdefToRecon8 now takes a per-64x64 `blockSkip` grid built from the driver's emitted tile decisions and marks those 16x16 mi cells skip, so computeCdefList drops the same units as the decoder; P frames also now take the reference inter strength formulas (svt_pick_cdef_from_qp, enc_cdef.c:835) instead of the keyframe branch: applyCdefToRecon8/applyCdefToRecon10 take a trailing isKeyFrame (default true for the keyframe callers) and the low-delay P driver passes its frame-type flag. Pre-fix: 5 of 96 `--qp 220` cases failed decoder equality (420_8 192x128, 420_8 256x256, mono_8 128x128, mono_8 192x128, mono_8 256x256); the CDEF-only mismatch was 21,551 bytes on 420_8 192x128 and 31,705 on mono_8 128x128, absent for keyframes and 10-bit, and first appeared at mono qp193 (2,912 bytes). Re-running the part-3 matrices (936 cases inside the existing baseline) on the fixed code also gave 0 failures. Full Release CTest 25/25 in 280.17 s; full Debug ASan CTest 25/25 in 1091.18 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 2026-12-31 update (steering item 1, slice 1): the HBD low-delay P 4:2:0/mono re-rank now also decides `skip` on the real high-bit-depth planes instead of discarding the proxy state. `InterHbdRerankInput` gains `int skipSearch`; for lossy qindex > 0 each candidate compares the coded-residual HBD RDCOST (`RDCOST(fullLambdaHbd, fastLumaRate + coeffBits, reconSse)`) with the skip RDCOST (`RDCOST(fullLambdaHbd, fastLumaRate, predSse)`, reconstruction = prediction, no coefficient bits); skip wins on a tie (fewer residual symbols) and `InterHbdRerankResult` gains `candHbdSkip`. The driver's HBD 4:2:0/mono branch normalizes the proxy skip/tx_depth to 0, sets `skipSearch`, and copies the winning candidate's skip flag to `ClBlk`, `tileDecisions` and `F1FrameDecision`; `encodeHbd10InterLeaf` now honors `searchedDecision->block_mi.skip` (writes the skip flag and TX_MODE_SELECT tx-size with the skip context, and skips the luma/chroma TX/quant/coefficient/recon blocks when skip=1; lossless and 4:4:4/4:2:2 keep skip=0), and the 10-bit deblock mi-grid and new 10-bit `applyCdefToRecon10` blockSkip grid follow the signalled skip. RED: `applyCdefToRecon10` C2660 (15 arguments) and `candHbdSkip`/`skipSearch` C2039. GREEN: l6 CDEF 7 cases/43 assertions; l19 skip test 1 case/20 assertions; full l6 577/577 cases, 1,499,074 assertions; full l19 47/47 cases, 186,358 assertions; CLI 74/74 cases, 951,267 assertions; `probe_hbd_skip.py` 32 cases ALL_OK (25 HBD streams changed; 420_10 128x128 full chain 10,043 -> 4,033 bytes at q100, 1,124 -> 693 at q220; 8-bit, 4:4:4/4:2:2 controls and lossless byte-identical); 9 existing probes ALL_OK; proof-matrix part 3 (936 cases) and part 4 (1,392 cases) re-run with 0 failures. Full Release CTest 25/25 in 271.57 s; full Debug ASan CTest 25/25 in 1095.11 s; GATE unchanged; FATE PASS 32 / FAIL 0.
-2026-12-31 latest measured: full Release CTest 25/25 in 271.57 s; full Debug ASan CTest 25/25 in 1095.11 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 47/47 cases, 186,358 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the HBD skip code with isolated output directories).
+2026-12-31 update (steering item 1, slice 2): the HBD low-delay P 4:2:0/mono re-rank now also searches the luma TX depths the ENC_MR TXS inter class admits for a 64x64 block (getEndTxDepth(64x64)=2 capped by interClassMaxDepthSq=1): depth 0 = one TX_64X64 DCT_DCT TU (32x32 compacted token domain), depth 1 = four TX_32X32 DCT_DCT luma TUs. `InterHbdRerankInput` gains `int txSearch`; `InterHbdRerankResult` gains `candHbdTxDepth`; `evaluateHbdLossy` takes `txDepth` and scores the chosen depth on the real HBD chain (depth-0 TX_64X64 log_scale 2 or four depth-1 TX_32X32 log_scale-1 TUs, recon SSE and per-TU coefficient bits); `skipSearch` composes per depth. The driver sets `hrIn.txSearch = 1`, copies `hr.candHbdTxDepth[hbdChosen]` to `blk.block_mi.tx_depth` (and `tileDecisions` / `F1FrameDecision`), and the 10-bit deblock mi-grid now carries the signalled `txDepth` instead of 0 (deblock level selection uses the block TX size). `encodeHbd10InterLeaf` honors `tx_depth` 0/1: depth 1 writes the TX_MODE_SELECT tx-size symbol 1 and four TX_32X32 luma TUs in `txOrg[64x64][inter]` order through `highbdFwdTxfmHb` / `quantizeFpHb` (log_scale 1) / `invTxfm2dAddHb32x32`; chroma stays TX_32X32; lossless and 4:4:4/4:2:2 keep depth 0. RED: `candHbdTxDepth` C2039 (lines 1445, 1451) and `txSearch` C2039 (line 1447). GREEN: l19 TX-search test 1 case/16 assertions (10/12-bit qindex-10 checkerboard picks depth 1 with lower SSE and cost); full l19 48/48 cases, 186,374 assertions; full l6 577/577 cases, 1,499,074 assertions; CLI 74/74 cases, 951,267 assertions; `probe_hbd_tx.py` 36 cases ALL_OK (14 HBD streams changed on high-frequency content where depth 1 wins; ramp, qp180/qp220 checker, lossless, 8-bit and 4:4:4/4:2:2 controls byte-identical); 10 probes ALL_OK; proof-matrix part 3 (936 cases) and part 4 (1,392 cases) re-run with 0 failures. Full Release CTest 25/25 in 277.71 s; full Debug ASan CTest 25/25 in 1071.77 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+2026-12-31 latest measured: full Release CTest 25/25 in 277.71 s; full Debug ASan CTest 25/25 in 1071.77 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 48/48 cases, 186,374 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the HBD TX-depth code with isolated output directories).
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2681,3 +2682,99 @@ decided on the HBD planes by this slice, but TX_64X64 luma / TX_32X32 chroma
 remain fixed in the emitted HBD leaf (no TX-depth / reduced-TX search), and
 the candidate set/ME/injection plus the trace-producing full-RD stage remain
 8-bit. The full reference-shaped HBD full-RD decision therefore remains open.
+
+
+## HBD low-delay P decision, slice 2: HBD TX-depth decision and depth-1 HBD leaf emission (2026-12-31)
+
+After slice 1 (skip), the non-skipped HBD 4:2:0/mono leaf still always coded
+one TX_64X64 luma TU. At this cell the reference full-RD TX search covers
+depth 0 (TX_64X64) and depth 1 (four TX_32X32 luma TUs): `get_end_tx_depth`
+returns 2 for BLOCK_64X64 and ENC_MR TXS level 2 caps the inter square class at
+`interClassMaxDepthSq = 1` (txShortcutLevel 0, so no bypass). This slice adds
+that HBD depth decision and emission.
+
+- `src/l6_pipeline/inter_decision.h/.cpp`: `InterHbdRerankInput` gains
+  `int txSearch`; `InterHbdRerankResult` gains
+  `std::uint8_t candHbdTxDepth[kInterDecisionMaxCands]`. `evaluateHbdLossy`
+  takes `txDepth`: depth 0 keeps the existing TX_64X64 chain (log_scale 2); depth
+  1 transforms, quantizes (log_scale 1), inverse-reconstructs and
+  coefficient-bit-estimates four TX_32X32 luma TUs, accumulating recon SSE and
+  coefficient bits. `chooseInterHbdCandidate` (lossy, `txSearch`) evaluates
+  both depths for each candidate, applies the skip option per depth, and picks
+  the lowest RDCOST (strict <, depth 0 first); `candHbdTxDepth` records the
+  chosen depth (0 when skip wins).
+- `src/l6_pipeline/pipeline.cpp`: `encodeHbd10InterLeaf` honors
+  `searchedDecision->block_mi.tx_depth` for non-skipped lossy blocks: writes
+  `writeSearchedInterLeafTxSize(w, BLOCK_64X64, txDepth, skip, 16, 16)`, and at
+  depth 1 codes four TX_32X32 luma TUs in `txOrg[64x64][inter]` order through
+  `highbdFwdTxfmHb` / `quantizeFpHb` (log_scale 1) / `invTxfm2dAddHb32x32`,
+  each with `writeBlockCoeffs(..., BLOCK_64X64, eob, oy/4, ox/4, 1, DC_PRED,
+  COMPONENT_LUMA, DCT_DCT, qindex, 1)`. Chroma remains two TX_32X32 TUs;
+  lossless and the 4:4:4/4:2:2 HBD leaf keep depth 0.
+- `src/l19_encoder/forced_inter_driver.cpp`: the HBD 4:2:0/mono branch sets
+  `hrIn.txSearch = 1`; on a re-rank winner it copies
+  `hr.candHbdTxDepth[hbdChosen]` to `blk.block_mi.tx_depth` (with `skip`),
+  updates `tileDecisions` and `F1FrameDecision.txDepth`, and the 10-bit deblock
+  mi-grid now reads `tileDecisions[t].block_mi.tx_depth` (deblock level
+  selection depends on the block TX size for non-skip blocks).
+- Tests: l19 `HBD re-rank: TX search picks depth 1 when four TX_32X32 TUs
+  beat one TX_64X64` (10/12-bit checkerboard residual at qindex 10; txSearch
+  off keeps depth 0; txSearch on selects depth 1 with lower candHbdSse and
+  candCost and the RDCOST formula).
+
+- RED: `test_forced_inter_driver.cpp(1445,9): error C2039: 'candHbdTxDepth':
+  is not a member of 'pipeline::InterHbdRerankResult'`, `(1447,12): error
+  C2039: 'txSearch': is not a member of 'pipeline::InterHbdRerankInput'`,
+  `(1451,9): error C2039: 'candHbdTxDepth' ...`
+  (`red_hbd_tx_build.log`).
+- GREEN:
+  - Focused TX-search test 1 case/16 assertions (`green_hbd_tx_l19.log`);
+    full l19 48/48 cases, 186,374 assertions (`l19_after_hbd_tx.log`); full l6
+    577/577 cases, 1,499,074 assertions (`l6_after_hbd_tx.log`); CLI 74/74
+    cases, 951,267 assertions (`cli_after_hbd_tx.log`).
+  - `probe_hbd_tx.py` (old = CLI from d9e7212, new = current): 36 cases -
+    10/12-bit 4:2:0/mono checker at qp 40/100/180/220 full chain, noise at qp
+    100 full chain, deblock-only at qp 100, 192x128 full chain at qp 100,
+    lossless full chain, plus ramp, 8-bit 4:2:0 and 10-bit 4:4:4/4:2:2
+    controls; all old/new streams decoded by FFmpeg/libdav1d and libaom-av1 to
+    their own encoder recon, lossless recon == source. 14 streams changed on
+    high-frequency content where depth 1 wins: 420_10 checker q40 2,398 ->
+    5,968 bytes; 420_10 noise q100 20,121 -> 36,179; mono_10 checker q40 701 ->
+    3,626; mono_10 noise q100 3,800 -> 19,777; 420_12 checker q40 1,521 ->
+    2,424, q100 496 -> 671; 420_12 noise q100 20,342 -> 30,440; 420_12
+    checker 192x128 q100 692 -> 972 and deblock-only 404 -> 608; mono_12
+    checker q40 540 -> 1,292, q100 235 -> 361; mono_12 noise q100 3,446 ->
+    13,550; mono_12 checker 192x128 q100 320 -> 515 and deblock-only 192 ->
+    322. Unchanged (byte-identical): checker at qp 180/220 (quantized away),
+    ramp q100 (4,033 B), all four lossless cases, the 8-bit 4:2:0 checker
+    control and the 10-bit 4:4:4/4:2:2 checker controls (`probe_hbd_tx.log`).
+  - Re-run on the new CLI: `probe_hbd_skip.py` 32 cases PROBE_OK,
+    `probe_hbd_chroma_rerank.py` 8 ALL_OK (3 differences),
+    `probe_ldp_hbd_chroma.py`, `probe_12bit_ldp.py`, `probe_12bit_420_ldp.py`,
+    `probe_mono12.py`, `probe_hbd_ldp_filters.py` ALL_OK,
+    `probe_hbd_rerank_diff.py` 12 ALL_OK (12 differences),
+    `probe_lossless_rerank.py` 24 ALL_OK (1 difference),
+    `probe_8bit_chroma_rerank.py` 10 ALL_OK (10 differences)
+    (`probes_after_hbd_tx.log`).
+  - Proof-matrix part 3 (936 cases, 496.2 s) and part 4 (1,392 cases, 734.6 s)
+    re-run on the new code in isolated `--out` directories: both 0 failures
+    (`size3_all_hbd_tx.log`, `size4_all_hbd_tx.log`).
+  - Full Release CTest 25/25 in 277.71 s (`ctest_release_hbd_tx.log`); full
+    Debug ASan CTest 25/25 in 1071.77 s (`ctest_asan_hbd_tx.log`); GATE
+    unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0 (`fate_hbd_tx.log`).
+- Evidence files: `build/n2_ref_probe/red_hbd_tx_build.log`,
+  `build/n2_ref_probe/green_hbd_tx_l19.log`,
+  `build/n2_ref_probe/probe_hbd_tx.log`,
+  `build/n2_ref_probe/probes_after_hbd_tx.log`,
+  `build/n2_ref_probe/size3_all_hbd_tx.log`,
+  `build/n2_ref_probe/size4_all_hbd_tx.log`.
+
+NAMED DEVIATION remaining for the HBD low-delay P decision: skip and TX depth
+0/1 are now decided on the HBD planes and emitted, but TX types stay DCT_DCT
+(reduced TX set; the reference full-RD's multi-type TXT search is off in this
+cell: txtLevel 0, so only DCT_DCT is admissible here), TX depth 2 is outside
+the ENC_MR inter class cap, and the candidate set/ME/injection plus the
+trace-producing 8-bit full-RD stage remain 8-bit. Full reference-shaped HBD
+full-RD remains open.

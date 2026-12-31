@@ -1384,6 +1384,80 @@ TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the 
     }
 }
 
+// Steering item 1, slice 2: the HBD re-rank searches the two TX depths the
+// ENC_MR TXS inter class admits for a 64x64 block (getEndTxDepth 2 capped by
+// interClassMaxDepthSq 1): depth 0 = one TX_64X64, depth 1 = four TX_32X32
+// luma TUs. A 64x64 checkerboard residual has its energy at the Nyquist
+// corner, which the compacted 32x32 TX_64X64 token domain cannot represent;
+// the four TX_32X32 TUs capture it, so txSearch picks depth 1 and lowers the
+// HBD RD cost. Without txSearch the old depth-0 contract is kept.
+TEST_CASE("HBD re-rank: TX search picks depth 1 when four TX_32X32 TUs beat one TX_64X64") {
+    for (int bd : {10, 12}) {
+        const int factor = 1 << (bd - 10);
+        const std::uint16_t base = (std::uint16_t)(400 * factor);
+        const int delta = 150 * factor;
+        std::vector<std::uint16_t> srcY(64 * 64), refY(64 * 64);
+        std::vector<std::uint16_t> srcU(32 * 32), refU(32 * 32), srcV(32 * 32), refV(32 * 32);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const int x = i % 64, y = i / 64;
+            refY[i] = base;
+            srcY[i] = (std::uint16_t)(base + (((x + y) & 1) ? delta : -delta));
+        }
+        for (int i = 0; i < 32 * 32; ++i) {
+            refU[i] = base;
+            srcU[i] = base;
+            refV[i] = base;
+            srcV[i] = base;
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint16_t> padY = makePaddedRef(refY, 64, 64, 16, &strideY);
+        const std::vector<std::uint16_t> padU = makePaddedRef(refU, 32, 32, 16, &strideC);
+        const std::vector<std::uint16_t> padV = makePaddedRef(refV, 32, 32, 16, &strideC);
+        const std::uint16_t* refYc = padY.data() + (std::size_t)16 * strideY + 16;
+        const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
+        const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterHbdRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = 32;
+        in.srcV = srcV.data();
+        in.srcStrideV = 32;
+        in.refY = refYc;
+        in.refStrideY = strideY;
+        in.refU = refUc;
+        in.refStrideU = strideC;
+        in.refV = refVc;
+        in.refStrideV = strideC;
+        in.fullLambdaHbd = kHbdTestLambda;
+        in.bitDepth = bd;
+        in.monochrome = false;
+        in.qindex = 10;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+
+        // TX search off: the residual-only depth-0 contract is unchanged.
+        pipeline::InterHbdRerankResult rr0{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rr0) == 0u);
+        CHECK(rr0.candHbdTxDepth[0] == 0u);
+
+        in.txSearch = 1;
+        pipeline::InterHbdRerankResult rr{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rr) == 0u);
+        CAPTURE(bd);
+        CHECK(rr.candHbdTxDepth[0] == 1u);
+        CHECK(rr.candHbdSse[0] < rr0.candHbdSse[0]);
+        CHECK(rr.candCost[0] < rr0.candCost[0]);
+        CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                                      (std::int64_t)rr.candHbdRate[0],
+                                                      (std::int64_t)rr.candHbdSse[0]));
+        CHECK(rr.chosenCost == rr.candCost[0]);
+    }
+}
+
 // Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
 // must predict luma and both chroma planes at the searched MV with the real
 // chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where

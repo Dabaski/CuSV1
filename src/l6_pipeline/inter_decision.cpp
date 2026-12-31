@@ -3173,49 +3173,9 @@ bool evaluateHbdLossy(const InterDecisionCand& c, const InterHbdRerankInput& in,
                       const std::uint16_t* predV, const transforms::QuantTables& qt,
                       const std::int16_t* scan32,
                       const l16_rdo::MdRateEstimationContext& me,
-                      HbdRerankScratch* scratch, std::uint64_t* reconSseOut,
+                      HbdRerankScratch* scratch, int txDepth, std::uint64_t* reconSseOut,
                       std::uint64_t* coeffBitsOut) {
     const int bd = in.bitDepth;
-    // ---- luma ----
-    for (int r = 0; r < 64; ++r) {
-        for (int cc = 0; cc < 64; ++cc) {
-            scratch->res[r * 64 + cc] = static_cast<std::int16_t>(
-                static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]) - static_cast<int>(predY[r * 64 + cc]));
-        }
-    }
-    transforms::TxfmParamHb tp{};
-    tp.txType = transforms::TxType::DCT_DCT;
-    tp.txSize = transforms::TxSize::TX_64X64;
-    tp.lossless = 0;
-    tp.bd = bd;
-    tp.isHbd = 1;
-    tp.eob = 0;
-    std::memset(scratch->coeff, 0, sizeof(scratch->coeff));
-    transforms::highbdFwdTxfmHb(scratch->res, scratch->coeff, 64, tp);
-    std::memset(scratch->tok, 0, sizeof(scratch->tok));
-    for (int r = 0; r < 32; ++r)
-        for (int cc = 0; cc < 32; ++cc) scratch->tok[r * 32 + cc] = scratch->coeff[r * 64 + cc];
-    std::memset(scratch->qc, 0, sizeof(scratch->qc));
-    std::memset(scratch->dq, 0, sizeof(scratch->dq));
-    std::uint16_t eob = 0;
-    transforms::quantizeFpHb(scratch->tok, qt, scan32, 1024, 2, scratch->qc, scratch->dq, &eob);
-    std::memcpy(scratch->rec, predY, 4096 * sizeof(std::uint16_t));
-    if (eob > 0) {
-        std::memset(scratch->dqFull, 0, sizeof(scratch->dqFull));
-        for (int r = 0; r < 32; ++r)
-            for (int cc = 0; cc < 32; ++cc) scratch->dqFull[r * 64 + cc] = scratch->dq[r * 32 + cc];
-        transforms::invTxfm2dAddHb64x64(scratch->dqFull, scratch->rec, 64, scratch->rec, 64,
-                                        transforms::TxType::DCT_DCT, bd);
-    }
-    std::uint64_t reconSse = 0;
-    for (int r = 0; r < 64; ++r) {
-        for (int cc = 0; cc < 64; ++cc) {
-            const int d = static_cast<int>(scratch->rec[r * 64 + cc]) -
-                          static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]);
-            reconSse += static_cast<std::uint64_t>(d * d);
-        }
-    }
-
     l16_rdo::TxbEstimateCtx tc{};
     tc.me = &me;
     tc.mdsSubresStep = 0;
@@ -3235,9 +3195,48 @@ bool evaluateHbdLossy(const InterDecisionCand& c, const InterHbdRerankInput& in,
     tc.allowUpdateCdf = 0;
     tc.fc = nullptr;
     tc.fcSyntax = nullptr;
-
+    std::uint64_t reconSse = 0;
     std::uint64_t coeffBits = 0;
-    {
+    if (txDepth == 0) {
+        // ---- luma, TX depth 0: one TX_64X64 DCT_DCT (compacted 32x32 token
+        // domain, log_scale 2) ----
+        for (int r = 0; r < 64; ++r) {
+            for (int cc = 0; cc < 64; ++cc) {
+                scratch->res[r * 64 + cc] = static_cast<std::int16_t>(
+                    static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]) - static_cast<int>(predY[r * 64 + cc]));
+            }
+        }
+        transforms::TxfmParamHb tp{};
+        tp.txType = transforms::TxType::DCT_DCT;
+        tp.txSize = transforms::TxSize::TX_64X64;
+        tp.lossless = 0;
+        tp.bd = bd;
+        tp.isHbd = 1;
+        tp.eob = 0;
+        std::memset(scratch->coeff, 0, sizeof(scratch->coeff));
+        transforms::highbdFwdTxfmHb(scratch->res, scratch->coeff, 64, tp);
+        std::memset(scratch->tok, 0, sizeof(scratch->tok));
+        for (int r = 0; r < 32; ++r)
+            for (int cc = 0; cc < 32; ++cc) scratch->tok[r * 32 + cc] = scratch->coeff[r * 64 + cc];
+        std::memset(scratch->qc, 0, sizeof(scratch->qc));
+        std::memset(scratch->dq, 0, sizeof(scratch->dq));
+        std::uint16_t eob = 0;
+        transforms::quantizeFpHb(scratch->tok, qt, scan32, 1024, 2, scratch->qc, scratch->dq, &eob);
+        std::memcpy(scratch->rec, predY, 4096 * sizeof(std::uint16_t));
+        if (eob > 0) {
+            std::memset(scratch->dqFull, 0, sizeof(scratch->dqFull));
+            for (int r = 0; r < 32; ++r)
+                for (int cc = 0; cc < 32; ++cc) scratch->dqFull[r * 64 + cc] = scratch->dq[r * 32 + cc];
+            transforms::invTxfm2dAddHb64x64(scratch->dqFull, scratch->rec, 64, scratch->rec, 64,
+                                            transforms::TxType::DCT_DCT, bd);
+        }
+        for (int r = 0; r < 64; ++r) {
+            for (int cc = 0; cc < 64; ++cc) {
+                const int d = static_cast<int>(scratch->rec[r * 64 + cc]) -
+                              static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]);
+                reconSse += static_cast<std::uint64_t>(d * d);
+            }
+        }
         l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(scratch->qc), nullptr, nullptr};
         l16_rdo::TxbEstimateIn tin{};
         tin.ctx = &tc;
@@ -3255,6 +3254,70 @@ bool evaluateHbdLossy(const InterDecisionCand& c, const InterHbdRerankInput& in,
         l16_rdo::TxbEstimateOut tout{};
         l16_rdo::txbEstimateCoeffBits(tin, &tout);
         coeffBits += tout.y;
+    } else {
+        // ---- luma, TX depth 1: four TX_32X32 DCT_DCT TUs (raster order,
+        // log_scale 1), bit-exact with the depth-1 HBD emission chain ----
+        for (int ty = 0; ty < 64; ty += 32) {
+            for (int tx = 0; tx < 64; tx += 32) {
+                for (int r = 0; r < 32; ++r)
+                    for (int cc = 0; cc < 32; ++cc)
+                        scratch->res[r * 32 + cc] = static_cast<std::int16_t>(
+                            static_cast<int>(in.srcY[(std::size_t)(ty + r) * in.srcStrideY + tx + cc]) -
+                            static_cast<int>(predY[(ty + r) * 64 + tx + cc]));
+                transforms::TxfmParamHb tp{};
+                tp.txType = transforms::TxType::DCT_DCT;
+                tp.txSize = transforms::TxSize::TX_32X32;
+                tp.lossless = 0;
+                tp.bd = bd;
+                tp.isHbd = 1;
+                tp.eob = 0;
+                std::memset(scratch->coeff, 0, 1024 * sizeof(std::int32_t));
+                transforms::highbdFwdTxfmHb(scratch->res, scratch->coeff, 32, tp);
+                std::memset(scratch->qc, 0, sizeof(scratch->qc));
+                std::memset(scratch->dq, 0, sizeof(scratch->dq));
+                std::uint16_t teob = 0;
+                transforms::quantizeFpHb(scratch->coeff, qt, scan32, 1024, 1, scratch->qc, scratch->dq, &teob);
+                if (teob > 0) {
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc)
+                            scratch->rec[r * 32 + cc] = predY[(ty + r) * 64 + tx + cc];
+                    transforms::invTxfm2dAddHb32x32(scratch->dq, scratch->rec, 32, scratch->rec, 32,
+                                                    transforms::TxType::DCT_DCT, bd);
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(scratch->rec[r * 32 + cc]) -
+                                          static_cast<int>(in.srcY[(std::size_t)(ty + r) * in.srcStrideY + tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                } else {
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(predY[(ty + r) * 64 + tx + cc]) -
+                                          static_cast<int>(in.srcY[(std::size_t)(ty + r) * in.srcStrideY + tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                }
+                std::memset(scratch->levelsBuf, 0, sizeof(scratch->levelsBuf));
+                std::memset(scratch->coeffContexts, 0, sizeof(scratch->coeffContexts));
+                l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(scratch->qc), nullptr, nullptr};
+                l16_rdo::TxbEstimateIn tin{};
+                tin.ctx = &tc;
+                tin.bufs = &bufs;
+                tin.yOrigin = 0;
+                tin.cbOrigin = 0;
+                tin.yEob = teob;
+                tin.cbEob = 0;
+                tin.crEob = 0;
+                tin.txSize = static_cast<std::int32_t>(entropy::TX_32X32);
+                tin.txSizeUv = 0;
+                tin.txType = 0;
+                tin.txTypeUv = 0;
+                tin.componentType = l16_rdo::kComponentLuma;
+                l16_rdo::TxbEstimateOut tout{};
+                l16_rdo::txbEstimateCoeffBits(tin, &tout);
+                coeffBits += tout.y;
+            }
+        }
     }
     // ---- chroma ----
     // The HBD 4:4:4/4:2:2/4:2:0 inter leaf codes TX_32X32 DCT_DCT chroma TUs:
@@ -3923,34 +3986,47 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
         std::uint64_t sse = predSse;
         std::uint64_t rate = c.totalRate;
         std::uint8_t skip = 0;
+        std::uint8_t txDepth = 0;
         if (lossy) {
-            std::uint64_t reconSse = 0, coeffBits = 0;
-            if (!evaluateHbdLossy(c, in, predY, predU, predV, qt, scratch->scan32, rateTables->me,
-                                  scratch.get(), &reconSse, &coeffBits))
-                continue;
-            const std::uint64_t baseRate = static_cast<std::uint64_t>(c.fastLumaRate);
-            if (in.skipSearch) {
-                // Steering item 1: the skip option codes recon = prediction and
-                // no coefficient bits (rate = fastLumaRate). When the HBD
-                // residual RDCOST is not smaller than the skip RDCOST the leaf
-                // emits skip=1; ties prefer skip (fewer residual symbols).
-                const std::uint64_t residualCost = (std::uint64_t)RDCOST(
-                    (std::int64_t)in.fullLambdaHbd, (std::int64_t)(baseRate + coeffBits),
-                    (std::int64_t)reconSse);
-                const std::uint64_t skipCost = (std::uint64_t)RDCOST(
-                    (std::int64_t)in.fullLambdaHbd, (std::int64_t)baseRate, (std::int64_t)predSse);
-                if (skipCost <= residualCost) {
-                    sse = predSse;
-                    rate = baseRate;
-                    skip = 1;
-                } else {
-                    sse = reconSse;
-                    rate = baseRate + coeffBits;
+            const int maxTxDepth = in.txSearch ? 1 : 0;
+            std::uint64_t bestOptionCost = (std::uint64_t)~0;
+            bool haveOption = false;
+            for (int td = 0; td <= maxTxDepth; ++td) {
+                std::uint64_t reconSse = 0, coeffBits = 0;
+                if (!evaluateHbdLossy(c, in, predY, predU, predV, qt, scratch->scan32,
+                                      rateTables->me, scratch.get(), td, &reconSse, &coeffBits))
+                    continue;
+                const std::uint64_t baseRate = static_cast<std::uint64_t>(c.fastLumaRate);
+                std::uint64_t optSse = reconSse;
+                std::uint64_t optRate = baseRate + coeffBits;
+                std::uint8_t optSkip = 0;
+                std::uint64_t optCost = (std::uint64_t)RDCOST(
+                    (std::int64_t)in.fullLambdaHbd, (std::int64_t)optRate, (std::int64_t)optSse);
+                if (in.skipSearch) {
+                    // Steering item 1: the skip option codes recon = prediction
+                    // and no coefficient bits (rate = fastLumaRate). When the
+                    // HBD residual RDCOST is not smaller than the skip RDCOST
+                    // the leaf emits skip=1; ties prefer skip (fewer residual
+                    // symbols).
+                    const std::uint64_t skipCost = (std::uint64_t)RDCOST(
+                        (std::int64_t)in.fullLambdaHbd, (std::int64_t)baseRate, (std::int64_t)predSse);
+                    if (skipCost <= optCost) {
+                        optSse = predSse;
+                        optRate = baseRate;
+                        optSkip = 1;
+                        optCost = skipCost;
+                    }
                 }
-            } else {
-                sse = reconSse;
-                rate = baseRate + coeffBits;
+                if (optCost < bestOptionCost) {
+                    bestOptionCost = optCost;
+                    sse = optSse;
+                    rate = optRate;
+                    skip = optSkip;
+                    txDepth = optSkip ? 0 : static_cast<std::uint8_t>(td);
+                    haveOption = true;
+                }
             }
+            if (!haveOption) continue;
         } else {
             // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
             // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
@@ -3968,6 +4044,7 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
         local.candHbdRate[ci] = rate;
         local.candCost[ci] = cost;
         local.candHbdSkip[ci] = skip;
+        local.candHbdTxDepth[ci] = txDepth;
         ++local.evaluated;
         if (cost < bestCost) {
             bestCost = cost;
