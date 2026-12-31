@@ -3573,10 +3573,32 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
                     const std::uint8_t* predV, const transforms::QuantTables& qt,
                     const std::int16_t* scan32,
                     const l16_rdo::MdRateEstimationContext& me,
-                    RerankScratch8* scratch, std::uint64_t* reconSseOut,
+                    RerankScratch8* scratch, int txDepth, std::uint64_t* reconSseOut,
                     std::uint64_t* coeffBitsOut, bool* blockHasCoeffOut) {
     bool hasCoeff = false;
-    // ---- luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain ----
+    l16_rdo::TxbEstimateCtx tc{};
+    tc.me = &me;
+    tc.mdsSubresStep = 0;
+    tc.mdsFastCoeffEstLevel = 1;
+    tc.levelsBuf = scratch->levelsBuf;
+    tc.coeffContexts = scratch->coeffContexts;
+    tc.lumaMode = c.mode;
+    tc.filterIntraMode = 5;
+    tc.isInter = true;
+    tc.reducedTxSet = true;
+    tc.lumaTxbSkipCtx = 0;
+    tc.cbTxbSkipCtx = 0;
+    tc.crTxbSkipCtx = 0;
+    tc.lumaDcSignCtx = 0;
+    tc.cbDcSignCtx = 0;
+    tc.crDcSignCtx = 0;
+    tc.allowUpdateCdf = 0;
+    tc.fc = nullptr;
+    tc.fcSyntax = nullptr;
+    std::uint64_t reconSse = 0;
+    std::uint64_t coeffBits = 0;
+    if (txDepth == 0) {
+    // ---- luma, TX depth 0: one TX_64X64 DCT_DCT (compacted 32x32 token domain) ----
     for (int r = 0; r < 64; ++r) {
         for (int cc = 0; cc < 64; ++cc) {
             scratch->res[r * 64 + cc] = static_cast<std::int16_t>(
@@ -3603,7 +3625,6 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
         transforms::invTxfm2dAdd64x64(scratch->dqFull, scratch->rec, 64,
                                       transforms::TxType::DCT_DCT);
     }
-    std::uint64_t reconSse = 0;
     for (int r = 0; r < 64; ++r) {
         for (int cc = 0; cc < 64; ++cc) {
             const int d = static_cast<int>(scratch->rec[r * 64 + cc]) -
@@ -3611,28 +3632,6 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
             reconSse += static_cast<std::uint64_t>(d * d);
         }
     }
-
-    l16_rdo::TxbEstimateCtx tc{};
-    tc.me = &me;
-    tc.mdsSubresStep = 0;
-    tc.mdsFastCoeffEstLevel = 1;
-    tc.levelsBuf = scratch->levelsBuf;
-    tc.coeffContexts = scratch->coeffContexts;
-    tc.lumaMode = c.mode;
-    tc.filterIntraMode = 5;
-    tc.isInter = true;
-    tc.reducedTxSet = true;
-    tc.lumaTxbSkipCtx = 0;
-    tc.cbTxbSkipCtx = 0;
-    tc.crTxbSkipCtx = 0;
-    tc.lumaDcSignCtx = 0;
-    tc.cbDcSignCtx = 0;
-    tc.crDcSignCtx = 0;
-    tc.allowUpdateCdf = 0;
-    tc.fc = nullptr;
-    tc.fcSyntax = nullptr;
-
-    std::uint64_t coeffBits = 0;
     {
         l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(scratch->qc), nullptr,
                                    nullptr};
@@ -3652,6 +3651,73 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
         l16_rdo::TxbEstimateOut tout{};
         l16_rdo::txbEstimateCoeffBits(tin, &tout);
         coeffBits += tout.y;
+    }
+    } else {
+        // ---- luma, TX depth 1: four TX_32X32 DCT_DCT TUs (raster order),
+        // bit-exact with the depth-1 8-bit emission chain ----
+        for (int ty = 0; ty < 64; ty += 32) {
+            for (int tx = 0; tx < 64; tx += 32) {
+                for (int r = 0; r < 32; ++r)
+                    for (int cc = 0; cc < 32; ++cc)
+                        scratch->res[r * 32 + cc] = static_cast<std::int16_t>(
+                            static_cast<int>(
+                                in.srcY[(std::size_t)(ty + r) * in.srcStrideY + tx + cc]) -
+                            static_cast<int>(predY[(ty + r) * 64 + tx + cc]));
+                std::memset(scratch->coeff, 0, 1024 * sizeof(std::int32_t));
+                transforms::fwdTxfm2d32x32(scratch->res, scratch->coeff, 32,
+                                            transforms::TxType::DCT_DCT);
+                std::memset(scratch->qc, 0, sizeof(scratch->qc));
+                std::memset(scratch->dq, 0, sizeof(scratch->dq));
+                std::uint16_t teob = 0;
+                transforms::quantizeFp32x32(scratch->coeff, qt, scan32, scratch->qc,
+                                            scratch->dq, &teob);
+                if (teob > 0) hasCoeff = true;
+                if (teob > 0) {
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc)
+                            scratch->rec[r * 32 + cc] = predY[(ty + r) * 64 + tx + cc];
+                    transforms::invTxfm2dAdd32x32(scratch->dq, scratch->rec, 32,
+                                                  transforms::TxType::DCT_DCT);
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(scratch->rec[r * 32 + cc]) -
+                                          static_cast<int>(
+                                              in.srcY[(std::size_t)(ty + r) * in.srcStrideY +
+                                                      tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                } else {
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(predY[(ty + r) * 64 + tx + cc]) -
+                                          static_cast<int>(
+                                              in.srcY[(std::size_t)(ty + r) * in.srcStrideY +
+                                                      tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                }
+                std::memset(scratch->levelsBuf, 0, sizeof(scratch->levelsBuf));
+                std::memset(scratch->coeffContexts, 0, sizeof(scratch->coeffContexts));
+                l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(scratch->qc),
+                                           nullptr, nullptr};
+                l16_rdo::TxbEstimateIn tin{};
+                tin.ctx = &tc;
+                tin.bufs = &bufs;
+                tin.yOrigin = 0;
+                tin.cbOrigin = 0;
+                tin.yEob = teob;
+                tin.cbEob = 0;
+                tin.crEob = 0;
+                tin.txSize = static_cast<std::int32_t>(entropy::TX_32X32);
+                tin.txSizeUv = 0;
+                tin.txType = 0;
+                tin.txTypeUv = 0;
+                tin.componentType = l16_rdo::kComponentLuma;
+                l16_rdo::TxbEstimateOut tout{};
+                l16_rdo::txbEstimateCoeffBits(tin, &tout);
+                coeffBits += tout.y;
+            }
+        }
     }
     // ---- chroma: TX_32X32 DCT_DCT TUs on the real geometry ----
     const int cw = in.chroma444 ? 64 : 32;
@@ -3953,51 +4019,75 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
         const std::uint64_t predSse = sse;
         std::uint64_t rate = c.totalRate;
         std::uint8_t skip = 0;
+        std::uint8_t txDepth = 0;
         std::uint64_t coeffBitsOut = 0;
         if (lossy) {
-            std::uint64_t reconSse = 0, coeffBits = 0;
-            bool blockHasCoeff = false;
-            if (!evaluateLossy8(c, in, scratch->predY, scratch->predU, scratch->predV, qt,
-                                scratch->scan32, rateTables->me, scratch.get(), &reconSse,
-                                &coeffBits, &blockHasCoeff))
-                continue;
+            const int maxTxDepth = in.txSearch ? 1 : 0;
             const std::uint64_t fastRate = static_cast<std::uint64_t>(c.fastLumaRate) +
                                            static_cast<std::uint64_t>(c.fastChromaRate);
             const std::uint64_t skipFacCoded =
                 static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][0]);
             const std::uint64_t skipFacSkip =
                 static_cast<std::uint64_t>(rateTables->me.skipFacBits[0][1]);
-            if (!blockHasCoeff) {
-                // svt_aom_full_cost's no-coefficient arm: skipFacBits[0][1] +
-                // skipTxSizeBits (0 for an inter skip); the leaf emits skip=1.
-                skip = 1;
-                sse = reconSse;
-                rate = fastRate + skipFacSkip;
-                coeffBitsOut = 0;
-            } else {
-                const std::uint64_t txBits = cellTxSizeBits(rateTables->me, 0, c.refFrame[0], true);
-                const std::uint64_t nonSkipRate =
-                    fastRate + coeffBits + txBits + skipFacCoded;
-                const std::uint64_t nonSkipCost = static_cast<std::uint64_t>(
-                    RDCOST((std::int64_t)in.fullLambda, (std::int64_t)nonSkipRate,
-                           (std::int64_t)reconSse));
-                skip = 0;
-                sse = reconSse;
-                rate = nonSkipRate;
-                coeffBitsOut = coeffBits;
-                if (in.skipSearch) {
-                    const std::uint64_t skipRate = fastRate + skipFacSkip;
-                    const std::uint64_t skipCost = static_cast<std::uint64_t>(
-                        RDCOST((std::int64_t)in.fullLambda, (std::int64_t)skipRate,
-                               (std::int64_t)predSse));
-                    if (skipCost < nonSkipCost) {
-                        skip = 1;
-                        sse = predSse;
-                        rate = skipRate;
-                        coeffBitsOut = 0;
+            std::uint64_t bestOptionCost = (std::uint64_t)~0;
+            bool haveOption = false;
+            for (int td = 0; td <= maxTxDepth; ++td) {
+                std::uint64_t reconSse = 0, coeffBits = 0;
+                bool blockHasCoeff = false;
+                if (!evaluateLossy8(c, in, scratch->predY, scratch->predU, scratch->predV, qt,
+                                    scratch->scan32, rateTables->me, scratch.get(), td,
+                                    &reconSse, &coeffBits, &blockHasCoeff))
+                    continue;
+                std::uint64_t optSse = reconSse;
+                std::uint64_t optRate = 0;
+                std::uint64_t optCoeffBits = coeffBits;
+                std::uint8_t optSkip = 0;
+                std::uint64_t optCost = 0;
+                if (!blockHasCoeff) {
+                    // svt_aom_full_cost's no-coefficient arm: skipFacBits[0][1] +
+                    // skipTxSizeBits (0 for an inter skip); the leaf emits skip=1.
+                    optSkip = 1;
+                    optSse = reconSse;
+                    optRate = fastRate + skipFacSkip;
+                    optCoeffBits = 0;
+                    optCost = static_cast<std::uint64_t>(RDCOST(
+                        (std::int64_t)in.fullLambda, (std::int64_t)optRate, (std::int64_t)optSse));
+                } else {
+                    const std::uint64_t txBits =
+                        cellTxSizeBits(rateTables->me, td, c.refFrame[0], true);
+                    const std::uint64_t nonSkipRate =
+                        fastRate + coeffBits + txBits + skipFacCoded;
+                    const std::uint64_t nonSkipCost = static_cast<std::uint64_t>(
+                        RDCOST((std::int64_t)in.fullLambda, (std::int64_t)nonSkipRate,
+                               (std::int64_t)reconSse));
+                    optSse = reconSse;
+                    optRate = nonSkipRate;
+                    optCost = nonSkipCost;
+                    if (in.skipSearch) {
+                        const std::uint64_t skipRate = fastRate + skipFacSkip;
+                        const std::uint64_t skipCost = static_cast<std::uint64_t>(
+                            RDCOST((std::int64_t)in.fullLambda, (std::int64_t)skipRate,
+                                   (std::int64_t)predSse));
+                        if (skipCost < nonSkipCost) {
+                            optSse = predSse;
+                            optRate = skipRate;
+                            optCoeffBits = 0;
+                            optSkip = 1;
+                            optCost = skipCost;
+                        }
                     }
                 }
+                if (optCost < bestOptionCost) {
+                    bestOptionCost = optCost;
+                    sse = optSse;
+                    rate = optRate;
+                    skip = optSkip;
+                    txDepth = optSkip ? 0 : static_cast<std::uint8_t>(td);
+                    coeffBitsOut = optCoeffBits;
+                    haveOption = true;
+                }
             }
+            if (!haveOption) continue;
         } else {
             // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
             // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
@@ -4018,6 +4108,7 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
         local.candCost[ci] = cost;
         local.candCoeffBits[ci] = coeffBitsOut;
         local.candSkip[ci] = skip;
+        local.candTxDepth[ci] = txDepth;
         ++local.evaluated;
         if (cost < bestCost) {
             bestCost = cost;

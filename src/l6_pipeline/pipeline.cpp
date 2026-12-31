@@ -5453,6 +5453,10 @@ void encodeFrameInterZeroMvChromaQ(
     // (chooseInterCandidate with skipSearch); lossless qindex == 0 always
     // codes the 4x4 WHT residual chain with skip=0.
     const bool skip = qindex != 0 && searched && searchedDecision->block_mi.skip != 0;
+    // TX depth 0 (one TX_64X64 luma TU) or depth 1 (four TX_32X32 luma TUs), the
+    // depths chooseInterCandidate's txSearch evaluates for this leaf.
+    const int txDepth =
+        (!skip && qindex != 0 && searched && searchedDecision->block_mi.tx_depth == 1) ? 1 : 0;
     if (searched) {
         if (!predictInterSearchedChroma(
                 *searchedDecision, interPredictionFn, &refY.at(0, 0),
@@ -5494,7 +5498,7 @@ void encodeFrameInterZeroMvChromaQ(
         writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
     }
     if (qindex != 0)
-        writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, skip ? 1 : 0, 16, 16);
+        writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, txDepth, skip ? 1 : 0, 16, 16);
     std::int16_t lscan[1024], scan4[16];
     transforms::defaultScan32x32(lscan);
     transforms::defaultScan4x4(scan4);
@@ -5520,32 +5524,65 @@ void encodeFrameInterZeroMvChromaQ(
     } else if (!skip) {
         transforms::QuantTables qt;
         transforms::buildQuantTables(qindex, qt);
-        // Luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain.
-        std::int16_t lres[4096] = {0};
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 64; ++x)
-                lres[y * 64 + x] =
-                    static_cast<std::int16_t>(srcY.at(x, y) - reconY.at(x, y));
-        std::int32_t cb[4096] = {0}, cbTok[1024] = {0};
-        transforms::fwdTxfm2d64x64(lres, cb, 64, transforms::TxType::DCT_DCT);
-        for (int r = 0; r < 32; ++r)
-            for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
-        std::int32_t qcTok[1024] = {0}, dqTok[1024] = {0};
-        std::uint16_t eobTok = 0;
-        transforms::quantizeFp64x64Token(cbTok, qt, lscan, qcTok, dqTok, &eobTok);
-        entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
-                                  entropy::BLOCK_64X64, eobTok, 0, 0, 1,
-                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  entropy::DCT_DCT, qindex, 0, 16, 16);
-        std::int32_t dq64[4096] = {0};
-        for (int r = 0; r < 32; ++r)
-            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
-        std::uint8_t lblk[4096] = {0};
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 64; ++x) lblk[y * 64 + x] = reconY.at(x, y);
-        transforms::invTxfm2dAdd64x64(dq64, lblk, 64, transforms::TxType::DCT_DCT);
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 64; ++x) reconY.at(x, y) = lblk[y * 64 + x];
+        if (txDepth == 0) {
+            // Luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain.
+            std::int16_t lres[4096] = {0};
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x)
+                    lres[y * 64 + x] =
+                        static_cast<std::int16_t>(srcY.at(x, y) - reconY.at(x, y));
+            std::int32_t cb[4096] = {0}, cbTok[1024] = {0};
+            transforms::fwdTxfm2d64x64(lres, cb, 64, transforms::TxType::DCT_DCT);
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
+            std::int32_t qcTok[1024] = {0}, dqTok[1024] = {0};
+            std::uint16_t eobTok = 0;
+            transforms::quantizeFp64x64Token(cbTok, qt, lscan, qcTok, dqTok, &eobTok);
+            entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
+                                      entropy::BLOCK_64X64, eobTok, 0, 0, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                      entropy::DCT_DCT, qindex, 0, 16, 16);
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+            std::uint8_t lblk[4096] = {0};
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) lblk[y * 64 + x] = reconY.at(x, y);
+            transforms::invTxfm2dAdd64x64(dq64, lblk, 64, transforms::TxType::DCT_DCT);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) reconY.at(x, y) = lblk[y * 64 + x];
+        } else {
+            // Luma TX depth 1: four TX_32X32 DCT_DCT TUs in txOrg[64x64][inter]
+            // order, each transformed/quantized/reconstructed per TU.
+            buildTxOrg();
+            const entropy::TxSize txSize = entropy::txDepthToTxSize[1][entropy::BLOCK_64X64];
+            const int tuCount = entropy::txBlocksPerDepth[entropy::BLOCK_64X64][1];
+            for (int ti = 0; ti < tuCount; ++ti) {
+                const int ox = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].x);
+                const int oy = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].y);
+                std::int16_t lres[1024];
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x)
+                        lres[y * 32 + x] = static_cast<std::int16_t>(
+                            srcY.at(ox + x, oy + y) - reconY.at(ox + x, oy + y));
+                std::int32_t lcb[1024] = {0}, lqc[1024] = {0}, ldq[1024] = {0};
+                transforms::fwdTxfm2d32x32(lres, lcb, 32, transforms::TxType::DCT_DCT);
+                std::uint16_t leob = 0;
+                transforms::quantizeFp32x32(lcb, qt, lscan, lqc, ldq, &leob);
+                entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, txSize,
+                                          entropy::BLOCK_64X64, leob, oy / 4, ox / 4, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                          entropy::DCT_DCT, qindex, 1);
+                std::uint8_t lblk[1024];
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x)
+                        lblk[y * 32 + x] = reconY.at(ox + x, oy + y);
+                transforms::invTxfm2dAdd32x32(ldq, lblk, 32, transforms::TxType::DCT_DCT);
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x)
+                        reconY.at(ox + x, oy + y) = lblk[y * 32 + x];
+            }
+        }
         // Chroma: TX_32X32 DCT_DCT TUs (four per 64x64 4:4:4 plane, two per
         // 32x64 4:2:2 plane). The zero-MV prediction is already in recon; the
         // residual is transformed directly with no intra DC prediction.

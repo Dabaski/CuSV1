@@ -413,6 +413,10 @@ struct InterRerankInput {
     // RDCOST is strictly smaller. The 8-bit 4:4:4/4:2:2 low-delay P leaf sets
     // this; its emitter codes skip=1 blocks.
     int skipSearch;
+    // Steering item 3: when set, lossy scoring also searches luma TX depth 1
+    // (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) for the 8-bit
+    // 4:4:4/4:2:2 low-delay P leaf, mirroring the HBD re-rank txSearch.
+    int txSearch;
 };
 
 struct InterRerankResult {
@@ -423,6 +427,7 @@ struct InterRerankResult {
     std::uint64_t candRate[kInterDecisionMaxCands];  // rate used in the cost
     std::uint64_t candCoeffBits[kInterDecisionMaxCands];  // coefficient bits in that rate
     std::uint8_t candSkip[kInterDecisionMaxCands];        // 1 = skip option chosen
+    std::uint8_t candTxDepth[kInterDecisionMaxCands];     // luma TX depth chosen (0 or 1)
     std::uint32_t evaluated;
 };
 
@@ -431,13 +436,16 @@ struct InterRerankResult {
 // others (compound, warped, OBMC, inter-intra) are left at the max sentinel
 // and cannot win. For lossy qindex > 0 the cost follows svt_aom_full_cost
 // (rd_cost.c:1349-1470): coded residual rate = fastLumaRate + fastChromaRate +
-// coefficient bits + getTxSizeBits(0) at the 64x64 cell's zero TX context +
-// skipFacBits[0][0]; a zero-coefficient block takes the no-coeff arm
+// coefficient bits + getTxSizeBits(depth, true) at the 64x64 cell's zero TX
+// context + skipFacBits[0][0]; a zero-coefficient block takes the no-coeff arm
 // (fastLumaRate + fastChromaRate + skipFacBits[0][1]) and the emitter codes
 // skip=1; with in.skipSearch the skip option uses the skip rate and wins only
-// when strictly cheaper. Lossless qindex == 0 keeps the real-plane WHT
-// coefficient-bit model. Returns the chosen index, or kInterDecisionMaxCands
-// when nothing could be evaluated (the caller then keeps its proxy decision).
+// when strictly cheaper. With in.txSearch the lossy path also scores luma TX
+// depth 1 (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) and keeps the
+// cheaper RDCOST option (candTxDepth; skip always reports depth 0). Lossless
+// qindex == 0 keeps the real-plane WHT coefficient-bit model and depth 0.
+// Returns the chosen index, or kInterDecisionMaxCands when nothing could be
+// evaluated (the caller then keeps its proxy decision).
 std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
                                    const InterRerankInput& in,
                                    InterRerankResult* out = nullptr);

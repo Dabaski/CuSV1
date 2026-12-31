@@ -2187,8 +2187,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     pipeline::InterDecisionTrace tr{};
                     std::vector<pipeline::InterCarriedState> carried(1);
                     (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
-                    // Normalize the proxy's skip/tx_depth; the HBD-style 8-bit
-                    // skip decision below sets blk.block_mi.skip (tx_depth stays 0).
+                    // Normalize the proxy's skip/tx_depth; the 8-bit skip and
+                    // TX-depth decision below sets blk.block_mi.skip/tx_depth.
                     blk.block_mi.skip = 0;
                     blk.block_mi.tx_depth = 0;
                     // Real 8-bit re-rank (steering item 3): the proxy decision
@@ -2223,6 +2223,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         rrIn.allowHighPrecisionMv = 1;
                         rrIn.interPredictionFn = &interPredictAdapter;
                         rrIn.skipSearch = 1;
+                        rrIn.txSearch = 1;
                         pipeline::InterRerankResult rr{};
                         const std::uint32_t chosen8 =
                             pipeline::chooseInterCandidate(tr, rrIn, &rr);
@@ -2246,12 +2247,12 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                             blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = rr.candSkip[chosen8];
+                            blk.block_mi.tx_depth = rr.candTxDepth[chosen8];
                             rerankChosenIndex = chosen8;
                             rerankChosenCost = rr.chosenCost;
                             rerankChosenDist = rr.candSse[chosen8];
                         }
                     }
-                    blk.block_mi.tx_depth = 0;
                     pipeline::encodeFrameInterZeroMvChromaQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
@@ -2268,7 +2269,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         result->mvX = blk.block_mi.mv[0][0];
                         result->mvY = blk.block_mi.mv[0][1];
                         result->skip = blk.block_mi.skip;
-                        result->txDepth = 0;
+                        result->txDepth = blk.block_mi.tx_depth;
                     }
                 } else {
                 pipeline::InterDecisionInput in{};
@@ -3660,10 +3661,9 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                 deblockBlocks[(std::size_t)t].mode = static_cast<int>(mi.mode);
                 // encodeHbd10InterLeaf emits every 64x64 leaf as single-ref
                 // LAST; skip and tx_depth follow the HBD decisions (steering
-                // item 1: the 4:2:0/mono re-rank honors skip and TX depth 0/1;
-                // the 4:4:4/4:2:2 leaf keeps skip=0/tx_depth=0), so the
-                // deblock mi-grid carries the signalled state, not the
-                // downshifted search's txDepth/skip.
+                // items 1/3: the 4:2:0/mono and HBD 4:4:4/4:2:2 re-ranks honor
+                // skip and TX depth 0/1), so the deblock mi-grid carries the
+                // signalled state, not the downshifted search's txDepth/skip.
                 deblockBlocks[(std::size_t)t].refFrame0 = 1;  // LAST_FRAME
                 deblockBlocks[(std::size_t)t].txDepth =
                     tileDecisions[(std::size_t)t].block_mi.tx_depth;

@@ -8356,6 +8356,48 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   736.1 s) matrix reruns 0 failures in isolated output dirs.
   Full Release CTest 25/25 in 269.48 s; full Debug ASan CTest
   25/25 in 1075.56 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- 8-bit 4:4:4/4:2:2 low-delay P TX-depth decision and depth-1 8-bit
+  zero-MV chroma leaf (steering item 3, slice 7) (2026-12-31):
+  InterRerankInput gains txSearch; InterRerankResult gains
+  candTxDepth; evaluateLossy8 takes txDepth and at depth 1 scores
+  four TX_32X32 DCT_DCT luma TUs in raster order
+  (fwdTxfm2d32x32, quantizeFp32x32, invTxfm2dAdd32x32, per-TU
+  txbEstimateCoeffBits with cleared level/context buffers) beside
+  the depth-0 TX_64X64 compacted token chain; chroma TX_32X32 TUs
+  unchanged. chooseInterCandidate (lossy qindex > 0) loops
+  td = 0..(txSearch ? 1 : 0), uses
+  cellTxSizeBits(me, td, c.refFrame[0], true) for the chosen
+  depth, applies the no-coefficient / skipSearch arms per depth
+  and keeps the cheaper RDCOST option (skip reports depth 0).
+  forced_inter_driver.cpp 8-bit 4:4:4/4:2:2 branch sets
+  rrIn.txSearch = 1, copies rr.candTxDepth[chosen8] to
+  blk.block_mi.tx_depth and reports F1FrameDecision.txDepth;
+  tileDecisions stores the signalled block so the 8-bit deblock
+  txDepth grid follows it; the stale HBD deblock comment claiming
+  the 4:4:4/4:2:2 leaf keeps skip=0/tx_depth=0 was corrected
+  forward. encodeFrameInterZeroMvChromaQ derives txDepth from
+  the searched block, signals it via writeSearchedInterLeafTxSize
+  and at depth 1 codes four TX_32X32 DCT_DCT luma TUs in txOrg
+  order (writeBlockCoeffs at oy/4, ox/4, invTxfm2dAdd32x32 recon);
+  lossless qindex == 0 and depth 0 keep the existing chains.
+  Tests: 8-bit low-delay P TX search picks depth 1 for a
+  high-frequency P residual; 8-bit re-rank TX search picks depth
+  1 when four TX_32X32 TUs beat one TX_64X64. RED: depth-0-only
+  8-bit leaf coded the checkerboard as skip (CHECK(d1.skip == 0u)
+  values 1==0; CHECK(d1.txDepth == 1u) values 0==1, both formats;
+  red_8bit_tx_behavior.log) and C2039 candTxDepth/txSearch
+  (red_8bit_tx_build.log). GREEN: focused 3 cases/42 assertions;
+  full l19 56/56 cases, 186,550 assertions; l6 577/577, 1,499,074;
+  CLI 74/74, 951,267; probe_8bit_tx.py 38 cases ALL_OK (18
+  eight-bit 4:4:4/4:2:2 streams changed: e.g. 444_8 checker q100
+  6,962 -> 4,069 bytes, 444_8 checker 128x128 q100 25,069 ->
+  15,787, 422_8 checker 128x128 q100 4,126 -> 12,960, 444_8 noise
+  q40 21,959 -> 27,970, 422_8 noise q40 12,259 -> 18,429; HBD,
+  8-bit 4:2:0/mono and lossless controls byte-identical); 16 probes
+  ALL_OK; part-3 (936 cases, 506.1 s) and part-4 (1,392 cases,
+  757.7 s) matrix reruns 0 failures in isolated output dirs.
+  Full Release CTest 25/25 in 268.75 s; full Debug ASan CTest
+  25/25 in 1078.63 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
