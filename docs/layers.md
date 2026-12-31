@@ -7953,6 +7953,22 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `y444p12_restoration_64x64_q100.obu`, `y444p12_full_64x64_q100.obu`,
   `y422p12_restoration_64x64_q100.obu` and `y422p12_full_64x64_q100.obu`.
   Full CLI 70/70 cases, 950,931 assertions.
+- 12-bit low-delay P for 4:4:4/4:2:2 (2026-12-30):
+  `encodeFrameInterZeroMvChromaHbd10Q` takes a trailing `bitDepth`
+  (default 10) used for quant tables, highbd forward/inverse transforms
+  and lossless WHT (`emitHbdLosslessInter4x4TU` takes `bd`);
+  `LowDelayPEncoder` carries `bitDepth` and `lowDelayPEncodeFrame10`
+  passes it to the keyframe walk, zero-MV P leaf, deblock, CDEF,
+  restoration and pass-2 calls. The 10-bit low-delay P `StreamConfig`
+  block sets `encoderBitDepth = enc->bitDepth` and PROFESSIONAL profile
+  for 12-bit 4:4:4 (HIGH for 8/10-bit); `emitLowDelayFrame` routes
+  `bit_depth >= 10` to the 16-bit session. External probe over 16 cases
+  (4:4:4/4:2:2; 4f/6f gop 4/3; 64x64/128x128/192x128 3x2; lossless and
+  q100 full chain): enc=0 dec=0 aom=0, lossless recon == source, lossy
+  recon != source, FFmpeg/libdav1d and libaom-av1 decode raw equal to
+  encoder recon. FFmpeg acceptance includes `ldp444p12_lossless_4f.obu`,
+  `ldp444p12_lossy_full_4f.obu`, `ldp422p12_lossless_4f.obu` and
+  `ldp422p12_lossy_full_4f.obu`. Full CLI 71/71 cases, 951,040 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

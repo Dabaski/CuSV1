@@ -5055,7 +5055,7 @@ static void emitHbdLosslessInter4x4TU(const std::uint16_t* src, int srcStride,
                                        entropy::DcSignLevelCoeffNa* na, int planeMiCols,
                                        int planeMiRows, entropy::AomWriter* w,
                                        entropy::EcFrameContext* fc,
-                                       const std::int16_t scan4[16]) {
+                                       const std::int16_t scan4[16], int bd = 10) {
     std::uint16_t pred[16];
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x) pred[y * 4 + x] = recon[(sy + y) * reconStride + sx + x];
@@ -5084,9 +5084,9 @@ static void emitHbdLosslessInter4x4TU(const std::uint16_t* src, int srcStride,
     std::uint16_t dstR[16], dstW[16];
     for (int k = 0; k < 16; ++k) dstR[k] = pred[k];
     if (eob > 1)
-        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, 10);
+        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, bd);
     else
-        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, 10);
+        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, bd);
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x)
             recon[(sy + y) * reconStride + sx + x] = dstW[y * 4 + x];
@@ -5451,7 +5451,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst) {
+    const KeyframeRestorationState* rst, int bitDepth) {
     if (w == nullptr || fc == nullptr || srcY == nullptr || refY == nullptr ||
         reconY == nullptr)
         return;
@@ -5461,7 +5461,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     if (srcU == nullptr || srcV == nullptr || refU == nullptr || refV == nullptr ||
         reconU == nullptr || reconV == nullptr)
         return;
-    constexpr int bd = 10;
+    const int bd = bitDepth;
     const int uvW = cw, uvH = ch;
     interCdfBeginFrame(1);
     entropy::odEcEncReset(&w->ec);
@@ -5494,7 +5494,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
                 emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
                                            entropy::BLOCK_64X64,
                                            entropy::COMPONENT_LUMA, naY, 16, 16, w, fc,
-                                           scan4);
+                                           scan4, bd);
         const entropy::BlockSize cbs =
             chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
         const int planeMiCols = cw / 4, planeMiRows = ch / 4;
@@ -5507,7 +5507,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
                     emitHbdLosslessInter4x4TU(csrc, cw, crecon, cw, tx, ty, ty / 4,
                                                tx / 4, cbs, entropy::COMPONENT_CHROMA,
                                                cna, planeMiCols, planeMiRows, w, fc,
-                                               scan4);
+                                               scan4, bd);
         }
     } else {
         // Luma TX_64X64 DCT_DCT on the compacted 32x32 token domain.

@@ -539,7 +539,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst = nullptr);
+    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

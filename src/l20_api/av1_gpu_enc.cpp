@@ -345,7 +345,7 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         }
         enc->rcLastQIdx = frameQIdx;
     }
-    if (enc->cfg.bit_depth == 10) {
+    if (enc->cfg.bit_depth >= 10) {
         const bool mono = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
         std::vector<std::uint16_t> srcY16((std::size_t)W * H);
         std::vector<std::uint16_t> srcU16((std::size_t)cw * ch);
@@ -1618,10 +1618,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "12-bit keyframes require 4:4:4 or 4:2:2 (PROFESSIONAL profile)";
             return nullptr;
         }
-        if (cfg->gop_size > 1) {
-            createError() = "12-bit low-delay P is not wired yet";
-            return nullptr;
-        }
     }
     if (hbd10) {
         // P4-10a: 10-bit MAIN 4:2:0 or monochrome keyframe walk (HBD
@@ -1940,11 +1936,12 @@ return nullptr;
                                                  enc->cfg.restoration != 0,
                                                  enc->cfg.width, enc->cfg.height,
                                                  enc->cfg.chroma == AV1_GPU_CHROMA_MONO,
-                                                 enc->cfg.bit_depth == 10,
+                                                 enc->cfg.bit_depth >= 10,
                                                  enc->cfg.deblock != 0,
                                                  enc->cfg.cdef != 0,
                                                  enc->cfg.chroma == AV1_GPU_CHROMA_444,
-                                                 enc->cfg.chroma == AV1_GPU_CHROMA_422);
+                                                 enc->cfg.chroma == AV1_GPU_CHROMA_422,
+                                                 enc->cfg.bit_depth);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

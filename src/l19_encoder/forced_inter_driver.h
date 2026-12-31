@@ -413,7 +413,7 @@ LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration = false, int wid
                                   int height = 64, bool monochrome = false,
                                   bool hbd10 = false, bool deblock = false,
                                   bool cdef = false, bool chroma444 = false,
-                                  bool chroma422 = false);
+                                  bool chroma422 = false, int bitDepth = 10);
 void lowDelayPDestroy(LowDelayPEncoder* enc);
 
 // Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =

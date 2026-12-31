@@ -1832,7 +1832,7 @@ static constexpr int kF1Extend = kF1Border - 1;
 
 struct LowDelayPEncoder {
     LowDelayPEncoder(int g, bool restoration, int w, int h, bool mono, bool hbd, bool db,
-                      bool cd, bool c444, bool c422)
+                      bool cd, bool c444, bool c422, int bd)
         : gopSize(g),
           restoration(restoration),
           deblock(db),
@@ -1843,6 +1843,7 @@ struct LowDelayPEncoder {
           hbd10(hbd),
           chroma444(c444),
           chroma422(c422),
+          bitDepth(bd),
           frameIndex(0),
           prevY(w, h, kF1Border),
           prevU(c444 ? w : w / 2, (c444 || c422) ? h : h / 2, kF1Border),
@@ -1868,6 +1869,7 @@ struct LowDelayPEncoder {
     bool hbd10;
     bool chroma444;
     bool chroma422;
+    int bitDepth;
     std::uint32_t frameIndex;
     pixels::Plane prevY;
     pixels::Plane prevU;
@@ -1959,14 +1961,14 @@ static void copyReconToPrev16(const std::uint16_t* rY, const std::uint16_t* rU,
 
 LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int height,
                                    bool monochrome, bool hbd10, bool deblock, bool cdef,
-                                   bool chroma444, bool chroma422) {
+                                   bool chroma444, bool chroma422, int bitDepth) {
     if (gopSize < 1 || width < 64 || height < 64 || width > 4096 || height > 4096) return nullptr;
     if ((width % 64) != 0 || (height % 64) != 0) return nullptr;
     const int tileCols = width / 64;
     const int tileRows = height / 64;
     if (tileCols * tileRows > 128) return nullptr;
     return new LowDelayPEncoder(gopSize, restoration, width, height, monochrome, hbd10,
-                                 deblock, cdef, chroma444, chroma422);
+                                 deblock, cdef, chroma444, chroma422, bitDepth);
 }
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
@@ -3061,7 +3063,7 @@ nullptr : recUT, mono ?
 nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     &fcTile, &naWY, &naWU, &naWV, mono ?
 1 : 0,
-                    nullptr, enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
+                    nullptr, enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, enc->bitDepth);
             } else {
                 if (enc->chroma444 || enc->chroma422) {
                     const int strideYFull = W + 2 * kF1Border;
@@ -3104,7 +3106,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     pipeline::encodeFrameInterZeroMvChromaHbd10Q(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr,
+                        enc->bitDepth);
                     auto& mi = tileDecisions[(std::size_t)tileIndex].block_mi;
                     mi.mode = static_cast<l16_rdo::PredictionMode>(13);
                     mi.ref_frame[0] = 1;
@@ -3309,7 +3312,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                     sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
                     sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
                     cStrideS, baseQIdx, levels, deblockBlocksPtr, sbCols, sbRows,
-                    enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0))
+                    enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, enc->bitDepth))
                 return 0;
             for (int row = 0; row < H; ++row)
                 for (int col = 0; col < W; ++col)
@@ -3338,7 +3341,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             if (!pipeline::applyCdefToRecon10(reconY, mono ? nullptr : reconU,
                                               mono ? nullptr : reconV, W, H, W, cw, baseQIdx,
                                               strength, mono, enc->chroma444,
-                                              enc->chroma422))
+                                              enc->chroma422, enc->bitDepth))
                 return 0;
             frameCdefStrength[0] = strength[0];
             frameCdefStrength[1] = strength[1];
@@ -3383,7 +3386,7 @@ nullptr : srcVF.data(),
                 preFilteredY.empty() ? nullptr : preFilteredY.data(),
                 preFilteredU.empty() ? nullptr : preFilteredU.data(),
                 preFilteredV.empty() ? nullptr : preFilteredV.data(),
-                enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0)) {
+                enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, enc->bitDepth)) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -3457,7 +3460,7 @@ nullptr : recUT, mono ?
 nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         &fcTile, &naWY, &naWU, &naWV, mono ?
 1 : 0, &rstTile,
-                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, enc->bitDepth);
                 } else {
                     if (enc->chroma444 || enc->chroma422) {
                         const int strideYFull = W + 2 * kF1Border;
@@ -3502,7 +3505,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         pipeline::encodeFrameInterZeroMvChromaHbd10Q(
                             srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT,
                             recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile);
+                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile,
+                        enc->bitDepth);
                     } else {
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = 32 + 2 * kF1Border;
@@ -3597,12 +3601,14 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
 1 : 0;
     sc.chroma444 = enc->chroma444 ? 1 : 0;
     sc.chroma422 = enc->chroma422 ? 1 : 0;
-    sc.profile = enc->chroma444 ? 1 : (enc->chroma422 ? 2 : 0);
+    // 8/10-bit 4:4:4 uses HIGH profile; 12-bit 4:4:4 and every 4:2:2 use
+    // PROFESSIONAL profile (the only profile admitting 12-bit).
+    sc.profile = (enc->chroma444 && enc->bitDepth != 12) ? 1 : ((enc->chroma444 || enc->chroma422) ? 2 : 0);
     sc.frameRate = frameRate;
     sc.enableRestoration = 0;
     if (enc->restoration) sc.enableRestoration = 1;
     if (enc->cdef) sc.cdefLevel = 1;
-    sc.encoderBitDepth = 10;
+    sc.encoderBitDepth = enc->bitDepth;
     sc.tileColsLog2 = tileColsLog2;
     sc.tileRowsLog2 = tileRowsLog2;
     bitstream::FrameConfig frame{};

@@ -166,7 +166,7 @@ void usage() {
         "                   [--level N] [--sps-max WxH] [--deblock] [--cdef] [--restoration]\n"
         "                   [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0, mono, 4:4:4 or 4:2:2; 10-bit C420p10/Cmono10/C444p10/C422p10;\n"
-        "                12-bit C444p12/C422p12 keyframes, lossless/lossy, deblock/CDEF/restoration, no low-delay P)\n"
+        "                12-bit C444p12/C422p12 keyframes and zero-MV low-delay P, lossless/lossy, deblock/CDEF/restoration)\n"
         "                8-bit keyframes: 64x64 decision walk or the generic keyframe tree walk\n"
         "                (multiples of 8 up to 4096; 64x64 roots + 16x16 and 8x8 partial-edge\n"
         "                leaves), single-tile or multi-tile; 10-bit keyframes: generic grid; 8/10-bit\n"
