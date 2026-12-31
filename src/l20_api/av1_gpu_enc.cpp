@@ -127,7 +127,8 @@ struct Av1GpuEnc {
     bool eos = false;
     int framesSent = 0;
     // P4-6 F1: low-delay P session state (gop_size > 1): the l19 carried-CDF
-    // chain (64x64 4:2:0 8-bit q100; primary_ref 0 + refresh_frame_context
+    // chain (4:2:0/mono full-RD 8-bit and 10-bit downshifted; 4:4:4/4:2:2
+    // zero-MV 8-bit and 10-bit; primary_ref 0 + refresh_frame_context
     // BACKWARD + LD-CQP RPS; see forced_inter_driver.h).
     l19_encoder::LowDelayPEncoder* lowDelay = nullptr;
     // P4-12c F1-2: the previous frame's picked qindex, the refBaseQIdx the
@@ -287,8 +288,9 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
 // P4-6 F1: encode one low-delay P frame (gop_size > 1) through the l19
 // carried-CDF chain (keyframe on every gop boundary, P frames otherwise) and
 // queue its temporal unit. The session config is validated at create to the
-// F1 surface (64x64 4:2:0 8-bit, qp 1..255, positive fps, level/max dims threaded);
-// the recon update is the frame's decode-
+// F1 surface (64x64-grid low-delay P; 8-bit 4:2:0/mono qp 0..255, 8-bit and
+// 10-bit 4:4:4/4:2:2 zero-MV, 10-bit 4:2:0/mono; positive fps, level/max dims
+// threaded); the recon update is the frame's decode-
 // side reconstruction (most recent frame until the next send).
 bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
@@ -342,8 +344,8 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     if (enc->cfg.bit_depth == 10) {
         const bool mono = enc->cfg.chroma == AV1_GPU_CHROMA_MONO;
         std::vector<std::uint16_t> srcY16((std::size_t)W * H);
-        std::vector<std::uint16_t> srcU16((std::size_t)(W / 2) * (H / 2));
-        std::vector<std::uint16_t> srcV16((std::size_t)(W / 2) * (H / 2));
+        std::vector<std::uint16_t> srcU16((std::size_t)cw * ch);
+        std::vector<std::uint16_t> srcV16((std::size_t)cw * ch);
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col) {
                 const std::size_t off = (std::size_t)row * ys + (std::size_t)col * 2;
@@ -351,19 +353,19 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
                     (std::uint16_t)(y[off] | ((std::uint16_t)y[off + 1] << 8));
             }
         if (!mono) {
-            for (int row = 0; row < H / 2; ++row)
-                for (int col = 0; col < W / 2; ++col) {
+            for (int row = 0; row < ch; ++row)
+                for (int col = 0; col < cw; ++col) {
                     const std::size_t offU = (std::size_t)row * us + (std::size_t)col * 2;
                     const std::size_t offV = (std::size_t)row * vs + (std::size_t)col * 2;
-                    srcU16[(std::size_t)row * (W / 2) + col] =
+                    srcU16[(std::size_t)row * cw + col] =
                         (std::uint16_t)(u[offU] | ((std::uint16_t)u[offU + 1] << 8));
-                    srcV16[(std::size_t)row * (W / 2) + col] =
+                    srcV16[(std::size_t)row * cw + col] =
                         (std::uint16_t)(v[offV] | ((std::uint16_t)v[offV + 1] << 8));
                 }
         }
         std::vector<std::uint16_t> recY16((std::size_t)W * H, 0);
-        std::vector<std::uint16_t> recU16((std::size_t)(W / 2) * (H / 2), 0);
-        std::vector<std::uint16_t> recV16((std::size_t)(W / 2) * (H / 2), 0);
+        std::vector<std::uint16_t> recU16((std::size_t)cw * ch, 0);
+        std::vector<std::uint16_t> recV16((std::size_t)cw * ch, 0);
         const std::uint32_t n10 = l19_encoder::lowDelayPEncodeFrame10(
             enc->lowDelay, srcY16.data(), mono ?
 nullptr : srcU16.data(),
@@ -1635,16 +1637,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (chroma444) {
         // Checkpoint 1: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
         // on the generic grid, single-tile and multi-tile, with deblock, CDEF
-        // and restoration wired on lossy frames. 8-bit 4:4:4 low-delay P is
-        // wired (zero-MV LAST prediction: lossless WHT4x4 or lossy TX_64X64 /
-        // TX_32X32 residual, full filter chain); 10-bit 4:4:4 low-delay P is a
-        // later slice.
-        if (cfg->gop_size > 1 && cfg->bit_depth != 8) {
-            createError() =
-                "4:4:4 low-delay P is wired only for 8-bit (zero-MV); "
-                "10-bit 4:4:4 low-delay P is a later slice";
-            return nullptr;
-        }
+        // and restoration wired on lossy frames. 8-bit and 10-bit 4:4:4
+        // low-delay P are wired with zero-MV LAST prediction (lossless WHT4x4
+        // or lossy TX_64X64/TX_32X32 residual) and the full filter chain.
     }
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
         // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless and lossy keyframes on
@@ -1652,15 +1647,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // subsampling 1/0): 64-multiple leaves use a 32x64 chroma block coded
         // as two TX_32X32 TUs, 16x16 leaves use TX_8X16 chroma and 8x8 leaves
         // use TX_4X8 chroma. Deblock, CDEF and restoration are wired on lossy
-        // frames. 8-bit 4:2:2 low-delay P is wired (zero-MV LAST prediction:
-        // lossless WHT4x4 or lossy TX_64X64 / TX_32X32 residual, full filter
-        // chain); 10-bit 4:2:2 low-delay P is a later slice.
-        if (cfg->gop_size > 1 && cfg->bit_depth != 8) {
-            createError() =
-                "4:2:2 low-delay P is wired only for 8-bit (zero-MV); "
-                "10-bit 4:2:2 low-delay P is a later slice";
-            return nullptr;
-        }
+        // frames. 8-bit and 10-bit 4:2:2 low-delay P are wired with zero-MV
+        // LAST prediction (lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual)
+        // and the full filter chain.
     }
     if (cfg->qp == 0) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
@@ -2025,7 +2014,7 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     }
     const std::uint8_t* yp = static_cast<const std::uint8_t*>(y);
     if (enc->cfg.gop_size > 1) {
-        // P4-6 F1: low-delay P chain: 64x64 4:2:0 8-bit.
+        // P4-6 F1: low-delay P chain (64x64-grid; chroma formats per create).
         if (!emitLowDelayFrame(enc, yp, static_cast<const std::uint8_t*>(u),
                                static_cast<const std::uint8_t*>(v), ys, us, vs, pts)) {
             setError(enc, "low-delay P frame encode failed");

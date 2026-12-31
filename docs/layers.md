@@ -7884,6 +7884,24 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   encoder recon. The lossless chroma probe (10 cases) was re-run ALL_OK.
   FFmpeg acceptance includes `ldp444_lossy_full_4f.obu` and
   `ldp422_lossy_full_4f.obu`. Full CLI 69/69 cases, 950,670 assertions.
+- 10-bit low-delay P for 4:4:4 and 4:2:2 (2026-12-30):
+  `encodeFrameInterZeroMvChromaHbd10Q` codes one 64x64 tile with zero-MV
+  LAST prediction, the searched leaf plan, TX_MODE_SELECT tx-size symbol
+  and HBD residual: lossless HBD WHT4x4 TUs or lossy HBD TX_64X64 luma
+  (compacted token domain) and TX_32X32 chroma TUs (four per 64x64 4:4:4
+  plane, two per 32x64 4:2:2 plane). `lowDelayPEncodeFrame10` generalizes
+  tile/plane chroma geometry, keyframe and pass-2 restoration paths,
+  deblock/CDEF/restoration chroma flags and StreamConfig HIGH/PROFESSIONAL
+  fields; `emitLowDelayFrame` builds cw/ch 16-bit planes/recon; create
+  admits 10-bit 4:4:4/4:2:2 low-delay P. Fixed during the slice:
+  `copyReconToPrev16` used W/2,H/2 dims/stride for prevU16/prevV16, which
+  misplaced the 10-bit chroma reference for 4:4:4/4:2:2 P frames. External
+  probe over 14 cases (4:4:4/4:2:2, 10-bit; 64x64 4f lossless/plain/full,
+  128x128 4f full, 192x128 4f 3x2 full, 64x64 6f gop3 full, 128x128 8f gop4
+  full): FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder recon.
+  FFmpeg acceptance includes `ldp444p10_lossless_4f.obu`,
+  `ldp444p10_lossy_full_4f.obu`, `ldp422p10_lossless_4f.obu` and
+  `ldp422p10_lossy_full_4f.obu`. Full CLI 69/69 cases, 950,736 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

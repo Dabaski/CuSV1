@@ -526,6 +526,21 @@ void encodeFrameInterZeroMvChromaQ(
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
     const KeyframeRestorationState* rst = nullptr);
 
+// Checkpoint 1: 10-bit (HBD) twin of encodeFrameInterZeroMvChromaQ for one
+// 64x64 tile at 4:4:4 / 4:2:2. Planes are contiguous uint16 samples: luma
+// stride 64, chroma stride 64 (4:4:4) or 32 (4:2:2). qindex 0 codes HBD 4x4
+// WHT residual TUs; qindex != 0 codes TX_64X64 luma (compacted token domain)
+// and TX_32X32 chroma TUs. The optional rst state emits the tile restoration
+// block for pass-2 emission. Returns without writing on shape mismatch.
+void encodeFrameInterZeroMvChromaHbd10Q(
+    const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
+    const std::uint16_t* refY, const std::uint16_t* refU, const std::uint16_t* refV,
+    std::uint16_t* reconY, std::uint16_t* reconU, std::uint16_t* reconV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
+    const KeyframeRestorationState* rst = nullptr);
+
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
 // from that carrier (the P2-10 decision driver's output), the real prediction

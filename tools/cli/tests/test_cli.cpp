@@ -3613,12 +3613,11 @@ TEST_CASE("Checkpoint 1: 8x8 partial-edge keyframe leaves (lossless and lossy)")
     std::filesystem::remove(rec);
 }
 
-// Checkpoint 1: 8-bit low-delay P for 4:4:4 and 4:2:2. P frames use zero-MV
-// LAST prediction; lossless uses 4x4 WHT residual TUs, lossy uses TX_64X64
-// luma and TX_32X32 chroma TUs with the full filter chain. Keyframes at GOP
-// boundaries use the keyframe tree walk. 10-bit 4:4:4/4:2:2 low-delay P
-// remains refused.
-TEST_CASE("Checkpoint 1: 8-bit low-delay P 4:4:4 and 4:2:2") {
+// Checkpoint 1: 8-bit and 10-bit low-delay P for 4:4:4 and 4:2:2. P frames use
+// zero-MV LAST prediction; lossless uses 4x4 WHT residual TUs, lossy uses
+// TX_64X64 luma and TX_32X32 chroma TUs with the full filter chain. Keyframes
+// at GOP boundaries use the keyframe tree walk.
+TEST_CASE("Checkpoint 1: low-delay P 4:4:4 and 4:2:2 (8-bit and 10-bit)") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in = dir / "ldp_ll_chroma.y4m";
     const std::filesystem::path out = dir / "ldp_ll_chroma.obu";
@@ -3676,7 +3675,7 @@ TEST_CASE("Checkpoint 1: 8-bit low-delay P 4:4:4 and 4:2:2") {
                               " F30:1 Ip A1:1 C422",
                           ys, us, vs);
     };
-    auto make422p10 = [](int w, int h, int n) {
+    auto make422p10 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
         std::vector<std::vector<std::uint8_t>> ys, us, vs;
         for (int f = 0; f < n; ++f) {
             std::vector<std::uint8_t> y, u, v;
@@ -3691,6 +3690,11 @@ TEST_CASE("Checkpoint 1: 8-bit low-delay P 4:4:4 and 4:2:2") {
                     appendLe16(&u, uv);
                     appendLe16(&v, static_cast<std::uint16_t>(1023 - uv));
                 }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
             ys.push_back(std::move(y));
             us.push_back(std::move(u));
             vs.push_back(std::move(v));
@@ -3798,12 +3802,47 @@ TEST_CASE("Checkpoint 1: 8-bit low-delay P 4:4:4 and 4:2:2") {
                    nullptr, true);
     }
     {
-        // Refusals: 10-bit 4:4:4/4:2:2 low-delay P are not wired yet.
-        writeFile(in.string(), hbdY4m444p10(64, 64, 4));
+        // 10-bit 4:4:4 lossless and lossy low-delay P.
+        std::vector<std::uint8_t> raw;
+        const std::vector<std::uint8_t> f64 = hbdRaw444p10(64, 64);
+        for (int f = 0; f < 4; ++f) raw.insert(raw.end(), f64.begin(), f64.end());
+        check("444 10b 64x64 4f gop4", hbdY4m444p10(64, 64, 4), raw, "4", nullptr);
+        raw.clear();
+        const std::vector<std::uint8_t> f128 = hbdRaw444p10(128, 128);
+        for (int f = 0; f < 4; ++f) raw.insert(raw.end(), f128.begin(), f128.end());
+        checkLossy("444 10b q100 128x128 4f gop4 full", hbdY4m444p10(128, 128, 4), raw,
+                   "4", nullptr, true);
+        raw.clear();
+        const std::vector<std::uint8_t> f192 = hbdRaw444p10(192, 128);
+        for (int f = 0; f < 4; ++f) raw.insert(raw.end(), f192.begin(), f192.end());
+        checkLossy("444 10b q100 192x128 4f gop4 3x2 full", hbdY4m444p10(192, 128, 4),
+                   raw, "4", "3x2", true);
+        raw.clear();
+        for (int f = 0; f < 6; ++f) raw.insert(raw.end(), f64.begin(), f64.end());
+        checkLossy("444 10b q100 64x64 6f gop3 full", hbdY4m444p10(64, 64, 6), raw, "3",
+                   nullptr, true);
+    }
+    {
+        // 10-bit 4:2:2 lossless and lossy low-delay P.
+        std::vector<std::uint8_t> raw;
+        check("422 10b 64x64 4f gop4", make422p10(64, 64, 4, &raw), raw, "4", nullptr);
+        raw.clear();
+        checkLossy("422 10b q100 128x128 4f gop4 full", make422p10(128, 128, 4, &raw),
+                   raw, "4", nullptr, true);
+        raw.clear();
+        checkLossy("422 10b q100 192x128 4f gop4 3x2 full", make422p10(192, 128, 4, &raw),
+                   raw, "4", "3x2", true);
+        raw.clear();
+        checkLossy("422 10b q100 64x64 6f gop3 full", make422p10(64, 64, 6, &raw), raw,
+                   "3", nullptr, true);
+    }
+    {
+        // Low-delay P still requires 64-multiple dimensions for 4:4:4/4:2:2.
+        writeFile(in.string(), hbdY4m444p10(72, 64, 4));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
                  4);
-        writeFile(in.string(), make422p10(64, 64, 4));
+        writeFile(in.string(), make422p10(72, 64, 4, nullptr));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
                  4);
@@ -5978,11 +6017,16 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// 10-bit lossy low-delay P is refused; 72x64 4:2:2 covers the 8x8 edge leaves
-// at both bit depths.
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                 "--gop", "4"}),
-         4);
+// 10-bit lossy 4:2:2 low-delay P is wired (2 frames): recon differs from the
+// source. 72x64 4:2:2 covers the 8x8 edge leaves at both bit depths.
+std::filesystem::remove(out);
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                   "--gop", "4", "--recon", rec.string()}),
+           0);
+CHECK(std::filesystem::exists(out));
+REQUIRE(readFile(rec.string(), &got));
+REQUIRE(got.size() == raw128.size());
+CHECK(got != raw128);
 {
     const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
     std::vector<std::uint8_t> rawBad;

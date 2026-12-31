@@ -389,7 +389,8 @@ struct F1FrameDecision {
     std::uint32_t txDepth;
 };
 
-// P4-6 F1: the low-delay P session state (64x64 4:2:0 8-bit q100): the slot
+// P4-6 F1: the low-delay P session state (64x64 tile grid; 4:2:0/mono full-RD
+// or 8-bit-downshifted, 8/10-bit 4:4:4/4:2:2 zero-MV): the slot
 // table state that matters for the LD-CQP single-REFERENCE chain - the LAST
 // slot's reconstructed plane (border-extended for the predictor), its saved
 // CDF context (primary_ref_frame 0 loads ref_frame_idx[0] = LAST; each frame

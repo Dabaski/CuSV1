@@ -45,7 +45,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: lossy keyframes now also cover the 8x8 partial-edge leaves. 8x8 luma is TX_8X8 DCT_DCT; 8x8 chroma is TX_4X4 (4:2:0), TX_8X8 (4:4:4) or TX_4X8 (4:2:2). Transforms gain defaultScan4x8 and quantizeFp4x8; HBD 4:2:0 4x4 chroma uses the N2 4x4 core with the live bit depth. keyframeTreeMiBsize/keyframeTreeWalk emit BLOCK_8X8 for the 8x8 leaves, so deblock, CDEF and restoration run on the full chain. FFmpeg/libdav1d and libaom-av1 decode every probed lossy stream to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 8-bit lossless low-delay P is now wired for 4:4:4 (C444) and 4:2:2 (C422). P frames use zero-MV single-reference LAST prediction (luma 64x64; chroma 64x64 for 4:4:4 or 32x64 for 4:2:2) with forced inter leaf symbols and ONLY_4X4 WHT residual TUs; keyframes at GOP boundaries use the lossless keyframe tree walk per 64x64 tile; carried CDFs and 64x64 multi-tile grids are supported. FFmpeg/libdav1d and libaom-av1 decode to the exact source. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain open, as do the full HBD decision.
 2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 244.35 s; full Debug ASan CTest 25/25 in 980.40 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,670 assertions.
+2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
+2026-12-30 latest measured: full Release CTest 25/25 in 247.97 s; full Debug ASan CTest 25/25 in 996.20 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,736 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -417,7 +418,10 @@ This record lists the measured state at HEAD
    lossless chroma slice, 2026-12-30); 8-bit lossy 4:4:4/4:2:2 low-delay P uses the
    same zero-MV prediction with TX_64X64 luma / TX_32X32 chroma TUs and the full loop-
    filter chain (low-delay lossy chroma slice, 2026-12-30); 10-bit 4:4:4/4:2:2
-   low-delay P and the full HBD decision remain open.
+   low-delay P uses the HBD zero-MV leaf with HBD WHT4x4 residual (lossless)
+   or HBD TX_64X64/TX_32X32 residual (lossy) and the full filter chain
+   (low-delay HBD chroma slice, 2026-12-30); the full HBD low-delay P
+   decision for 4:2:0/mono remains open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1368,3 +1372,63 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_ldp_lossy_chroma.log`
   - `build/n2_ref_probe/ctest_asan_ldp_lossy_chroma.log`
   - `build/n2_ref_probe/fate_ldp_lossy_chroma.log`
+
+### 10-bit low-delay P for 4:4:4 and 4:2:2
+
+- New pipeline API `encodeFrameInterZeroMvChromaHbd10Q`: one 64x64 tile with
+  zero-MV single-reference LAST prediction, searched leaf plan, TX_MODE_SELECT
+  tx-size symbol for qindex != 0, optional restoration block, and:
+  - qindex 0: HBD 4x4 WHT residual TUs (luma BLOCK_64X64; chroma BLOCK_64X64
+    for 4:4:4 or BLOCK_32X64 for 4:2:2);
+  - qindex != 0: HBD TX_64X64 luma DCT_DCT (highbdFwdTxfmHb TX_64X64, top-left
+    32x32 compaction, quantizeFpHb log_scale 2, invTxfm2dAddHb64x64) and
+    TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2
+    plane; quantizeFpHb log_scale 1, invTxfm2dAddHb32x32).
+- `lowDelayPEncodeFrame10`: cw/ch and tile chroma planes/copies/writeback follow
+  the chroma format; keyframes and restoration pass-2 keyframes call
+  encodeFrameKeyframeGridHbd10Q with chroma444/chroma422 and rstTile; P frames
+  and pass-2 P frames call the zero-MV HBD encoder (rstTile on pass 2) and fill
+  the P deblock block decisions (LAST/NEARESTMV/skip=0/tx_depth=0).
+- HBD filter/restoration wiring: applyDeblockToRecon10 and applyCdefToRecon10
+  receive chroma444/chroma422; restorationDriveFrameHighbd receives the same
+  flags and frameCm uses 0/0 (4:4:4) or 1/0 (4:2:2) subsampling.
+- API glue: the 10-bit branch of emitLowDelayFrame builds cw/ch 16-bit source
+  and recon vectors; create admits 10-bit 4:4:4/4:2:2 low-delay P (the 8-bit
+  only refusal is removed). StreamConfig carries chroma444/chroma422/profile.
+- Bug found and fixed by the first probe (frame 0 matched, P frames did not):
+  `copyReconToPrev16` still copied chroma with `width/2`, `height/2` and
+  stride `width/2 + 2*kF1Border`. For 4:4:4/4:2:2 the 10-bit prevU16/prevV16
+  buffers use cw/ch and stride cw + 2*kF1Border, so the reference chroma was
+  misplaced. Generalizing the copy and border extension made all 14 probe cases
+  decode equal to encoder recon.
+- RED evidence (`build/n2_ref_probe/red_ldp_hbd_chroma.log`, captured against
+  the pre-implementation tree by saving/reverting/reapplying
+  `impl_ldp_hbd_chroma.patch`):
+  - the extended CLI test failed at `tools/cli/tests/test_cli.cpp:3719` with
+    `REQUIRE_EQ(4, 0)` and CLI error `4:4:4 low-delay P is wired only for
+    8-bit (zero-MV); 10-bit 4:4:4 low-delay P is a later slice`.
+- Stale tests updated: the 10-bit 4:2:2 lossy `--gop 4` refusal check became a
+  positive 2-frame recon check; test 72x64 10-bit 4:4:4/4:2:2 low-delay P
+  refusals (64-multiple requirement) remain.
+- GREEN measured:
+  - Focused CLI test: 1 case / 188 assertions.
+  - Full `av1_cli_tests`: 69/69 cases, 950,736 assertions.
+  - External probe `build/n2_ref_probe/probe_ldp_hbd_chroma.py` over 14 cases
+    (4:4:4 and 4:2:2, 10-bit; 64x64 4f gop4 lossless, plain and full-chain,
+    128x128 4f full, 192x128 4f 3x2 full, 64x64 6f gop3 full, 128x128 8f gop4
+    full): enc=0 dec=0 aom=0 on every case and FFmpeg/libdav1d and libaom-av1
+    decode raw equal to encoder recon.
+  - FFmpeg acceptance adds `ldp444p10_lossless_4f.obu`,
+    `ldp444p10_lossy_full_4f.obu`, `ldp422p10_lossless_4f.obu` and
+    `ldp422p10_lossy_full_4f.obu`.
+  - Full Release CTest 25/25 in 247.97 s; full Debug ASan CTest 25/25 in
+    996.20 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_ldp_hbd_chroma.log`
+  - `build/n2_ref_probe/impl_ldp_hbd_chroma.patch`
+  - `build/n2_ref_probe/probe_ldp_hbd_chroma.py`
+  - `build/n2_ref_probe/probe_ldp_hbd_chroma.log`
+  - `build/n2_ref_probe/cli_after_ldp_hbd_chroma.log`
+  - `build/n2_ref_probe/ctest_release_ldp_hbd_chroma.log`
+  - `build/n2_ref_probe/ctest_asan_ldp_hbd_chroma.log`
+  - `build/n2_ref_probe/fate_ldp_hbd_chroma.log`

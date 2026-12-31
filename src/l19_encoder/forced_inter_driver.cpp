@@ -1936,22 +1936,24 @@ static void extendBorders16(std::vector<std::uint16_t>& buf, int w, int h) {
 static void copyReconToPrev16(const std::uint16_t* rY, const std::uint16_t* rU,
                                const std::uint16_t* rV, LowDelayPEncoder* enc) {
     const int strideY = enc->width + 2 * kF1Border;
-    const int strideC = enc->width / 2 + 2 * kF1Border;
+    const int cw = enc->chroma444 ? enc->width : enc->width / 2;
+    const int ch = (enc->chroma444 || enc->chroma422) ? enc->height : enc->height / 2;
+    const int strideC = cw + 2 * kF1Border;
     for (int y = 0; y < enc->height; ++y)
         for (int x = 0; x < enc->width; ++x)
             enc->prevY16[(std::size_t)(y + kF1Border) * strideY + x + kF1Border] =
                 rY[y * enc->width + x];
     extendBorders16(enc->prevY16, enc->width, enc->height);
     if (rU != nullptr && rV != nullptr) {
-        for (int y = 0; y < enc->height / 2; ++y)
-            for (int x = 0; x < enc->width / 2; ++x) {
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
                 enc->prevU16[(std::size_t)(y + kF1Border) * strideC + x + kF1Border] =
-                    rU[y * (enc->width / 2) + x];
+                    rU[y * cw + x];
                 enc->prevV16[(std::size_t)(y + kF1Border) * strideC + x + kF1Border] =
-                    rV[y * (enc->width / 2) + x];
+                    rV[y * cw + x];
             }
-        extendBorders16(enc->prevU16, enc->width / 2, enc->height / 2);
-        extendBorders16(enc->prevV16, enc->width / 2, enc->height / 2);
+        extendBorders16(enc->prevU16, cw, ch);
+        extendBorders16(enc->prevV16, cw, ch);
     }
 }
 
@@ -2955,8 +2957,8 @@ std::uint32_t lowDelayPEncodeFrame10(
     double frameRate, int maxWidth, int maxHeight, int level) {
     if (enc == nullptr || !enc->hbd10 || dst == nullptr || reconY == nullptr) return 0;
     const int W = enc->width, H = enc->height;
-    const int cw = W / 2, ch = H / 2;
-    (void)ch;
+    const int cw = enc->chroma444 ? W : W / 2;
+    const int ch = (enc->chroma444 || enc->chroma422) ? H : H / 2;
     if (W < 64 || H < 64 || (W % 64) != 0 || (H % 64) != 0) return 0;
     const bool mono = enc->monochrome;
     if (!mono && (srcU == nullptr || srcV == nullptr || reconU == nullptr ||
@@ -3024,16 +3026,21 @@ std::uint32_t lowDelayPEncodeFrame10(
     for (int ty = 0; ty < sbRows; ++ty) {
         for (int tx = 0; tx < sbCols; ++tx, ++tileIndex) {
             const int px = tx * 64, py = ty * 64;
-            std::uint16_t srcYT[64 * 64], srcUT[32 * 32], srcVT[32 * 32];
-            std::uint16_t recYT[64 * 64] = {0}, recUT[32 * 32] = {0}, recVT[32 * 32] = {0};
+            const int tcw = enc->chroma444 ? 64 : 32;
+            const int tch = (enc->chroma444 || enc->chroma422) ? 64 : 32;
+            const int cx0 = enc->chroma444 ? px : px / 2;
+            const int cy0 = (enc->chroma444 || enc->chroma422) ? py : py / 2;
+            std::uint16_t srcYT[64 * 64], srcUT[64 * 64], srcVT[64 * 64];
+            std::uint16_t recYT[64 * 64] = {0}, recUT[64 * 64] = {0},
+                         recVT[64 * 64] = {0};
             for (int r = 0; r < 64; ++r)
                 for (int c = 0; c < 64; ++c)
                     srcYT[r * 64 + c] = srcY[(py + r) * W + px + c];
             if (!mono) {
-                for (int r = 0; r < 32; ++r)
-                    for (int c = 0; c < 32; ++c) {
-                        srcUT[r * 32 + c] = srcU[(py / 2 + r) * cw + px / 2 + c];
-                        srcVT[r * 32 + c] = srcV[(py / 2 + r) * cw + px / 2 + c];
+                for (int r = 0; r < tch; ++r)
+                    for (int c = 0; c < tcw; ++c) {
+                        srcUT[r * tcw + c] = srcU[(cy0 + r) * cw + cx0 + c];
+                        srcVT[r * tcw + c] = srcV[(cy0 + r) * cw + cx0 + c];
                     }
             }
             entropy::AomWriter wTile{};
@@ -3053,8 +3060,64 @@ nullptr : srcVT,
 nullptr : recUT, mono ?
 nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     &fcTile, &naWY, &naWU, &naWV, mono ?
-1 : 0);
+1 : 0,
+                    nullptr, enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
             } else {
+                if (enc->chroma444 || enc->chroma422) {
+                    const int strideYFull = W + 2 * kF1Border;
+                    const int strideCFull = cw + 2 * kF1Border;
+                    std::uint16_t refYT[64 * 64], refUT[64 * 64], refVT[64 * 64];
+                    for (int r = 0; r < 64; ++r) {
+                        int fy = py + r;
+                        if (fy < 0) fy = 0;
+                        if (fy >= H) fy = H - 1;
+                        for (int c = 0; c < 64; ++c) {
+                            int fx = px + c;
+                            if (fx < 0) fx = 0;
+                            if (fx >= W) fx = W - 1;
+                            refYT[r * 64 + c] =
+                                enc->prevY16[(std::size_t)(fy + kF1Border) * strideYFull +
+                                             fx + kF1Border];
+                        }
+                    }
+                    for (int r = 0; r < tch; ++r) {
+                        int fy = cy0 + r;
+                        if (fy < 0) fy = 0;
+                        if (fy >= ch) fy = ch - 1;
+                        for (int c = 0; c < tcw; ++c) {
+                            int fx = cx0 + c;
+                            if (fx < 0) fx = 0;
+                            if (fx >= cw) fx = cw - 1;
+                            refUT[r * tcw + c] =
+                                enc->prevU16[(std::size_t)(fy + kF1Border) * strideCFull +
+                                             fx + kF1Border];
+                            refVT[r * tcw + c] =
+                                enc->prevV16[(std::size_t)(fy + kF1Border) * strideCFull +
+                                             fx + kF1Border];
+                        }
+                    }
+                    entropy::DcSignLevelCoeffNa naY, naU, naV;
+                    std::memset(&naY, 0xFF, sizeof(naY));
+                    std::memset(&naU, 0xFF, sizeof(naU));
+                    std::memset(&naV, 0xFF, sizeof(naV));
+                    pipeline::interCdfRestore(baseInter);
+                    pipeline::encodeFrameInterZeroMvChromaHbd10Q(
+                        srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
+                        baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
+                    auto& mi = tileDecisions[(std::size_t)tileIndex].block_mi;
+                    mi.mode = static_cast<l16_rdo::PredictionMode>(13);
+                    mi.ref_frame[0] = 1;
+                    mi.tx_depth = 0;
+                    mi.skip = 0;
+                    if (tileIndex == 0 && result != nullptr) {
+                        result->mode = mi.mode;
+                        result->mvX = 0;
+                        result->mvY = 0;
+                        result->skip = 0;
+                        result->txDepth = 0;
+                    }
+                } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
                 pixels::Plane ref8Y(64, 64, 8), ref8U(32, 32, 8), ref8V(32, 32, 8);
                 auto fill8 = [](const std::uint16_t* src, int srcStride, int w, int h,
@@ -3177,16 +3240,17 @@ nullptr : recUT,
                     mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                     &interPredictAdapter, &blk, true, mono);
+                }
             }
             if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
             for (int r = 0; r < 64; ++r)
                 for (int c = 0; c < 64; ++c)
                     reconY[(std::size_t)(py + r) * W + px + c] = recYT[r * 64 + c];
             if (!mono) {
-                for (int r = 0; r < 32; ++r)
-                    for (int c = 0; c < 32; ++c) {
-                        reconU[(std::size_t)(py / 2 + r) * cw + px / 2 + c] = recUT[r * 32 + c];
-                        reconV[(std::size_t)(py / 2 + r) * cw + px / 2 + c] = recVT[r * 32 + c];
+                for (int r = 0; r < tch; ++r)
+                    for (int c = 0; c < tcw; ++c) {
+                        reconU[(std::size_t)(cy0 + r) * cw + cx0 + c] = recUT[r * tcw + c];
+                        reconV[(std::size_t)(cy0 + r) * cw + cx0 + c] = recVT[r * tcw + c];
                     }
             }
             tileData.emplace_back(enc->tileBuf.begin(), enc->tileBuf.begin() + wTile.pos);
@@ -3244,7 +3308,8 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                     sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
                     sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
                     sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
-                    cStrideS, baseQIdx, levels, deblockBlocksPtr, sbCols, sbRows))
+                    cStrideS, baseQIdx, levels, deblockBlocksPtr, sbCols, sbRows,
+                    enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0))
                 return 0;
             for (int row = 0; row < H; ++row)
                 for (int col = 0; col < W; ++col)
@@ -3272,7 +3337,8 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             std::int32_t strength[2] = {0, 0};
             if (!pipeline::applyCdefToRecon10(reconY, mono ? nullptr : reconU,
                                               mono ? nullptr : reconV, W, H, W, cw, baseQIdx,
-                                              strength, mono))
+                                              strength, mono, enc->chroma444,
+                                              enc->chroma422))
                 return 0;
             frameCdefStrength[0] = strength[0];
             frameCdefStrength[1] = strength[1];
@@ -3316,7 +3382,8 @@ nullptr : srcVF.data(),
 1 : 0,
                 preFilteredY.empty() ? nullptr : preFilteredY.data(),
                 preFilteredU.empty() ? nullptr : preFilteredU.data(),
-                preFilteredV.empty() ? nullptr : preFilteredV.data())) {
+                preFilteredV.empty() ? nullptr : preFilteredV.data(),
+                enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0)) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -3337,23 +3404,27 @@ frameRsi[p].restorationUnitSize : 64;
         frameCm.frameHeight = static_cast<std::uint16_t>(H);
         frameCm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         frameCm.superresDenominator = 0;
-        frameCm.subsamplingX = 1;
-        frameCm.subsamplingY = 1;
+        frameCm.subsamplingX = enc->chroma444 ? 0 : 1;
+        frameCm.subsamplingY = (enc->chroma444 || enc->chroma422) ? 0 : 1;
         frameCm.bitDepth = 10;
         frameCm.useHighbd = 1;
         tileIndex = 0;
         for (int ty = 0; ty < sbRows; ++ty) {
             for (int tx = 0; tx < sbCols; ++tx, ++tileIndex) {
                 const int px = tx * 64, py = ty * 64;
-                std::uint16_t srcYT[64 * 64], srcUT[32 * 32], srcVT[32 * 32];
+                const int tcw = enc->chroma444 ? 64 : 32;
+                const int tch = (enc->chroma444 || enc->chroma422) ? 64 : 32;
+                const int cx0 = enc->chroma444 ? px : px / 2;
+                const int cy0 = (enc->chroma444 || enc->chroma422) ? py : py / 2;
+                std::uint16_t srcYT[64 * 64], srcUT[64 * 64], srcVT[64 * 64];
                 for (int r = 0; r < 64; ++r)
                     for (int c = 0; c < 64; ++c)
                         srcYT[r * 64 + c] = srcY[(py + r) * W + px + c];
                 if (!mono) {
-                    for (int r = 0; r < 32; ++r)
-                        for (int c = 0; c < 32; ++c) {
-                            srcUT[r * 32 + c] = srcU[(py / 2 + r) * cw + px / 2 + c];
-                            srcVT[r * 32 + c] = srcV[(py / 2 + r) * cw + px / 2 + c];
+                    for (int r = 0; r < tch; ++r)
+                        for (int c = 0; c < tcw; ++c) {
+                            srcUT[r * tcw + c] = srcU[(cy0 + r) * cw + cx0 + c];
+                            srcVT[r * tcw + c] = srcV[(cy0 + r) * cw + cx0 + c];
                         }
                 }
                 entropy::AomWriter wTile{};
@@ -3375,7 +3446,8 @@ frameRsi[p].restorationUnitSize : 64;
                     std::memset(&naWY, 0xFF, sizeof(naWY));
                     std::memset(&naWU, 0xFF, sizeof(naWU));
                     std::memset(&naWV, 0xFF, sizeof(naWV));
-                    std::uint16_t recYT[64 * 64] = {0}, recUT[32 * 32] = {0}, recVT[32 * 32] = {0};
+                    std::uint16_t recYT[64 * 64] = {0}, recUT[64 * 64] = {0},
+                                 recVT[64 * 64] = {0};
                     pipeline::encodeFrameKeyframeGridHbd10Q(
                         srcYT, recYT, mono ?
 nullptr : srcUT, mono ?
@@ -3384,8 +3456,54 @@ nullptr : srcVT,
 nullptr : recUT, mono ?
 nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         &fcTile, &naWY, &naWU, &naWV, mono ?
-1 : 0, &rstTile);
+1 : 0, &rstTile,
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
                 } else {
+                    if (enc->chroma444 || enc->chroma422) {
+                        const int strideYFull = W + 2 * kF1Border;
+                        const int strideCFull = cw + 2 * kF1Border;
+                        std::uint16_t refYT[64 * 64], refUT[64 * 64], refVT[64 * 64];
+                        for (int r = 0; r < 64; ++r) {
+                            int fy = py + r;
+                            if (fy < 0) fy = 0;
+                            if (fy >= H) fy = H - 1;
+                            for (int c = 0; c < 64; ++c) {
+                                int fx = px + c;
+                                if (fx < 0) fx = 0;
+                                if (fx >= W) fx = W - 1;
+                                refYT[r * 64 + c] =
+                                    enc->prevY16[(std::size_t)(fy + kF1Border) * strideYFull +
+                                                 fx + kF1Border];
+                            }
+                        }
+                        for (int r = 0; r < tch; ++r) {
+                            int fy = cy0 + r;
+                            if (fy < 0) fy = 0;
+                            if (fy >= ch) fy = ch - 1;
+                            for (int c = 0; c < tcw; ++c) {
+                                int fx = cx0 + c;
+                                if (fx < 0) fx = 0;
+                                if (fx >= cw) fx = cw - 1;
+                                refUT[r * tcw + c] =
+                                    enc->prevU16[(std::size_t)(fy + kF1Border) * strideCFull +
+                                                 fx + kF1Border];
+                                refVT[r * tcw + c] =
+                                    enc->prevV16[(std::size_t)(fy + kF1Border) * strideCFull +
+                                                 fx + kF1Border];
+                            }
+                        }
+                        entropy::DcSignLevelCoeffNa naY, naU, naV;
+                        std::memset(&naY, 0xFF, sizeof(naY));
+                        std::memset(&naU, 0xFF, sizeof(naU));
+                        std::memset(&naV, 0xFF, sizeof(naV));
+                        std::uint16_t recYT[64 * 64] = {0}, recUT[64 * 64] = {0},
+                                     recVT[64 * 64] = {0};
+                        pipeline::interCdfRestore(baseInter);
+                        pipeline::encodeFrameInterZeroMvChromaHbd10Q(
+                            srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT,
+                            recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
+                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile);
+                    } else {
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = 32 + 2 * kF1Border;
                     std::vector<std::uint16_t> refYT((std::size_t)strideYPad * (64 + 2 * kF1Border), 0);
@@ -3444,6 +3562,7 @@ nullptr : recUT, mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile,
                         &naY, &naU, &naV, &interPredictAdapter,
                         &tileDecisions[(std::size_t)tileIndex], true, mono, &rstTile);
+                    }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
                 tileData[(std::size_t)tileIndex].assign(enc->tileBuf.begin(),
@@ -3476,6 +3595,9 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
     sc.stillPicture = 0;
     sc.monochrome = mono ?
 1 : 0;
+    sc.chroma444 = enc->chroma444 ? 1 : 0;
+    sc.chroma422 = enc->chroma422 ? 1 : 0;
+    sc.profile = enc->chroma444 ? 1 : (enc->chroma422 ? 2 : 0);
     sc.frameRate = frameRate;
     sc.enableRestoration = 0;
     if (enc->restoration) sc.enableRestoration = 1;
