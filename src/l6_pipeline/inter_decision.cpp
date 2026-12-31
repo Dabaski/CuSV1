@@ -3922,13 +3922,35 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
         if (!evaluateHbdCandidate(c, in, predY, predU, predV, &predSse)) continue;
         std::uint64_t sse = predSse;
         std::uint64_t rate = c.totalRate;
+        std::uint8_t skip = 0;
         if (lossy) {
             std::uint64_t reconSse = 0, coeffBits = 0;
             if (!evaluateHbdLossy(c, in, predY, predU, predV, qt, scratch->scan32, rateTables->me,
                                   scratch.get(), &reconSse, &coeffBits))
                 continue;
-            sse = reconSse;
-            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
+            const std::uint64_t baseRate = static_cast<std::uint64_t>(c.fastLumaRate);
+            if (in.skipSearch) {
+                // Steering item 1: the skip option codes recon = prediction and
+                // no coefficient bits (rate = fastLumaRate). When the HBD
+                // residual RDCOST is not smaller than the skip RDCOST the leaf
+                // emits skip=1; ties prefer skip (fewer residual symbols).
+                const std::uint64_t residualCost = (std::uint64_t)RDCOST(
+                    (std::int64_t)in.fullLambdaHbd, (std::int64_t)(baseRate + coeffBits),
+                    (std::int64_t)reconSse);
+                const std::uint64_t skipCost = (std::uint64_t)RDCOST(
+                    (std::int64_t)in.fullLambdaHbd, (std::int64_t)baseRate, (std::int64_t)predSse);
+                if (skipCost <= residualCost) {
+                    sse = predSse;
+                    rate = baseRate;
+                    skip = 1;
+                } else {
+                    sse = reconSse;
+                    rate = baseRate + coeffBits;
+                }
+            } else {
+                sse = reconSse;
+                rate = baseRate + coeffBits;
+            }
         } else {
             // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
             // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
@@ -3945,6 +3967,7 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
         local.candHbdSse[ci] = sse;
         local.candHbdRate[ci] = rate;
         local.candCost[ci] = cost;
+        local.candHbdSkip[ci] = skip;
         ++local.evaluated;
         if (cost < bestCost) {
             bestCost = cost;

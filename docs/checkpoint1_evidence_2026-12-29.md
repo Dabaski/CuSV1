@@ -56,7 +56,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 4, proof-matrix part 3): the bounded decoder-verified matrix is re-baselined on the searched low-delay P code and extended by 1,128 new cases: low-delay P over all 12 format/depth combinations at 20 64-multiple shapes up to 384x384 (lossless + q100, 4 frames gop 4, full chain, 480 cases), mid/high qp (`--qp 50` and `--qp 180`, 4 shapes, 96 cases each: 48 lossy at that qp plus 48 repeated lossless), 8-frame gop 4 (96) and gop 3 (48), 4-frame gop 8 (48), multi-tile `--tiles 2x2`/`3x2`/`4x4` (24 each), and checker / noise content patterns (96 each). All passed with 0 failures (decoded raw == encoder recon from FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy recon != source, matching byte length); cumulative bounded matrix 13,680 + 1,128 = 14,808 cases. `tools/probe_size_matrix.py` gains `--pattern ramp|checker|noise` (default `ramp` is byte-identical to the pattern earlier runs used; no encoder or CLI code changed in this slice).
 2026-12-31 update (steering item 3, slice 4): lossless qindex == 0 on 4:4:4/4:2:2 low-delay P no longer scores prediction SSE with the trace candidate's totalRate. Lossless recon is exact (candidate distortion 0), so chooseInterCandidate / chooseInterHbdCandidate now estimate the real-plane 4x4 WHT coefficient bits of every TU: the same levels the lossless inter TU emitter codes (fwht4x4, reference transpose, /4) on the real luma and chroma planes (4:4:4 64x64, 4:2:2 32x64; HBD 10/12-bit residual), estimated with txbEstimateCoeffBits over buildDefaultInterRateTables(qindex 0, allowHighPrecisionMv 1) at TX_4X4. Rate = fastLumaRate + WHT coefficient bits; cost = RDCOST(fullLambda, rate, 0). The trace candidate's totalRate is no longer read by the re-rank. NAMED DEVIATION remaining for item 3: the candidate set still comes from the 4:2:0-proxy decision.
 2026-12-31 update (steering item 4, proof-matrix part 4 + 8-bit low-delay P CDEF fidelity fix): the bounded decoder-verified matrix gains 1,392 low-delay P cases (details below): exhaustive 64-multiple shapes 64..384 (36 shapes) x all 12 formats x lossless/q100 4 frames gop 4 full chain (864), single-filter P matrices for deblock, CDEF and restoration on 4 shapes x all 12 formats (96 each), `--qp 20` and `--qp 220` full chain (96 each), and 16-frame gop 4 full chain on 2 shapes x 12 formats (48); 1,392 cases, 0 failures after the fix below, cumulative bounded matrix 14,808 + 1,392 = 16,200 cases. The `--qp 220` run exposed a real 8-bit low-delay P CDEF encoder bug: on a fully skipped 64x64 tile the encoder applied CDEF while the decoder excludes skipped blocks from its CDEF list (the frame header carries the skip bits). applyCdefToRecon8 now takes a per-64x64 `blockSkip` grid built from the driver's emitted tile decisions and marks those 16x16 mi cells skip, so computeCdefList drops the same units as the decoder; P frames also now take the reference inter strength formulas (svt_pick_cdef_from_qp, enc_cdef.c:835) instead of the keyframe branch: applyCdefToRecon8/applyCdefToRecon10 take a trailing isKeyFrame (default true for the keyframe callers) and the low-delay P driver passes its frame-type flag. Pre-fix: 5 of 96 `--qp 220` cases failed decoder equality (420_8 192x128, 420_8 256x256, mono_8 128x128, mono_8 192x128, mono_8 256x256); the CDEF-only mismatch was 21,551 bytes on 420_8 192x128 and 31,705 on mono_8 128x128, absent for keyframes and 10-bit, and first appeared at mono qp193 (2,912 bytes). Re-running the part-3 matrices (936 cases inside the existing baseline) on the fixed code also gave 0 failures. Full Release CTest 25/25 in 280.17 s; full Debug ASan CTest 25/25 in 1091.18 s; GATE unchanged; FATE PASS 32 / FAIL 0.
-2026-12-31 latest measured: full Release CTest 25/25 in 280.17 s; full Debug ASan CTest 25/25 in 1091.18 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 46/46 cases, 186,338 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions; full l6 pipeline suite 576/576 cases, 1,499,070 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 1, slice 1): the HBD low-delay P 4:2:0/mono re-rank now also decides `skip` on the real high-bit-depth planes instead of discarding the proxy state. `InterHbdRerankInput` gains `int skipSearch`; for lossy qindex > 0 each candidate compares the coded-residual HBD RDCOST (`RDCOST(fullLambdaHbd, fastLumaRate + coeffBits, reconSse)`) with the skip RDCOST (`RDCOST(fullLambdaHbd, fastLumaRate, predSse)`, reconstruction = prediction, no coefficient bits); skip wins on a tie (fewer residual symbols) and `InterHbdRerankResult` gains `candHbdSkip`. The driver's HBD 4:2:0/mono branch normalizes the proxy skip/tx_depth to 0, sets `skipSearch`, and copies the winning candidate's skip flag to `ClBlk`, `tileDecisions` and `F1FrameDecision`; `encodeHbd10InterLeaf` now honors `searchedDecision->block_mi.skip` (writes the skip flag and TX_MODE_SELECT tx-size with the skip context, and skips the luma/chroma TX/quant/coefficient/recon blocks when skip=1; lossless and 4:4:4/4:2:2 keep skip=0), and the 10-bit deblock mi-grid and new 10-bit `applyCdefToRecon10` blockSkip grid follow the signalled skip. RED: `applyCdefToRecon10` C2660 (15 arguments) and `candHbdSkip`/`skipSearch` C2039. GREEN: l6 CDEF 7 cases/43 assertions; l19 skip test 1 case/20 assertions; full l6 577/577 cases, 1,499,074 assertions; full l19 47/47 cases, 186,358 assertions; CLI 74/74 cases, 951,267 assertions; `probe_hbd_skip.py` 32 cases ALL_OK (25 HBD streams changed; 420_10 128x128 full chain 10,043 -> 4,033 bytes at q100, 1,124 -> 693 at q220; 8-bit, 4:4:4/4:2:2 controls and lossless byte-identical); 9 existing probes ALL_OK; proof-matrix part 3 (936 cases) and part 4 (1,392 cases) re-run with 0 failures. Full Release CTest 25/25 in 271.57 s; full Debug ASan CTest 25/25 in 1095.11 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+2026-12-31 latest measured: full Release CTest 25/25 in 271.57 s; full Debug ASan CTest 25/25 in 1095.11 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 47/47 cases, 186,358 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the HBD skip code with isolated output directories).
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2568,3 +2569,115 @@ up to 16 for low-delay P. Still open: exhaustive shape coverage beyond 384 for
 P and beyond the part-1/2 keyframe bounds, 4096x4096, every content pattern for
 the keyframe matrices, and the HBD full-RD decision/proxy-candidate-set gaps
 listed above.
+
+
+## HBD low-delay P decision, slice 1: HBD skip decision, skip-aware HBD inter leaf, 10-bit skip grids (2026-12-31)
+
+Steering item 1 (full HBD decision path for low-delay P 4:2:0/mono) had left
+the HBD leaf inconsistent with the decision state: `encodeHbd10InterLeaf`
+overwrote `skip`/`tx_depth` to 0, so every 64x64 leaf always coded a TX_64X64
+residual and `F1FrameDecision.skip/txDepth` reported the proxy's state rather
+than what was signalled, and there was no skip decision on the HBD planes.
+This slice adds the HBD skip decision and makes the leaf, deblock and CDEF
+consume it.
+
+- `src/l6_pipeline/inter_decision.h/.cpp`: `InterHbdRerankInput` gains
+  `int skipSearch`; `InterHbdRerankResult` gains
+  `std::uint8_t candHbdSkip[kInterDecisionMaxCands]`. In
+  `chooseInterHbdCandidate` (lossy qindex > 0, skipSearch set) each candidate
+  evaluates both options on the HBD planes: the coded residual
+  (`RDCOST(fullLambdaHbd, fastLumaRate + coeffBits, reconSse)`) and skip
+  (`RDCOST(fullLambdaHbd, fastLumaRate, predSse)`, reconstruction =
+  prediction, no coefficient bits). Skip wins when its RDCOST is <= the
+  residual RDCOST (ties prefer skip); `candHbdSse/candHbdRate/candCost` are
+  the chosen option's values and `candHbdSkip` records the choice. Without
+  `skipSearch` the previous residual-only contract is unchanged.
+- `src/l19_encoder/forced_inter_driver.cpp`: the HBD 4:2:0/mono low-delay P
+  branch normalizes the proxy `skip`/`tx_depth` to 0 after
+  `decideInterBlock64`, sets `hrIn.skipSearch = 1`, and on a re-rank winner
+  copies `hr.candHbdSkip[hbdChosen]` to `blk.block_mi.skip` (and to
+  `tileDecisions` and `F1FrameDecision.skip`). The 10-bit deblock mi-grid and
+  the new 10-bit CDEF `blockSkip` grid now read
+  `tileDecisions[t].block_mi.skip` instead of the hardcoded all-not-skip
+  state. The HBD 4:4:4/4:2:2 leaf still keeps skip=0
+  (`encodeFrameInterZeroMvChromaHbd10Q` writes skip=0), and its branch already
+  normalizes the proxy state.
+- `src/l6_pipeline/pipeline.cpp`: `encodeHbd10InterLeaf` honors
+  `searchedDecision->block_mi.skip` for lossy qindex > 0: it writes the skip
+  flag through `writeSearchedInterLeafSymbols`, writes the TX_MODE_SELECT
+  tx-size symbol with the skip context, and when skip=1 skips the luminance
+  and chroma TX/quant/coefficient/recon blocks (recon stays the prediction).
+  Lossless qindex == 0 still codes the 4x4 WHT residual chain with skip=0;
+  tx_depth remains 0 (TX_64X64 luma, TX_32X32 chroma when not skipped).
+- `src/l6_pipeline/cdef_apply.h/.cpp`: `applyCdefToRecon10` gains trailing
+  `const std::uint8_t* blockSkip = nullptr`; the 16x16 mi-cell skip marking is
+  factored into `markSkippedBlocks` and used by both the 8-bit and 10-bit
+  apply.
+- Tests: l19 `HBD re-rank: skip option wins when the HBD residual cost exceeds
+  the prediction distortion` (10/12-bit high-frequency residual at qindex 220:
+  skipSearch off keeps skip 0 and residual rate >= fastLumaRate; skipSearch on
+  selects skip=1, candHbdSse == prediction SSE, candHbdRate == fastLumaRate,
+  RDCOST formula and cost <= residual cost); l6 `P5 CDEF-1d:
+  applyCdefToRecon10 excludes skipped 64x64 blocks from the CDEF list`.
+
+- RED: l6 `test_p5_cdef_apply.cpp(182,5): error C2660:
+  'pipeline::applyCdefToRecon10': function does not take 15 arguments`; l19
+  `test_forced_inter_driver.cpp(1364,9): error C2039: 'candHbdSkip': is not a
+  member of 'pipeline::InterHbdRerankResult'`, `(1368,12): error C2039:
+  'skipSearch': is not a member of 'pipeline::InterHbdRerankInput'`,
+  `(1372,9): error C2039: 'candHbdSkip' ...`
+  (`red_hbd_skip_l6_build.log`, `red_hbd_skip_l19_build.log`).
+- GREEN:
+  - Focused l6 CDEF tests 7 cases/43 assertions (`green_hbd_skip_l6.log`);
+    focused l19 skip test 1 case/20 assertions (`green_hbd_skip_l19.log`);
+    full l6 577/577 cases, 1,499,074 assertions (`l6_after_hbd_skip.log`);
+    full l19 47/47 cases, 186,358 assertions (`l19_after_hbd_skip.log`);
+    CLI 74/74 cases, 951,267 assertions (`cli_after_hbd_skip.log`).
+  - `probe_hbd_skip.py` (old = CLI from 345f9c3, new = current): 32 cases -
+    10/12-bit 4:2:0/mono at 128x128 and 192x128, qp 100/180/220/255 full chain,
+    lossless full chain, `--cdef` and `--deblock` at qp 220, plus 8-bit
+    4:2:0 and 10-bit 4:4:4/4:2:2 controls; every old and new stream decoded by
+    FFmpeg/libdav1d and libaom-av1 to its own encoder recon, lossless recon ==
+    source. 25 HBD streams changed: 420_10 128x128 full chain 10,043 -> 4,033
+    bytes at q100, 2,890 -> 1,262 at q180, 1,124 -> 693 at q220, 630 -> 438 at
+    q255; mono_10 128x128 4,176 -> 1,646 at q100, 571 -> 461 at q220; 420_10
+    192x128 1,394 -> 921 at q220; `--deblock` q220 1,083 -> 604; `--cdef`
+    q220 1,071 -> 603. 12-bit deltas are small (420_12 q100 333 -> 342, q180
+    287 -> 289, q220 267 -> 263, q255 252 -> 235; mono_12 q100 217 -> 224,
+    q180 199 -> 199, q220 187 -> 184, q255 192 -> 176). Lossless, the 8-bit
+    4:2:0 control and the 10-bit 4:4:4/4:2:2 controls are byte-identical
+    (`probe_hbd_skip.log`).
+  - Re-run on the new CLI: `probe_hbd_chroma_rerank.py` 8 cases ALL_OK (3
+    stream differences), `probe_ldp_hbd_chroma.py`, `probe_12bit_ldp.py`,
+    `probe_12bit_420_ldp.py`, `probe_mono12.py`, `probe_hbd_ldp_filters.py`
+    ALL_OK, `probe_hbd_rerank_diff.py` 12 cases ALL_OK (10 differences),
+    `probe_lossless_rerank.py` 24 cases ALL_OK (1 difference),
+    `probe_8bit_chroma_rerank.py` 10 cases ALL_OK (10 differences)
+    (`probes_after_hbd_skip.log`).
+  - Proof-matrix part 3 (936 cases, 483.6 s) and part 4 (1,392 cases, 722.0 s)
+    re-run on the new code with isolated `--out` directories: both 0 failures
+    (`size3_all_hbd_skip2.log`, `size4_all_hbd_skip2.log`). The first
+    concurrent attempt shared the default output directory and reported one
+    bogus `420_8_64x64_ll_full` failure with an empty decoded file (both
+    decoders agreed, lossless recon mismatch); the case passes in isolation
+    (`size_matrix_check`), confirming a harness filename collision rather than
+    an encoder defect.
+  - Full Release CTest 25/25 in 271.57 s (`ctest_release_hbd_skip.log`); full
+    Debug ASan CTest 25/25 in 1095.11 s (`ctest_asan_hbd_skip.log`); GATE
+    unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0 (`fate_hbd_skip.log`).
+- Evidence files: `build/n2_ref_probe/red_hbd_skip_l6_build.log`,
+  `build/n2_ref_probe/red_hbd_skip_l19_build.log`,
+  `build/n2_ref_probe/green_hbd_skip_l6.log`,
+  `build/n2_ref_probe/green_hbd_skip_l19.log`,
+  `build/n2_ref_probe/probe_hbd_skip.log`,
+  `build/n2_ref_probe/probes_after_hbd_skip.log`,
+  `build/n2_ref_probe/size3_all_hbd_skip2.log`,
+  `build/n2_ref_probe/size4_all_hbd_skip2.log`.
+
+NAMED DEVIATION remaining for the HBD low-delay P decision: the skip flag is
+decided on the HBD planes by this slice, but TX_64X64 luma / TX_32X32 chroma
+remain fixed in the emitted HBD leaf (no TX-depth / reduced-TX search), and
+the candidate set/ME/injection plus the trace-producing full-RD stage remain
+8-bit. The full reference-shaped HBD full-RD decision therefore remains open.

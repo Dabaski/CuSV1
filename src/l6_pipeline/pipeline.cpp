@@ -5136,7 +5136,12 @@ static bool encodeHbd10InterLeaf(
     ed.blk_org_x = 0;
     ed.blk_org_y = 0;
     cl::ClBlk blk = *searchedDecision;
-    blk.block_mi.skip = 0;
+    // Steering item 1: the 4:2:0/mono HBD low-delay P leaf honors the HBD
+    // skip decision (searchInterHbdCandidate with skipSearch); lossless
+    // (qindex == 0) and the 4:4:4/4:2:2 leaf keep skip=0. The leaf still codes
+    // TX_64X64 luma / TX_32X32 chroma (tx_depth 0) when it is not skipped.
+    const bool skip = qindex != 0 && searchedDecision->block_mi.skip != 0;
+    blk.block_mi.skip = skip ? 1 : 0;
     blk.block_mi.tx_depth = 0;
 
     cl::InterCodingLoopCarrier carrier{};
@@ -5193,7 +5198,8 @@ static bool encodeHbd10InterLeaf(
     }
     writeSearchedInterLeafSymbols(
         w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
-        (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1, 0);
+        (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1,
+        skip ? 1 : 0);
     if (qindex == 0) {
         std::int16_t scan4[16];
         transforms::defaultScan4x4(scan4);
@@ -5222,8 +5228,9 @@ naV : naU;
         if (keepCdfState) interCdfEndCarryFrame();
         return true;
     }
-    writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
+    writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, skip ? 1 : 0, 16, 16);
 
+    if (!skip) {
     transforms::QuantTables qt;
     transforms::buildQuantTablesBd(qindex, bd, qt);
     std::int16_t scan32[1024];
@@ -5294,6 +5301,7 @@ naV : naU;
                                             transforms::TxType::DCT_DCT, bd);
             std::memcpy(crecon, cblk, sizeof(cblk));
         }
+    }
     }
     entropy::odEcStopEncode(w);
     if (keepCdfState) interCdfEndCarryFrame();

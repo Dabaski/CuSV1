@@ -28,6 +28,26 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
     return l15_rc::acQuantQtx(qIndex, dcOrAc, bitDepth);
 }
 
+// Mark the 16x16 mi cells of every skipped 64x64 block as skip so
+// computeCdefList drops those 8x8 units exactly as the decoder does
+// (AV1 CDEF excludes units whose four mi cells are all skip). blockSkip is in
+// tile order: fbr * nhfb + fbc.
+void markSkippedBlocks(std::vector<l10_filters::cdef_driver::CdefMb>& miGrid, int miRows, int miCols,
+                       int nhfb, int nvfb, const std::uint8_t* blockSkip) {
+    if (blockSkip == nullptr) return;
+    constexpr int kMiTile = 16;
+    for (int fbr = 0; fbr < nvfb; ++fbr) {
+        for (int fbc = 0; fbc < nhfb; ++fbc) {
+            if (!blockSkip[static_cast<std::size_t>(fbr) * nhfb + fbc]) continue;
+            const int r1 = std::min(miRows, (fbr + 1) * kMiTile);
+            const int c1 = std::min(miCols, (fbc + 1) * kMiTile);
+            for (int mr = fbr * kMiTile; mr < r1; ++mr)
+                for (int mc = fbc * kMiTile; mc < c1; ++mc)
+                    miGrid[static_cast<std::size_t>(mr) * miCols + mc].skip = true;
+        }
+    }
+}
+
 }  // namespace
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
@@ -94,21 +114,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
         miGrid[i].bsize = bsize[i];
         miGrid[i].cdefStrength = 0;
     }
-    if (blockSkip != nullptr) {
-        // A fully skipped 64x64 block is absent from the decoder's CDEF list;
-        // mark its 16x16 mi cells skip so computeCdefList drops its units.
-        constexpr int kMiTile = 16;
-        for (int fbr = 0; fbr < nvfb; ++fbr) {
-            for (int fbc = 0; fbc < nhfb; ++fbc) {
-                if (!blockSkip[static_cast<std::size_t>(fbr) * nhfb + fbc]) continue;
-                const int r1 = std::min(miRows, (fbr + 1) * kMiTile);
-                const int c1 = std::min(miCols, (fbc + 1) * kMiTile);
-                for (int mr = fbr * kMiTile; mr < r1; ++mr)
-                    for (int mc = fbc * kMiTile; mc < c1; ++mc)
-                        miGrid[static_cast<std::size_t>(mr) * miCols + mc].skip = true;
-            }
-        }
-    }
+    markSkippedBlocks(miGrid, miRows, miCols, nhfb, nvfb, blockSkip);
 
     // Scratch at the oracle-tested fixture sizes (test_cdef_driver.cpp
     // FrameFixture :801-838), scaled by the fb count.
@@ -180,7 +186,8 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome, bool chroma444,
-                        bool chroma422, int bitDepth, bool isKeyFrame) {
+                        bool chroma422, int bitDepth, bool isKeyFrame,
+                        const std::uint8_t* blockSkip) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
@@ -234,6 +241,7 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
         miGrid[i].bsize = bsize[i];
         miGrid[i].cdefStrength = 0;
     }
+    markSkippedBlocks(miGrid, miRows, miCols, nhfb, nvfb, blockSkip);
 
     const std::size_t rowCdefBytes = static_cast<std::size_t>(std::max(64, (nhfb + 2) * 2));
     std::vector<std::uint8_t> rowCdef(rowCdefBytes, 0);

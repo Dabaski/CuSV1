@@ -1304,6 +1304,86 @@ TEST_CASE("HBD re-rank: lossy scoring uses HBD reconstruction distortion and coe
     }
 }
 
+// Steering item 1, slice 1: the HBD re-rank also decides `skip` on the real
+// high-bit-depth planes. When the HBD correction cost (coefficient bits
+// weighted by full_lambda_md[1]) exceeds the prediction distortion, the block
+// is coded skip: reconstruction = prediction, distortion = prediction SSE and
+// rate = fastLumaRate (no coefficient bits). Without skipSearch the old
+// residual-only contract is kept (candHbdSkip == 0).
+TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the prediction distortion") {
+    for (int bd : {10, 12}) {
+        const int factor = 1 << (bd - 10);
+        const std::uint16_t base = (std::uint16_t)(200 * factor);
+        const int delta = 3 * factor;
+        std::vector<std::uint16_t> srcY(64 * 64), refY(64 * 64);
+        std::vector<std::uint16_t> srcU(32 * 32), refU(32 * 32), srcV(32 * 32), refV(32 * 32);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const int x = i % 64, y = i / 64;
+            refY[i] = base;
+            // High-frequency residual: at qindex 220 the HBD residual quantizes
+            // away, so the prediction distortion is left uncorrected and the
+            // skip option wins on the HBD RD cost.
+            srcY[i] = (std::uint16_t)(base + (((x + y) & 1) ? delta : -delta));
+        }
+        for (int i = 0; i < 32 * 32; ++i) {
+            refU[i] = base;
+            srcU[i] = base;
+            refV[i] = base;
+            srcV[i] = base;
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint16_t> padY = makePaddedRef(refY, 64, 64, 16, &strideY);
+        const std::vector<std::uint16_t> padU = makePaddedRef(refU, 32, 32, 16, &strideC);
+        const std::vector<std::uint16_t> padV = makePaddedRef(refV, 32, 32, 16, &strideC);
+        const std::uint16_t* refYc = padY.data() + (std::size_t)16 * strideY + 16;
+        const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
+        const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterHbdRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = 32;
+        in.srcV = srcV.data();
+        in.srcStrideV = 32;
+        in.refY = refYc;
+        in.refStrideY = strideY;
+        in.refU = refUc;
+        in.refStrideU = strideC;
+        in.refV = refVc;
+        in.refStrideV = strideC;
+        in.fullLambdaHbd = kHbdTestLambda;
+        in.bitDepth = bd;
+        in.monochrome = false;
+        in.qindex = 220;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        const std::uint64_t predSse = (std::uint64_t)4096 * delta * delta;
+
+        // Residual-only baseline: skipSearch off keeps the old contract.
+        pipeline::InterHbdRerankResult rrRes{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rrRes) == 0u);
+        CHECK(rrRes.candHbdSkip[0] == 0u);
+        CHECK(rrRes.candHbdRate[0] >= tr.cands[0].fastLumaRate);
+
+        // With the HBD skip search the low-distortion prediction is skip.
+        in.skipSearch = 1;
+        pipeline::InterHbdRerankResult rr{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rr) == 0u);
+        CAPTURE(bd);
+        CHECK(rr.candHbdSkip[0] == 1u);
+        CHECK(rr.candHbdSse[0] == predSse);
+        CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate);
+        CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                                      (std::int64_t)rr.candHbdRate[0],
+                                                      (std::int64_t)rr.candHbdSse[0]));
+        CHECK(rr.candCost[0] <= rrRes.candCost[0]);
+        CHECK(rr.chosenCost == rr.candCost[0]);
+    }
+}
+
 // Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
 // must predict luma and both chroma planes at the searched MV with the real
 // chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where

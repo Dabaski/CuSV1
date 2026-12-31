@@ -156,6 +156,49 @@ TEST_CASE("P5 CDEF-1e: applyCdefToRecon8 uses the inter strength pick for P fram
     CHECK_EQ(p[1], 0);
 }
 
+// The 10-bit twin: a skipped 64x64 block stays unfiltered (the HBD low-delay P
+// leaf emits skip=1 blocks once the HBD skip decision selects them), while a
+// non-skipped block is filtered.
+TEST_CASE("P5 CDEF-1d: applyCdefToRecon10 excludes skipped 64x64 blocks from the CDEF list") {
+    const int w = 128, h = 128;
+    std::vector<std::uint16_t> y(static_cast<std::size_t>(w) * h, 0), u(64 * 64, 0), v(64 * 64, 0);
+    std::uint32_t s = 987654321u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const int base = (c * 3 + r * 5 + 11) & 0x3ff;
+            y[static_cast<std::size_t>(r) * w + c] =
+                static_cast<std::uint16_t>((base + static_cast<int>((s >> 16) & 0x7)) & 0x3ff);
+        }
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) {
+            const std::size_t i = static_cast<std::size_t>(r) * 64 + c;
+            u[i] = static_cast<std::uint16_t>((c * 7 + r * 3 + 29) & 0x3ff);
+            v[i] = static_cast<std::uint16_t>(1023 - u[i]);
+        }
+    const std::vector<std::uint16_t> y0 = y, u0 = u;
+    std::vector<std::uint8_t> blockSkip = {1, 0, 0, 0};
+    std::int32_t strength[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon10(y.data(), u.data(), v.data(), w, h, w, w / 2, 220, strength,
+                                         false, false, false, 10, true, blockSkip.data()));
+    std::size_t skippedY = 0, keptY = 0, skippedU = 0;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c)
+            if (y[static_cast<std::size_t>(r) * w + c] != y0[static_cast<std::size_t>(r) * w + c])
+                ++skippedY;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 64; c < 128; ++c)
+            if (y[static_cast<std::size_t>(r) * w + c] != y0[static_cast<std::size_t>(r) * w + c])
+                ++keptY;
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c)
+            if (u[static_cast<std::size_t>(r) * 64 + c] != u0[static_cast<std::size_t>(r) * 64 + c])
+                ++skippedU;
+    CHECK(skippedY == 0);
+    CHECK(keptY > 0);
+    CHECK(skippedU == 0);
+}
+
 TEST_CASE("P5 CDEF-1e: applyCdefToRecon10 picks inter strengths for P frames") {
     const int w = 64, h = 64;
     std::vector<std::uint16_t> y((std::size_t)w * h, 0), u(32 * 32, 0), v(32 * 32, 0);

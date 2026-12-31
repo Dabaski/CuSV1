@@ -55,12 +55,15 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
                        bool isKeyFrame = true, const std::uint8_t* blockSkip = nullptr);
 
 // 10-bit twin of applyCdefToRecon8 (uint16_t planes, strides in samples).
-// The HBD low-delay P leaf emits every 64x64 block with skip=0, so there is no
-// skip grid here; isKeyFrame selects the strength formulas as above.
+// isKeyFrame selects the strength formulas as above; blockSkip has the same
+// per-64x64-block meaning as in applyCdefToRecon8 (the HBD low-delay P
+// 4:2:0/mono leaf emits skip=1 blocks once the HBD skip decision selects
+// them, and decoders exclude those blocks from the CDEF list).
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome = false,
                         bool chroma444 = false, bool chroma422 = false,
-                        int bitDepth = 10, bool isKeyFrame = true);
+                        int bitDepth = 10, bool isKeyFrame = true,
+                        const std::uint8_t* blockSkip = nullptr);
 
 }  // namespace pipeline

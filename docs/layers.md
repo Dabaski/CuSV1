@@ -8184,6 +8184,33 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   220 full chain 96 each; 16-frame gop 4 48), cumulative 16,200
   cases. Full Release CTest 25/25 in 280.17 s; full Debug ASan
   CTest 25/25 in 1091.18 s; FATE PASS 32 / FAIL 0.
+- HBD low-delay P decision slice 1: HBD skip decision and
+  skip-aware HBD inter leaf (2026-12-31): InterHbdRerankInput
+  gains skipSearch and InterHbdRerankResult gains candHbdSkip.
+  For lossy qindex > 0 chooseInterHbdCandidate compares the
+  coded-residual HBD RDCOST (fastLumaRate + coeffBits, reconSse)
+  with the skip RDCOST (fastLumaRate, predSse; recon = prediction,
+  no coefficient bits); ties prefer skip. The driver normalizes
+  the proxy skip/tx_depth, enables skipSearch on the HBD
+  4:2:0/mono branch and copies the winning skip flag into ClBlk,
+  tileDecisions and F1FrameDecision; encodeHbd10InterLeaf honors
+  it (skip flag and TX_MODE_SELECT tx-size with the skip context,
+  no residual blocks when skip=1; lossless and 4:4:4/4:2:2 keep
+  skip=0); the 10-bit deblock mi-grid and the new
+  applyCdefToRecon10 trailing blockSkip grid follow the signalled
+  skip (shared markSkippedBlocks). New tests: HBD re-rank skip
+  option (10/12-bit q220 high-frequency residual; skipSearch
+  off/on) and P5 CDEF-1d for 10-bit. RED: C2660
+  applyCdefToRecon10 15 arguments; C2039 candHbdSkip/skipSearch.
+  GREEN: focused l6 7 cases/43 assertions; l19 skip 1/20; full
+  l6 577/577 cases, 1,499,074 assertions; full l19 47/47, 186,358;
+  CLI 74/74, 951,267; probe_hbd_skip.py 32 cases ALL_OK (25 HBD
+  streams changed; 420_10 128x128 full chain 10,043 -> 4,033
+  bytes at q100, 1,124 -> 693 at q220; 8-bit, 4:4:4/4:2:2 controls
+  and lossless byte-identical); 9 existing probes ALL_OK; part-3
+  (936) and part-4 (1,392) matrix reruns 0 failures with isolated
+  output dirs. Full Release CTest 25/25 in 271.57 s; full Debug
+  ASan CTest 25/25 in 1095.11 s; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -3476,6 +3476,12 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 pipeline::InterDecisionTrace tr{};
                 std::vector<pipeline::InterCarriedState> carried(1);
                 (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                // Steering item 1: the HBD 4:2:0/mono leaf codes tx_depth 0 and
+                // decides skip on the HBD planes below (chooseInterHbdCandidate
+                // skipSearch); normalize the proxy's state so tileDecisions and
+                // result match what is actually signalled.
+                blk.block_mi.tx_depth = 0;
+                blk.block_mi.skip = 0;
                 tileDecisions[(std::size_t)tileIndex] = blk;
                 if (tileIndex == 0 && result != nullptr) {
                     result->chosenIndex = tr.chosenIndex;
@@ -3557,6 +3563,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     hrIn.qindex = baseQIdx;
                     hrIn.allowHighPrecisionMv = 1;
                     hrIn.interPredictionFn = &interPredictAdapter;
+                    hrIn.skipSearch = 1;
                     pipeline::InterHbdRerankResult hr{};
                     const std::uint32_t hbdChosen =
                         pipeline::chooseInterHbdCandidate(tr, hrIn, &hr);
@@ -3578,6 +3585,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         blk.predmv[0].as_int = static_cast<std::uint32_t>(wc.predMv[0]);
                         blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
                         blk.drl_index = wc.drlIndex;
+                        blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
                         tileDecisions[(std::size_t)tileIndex] = blk;
                         if (tileIndex == 0 && result != nullptr) {
                             result->chosenIndex = hbdChosen;
@@ -3586,6 +3594,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             result->mode = blk.block_mi.mode;
                             result->mvX = blk.block_mi.mv[0][0];
                             result->mvY = blk.block_mi.mv[0][1];
+                            result->skip = blk.block_mi.skip;
+                            result->txDepth = 0;
                         }
                     }
                 }
@@ -3638,13 +3648,15 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                 const auto& mi = tileDecisions[(std::size_t)t].block_mi;
                 deblockBlocks[(std::size_t)t].mode = static_cast<int>(mi.mode);
                 // encodeHbd10InterLeaf emits every 64x64 leaf as single-ref
-                // LAST with skip=0 and tx_depth=0 (the HBD leaf codes one
-                // TX_64X64 residual regardless of the 8-bit decision), so
-                // the deblock mi-grid must carry the signalled state, not
-                // the downshifted search's txDepth/skip.
+                // LAST with tx_depth=0; skip follows the HBD skip decision
+                // (steering item 1: the 4:2:0/mono re-rank honors skip; the
+                // 4:4:4/4:2:2 leaf keeps skip=0), so the deblock mi-grid
+                // carries the signalled state, not the downshifted search's
+                // txDepth/skip.
                 deblockBlocks[(std::size_t)t].refFrame0 = 1;  // LAST_FRAME
                 deblockBlocks[(std::size_t)t].txDepth = 0;
-                deblockBlocks[(std::size_t)t].skip = false;
+                deblockBlocks[(std::size_t)t].skip =
+                    tileDecisions[(std::size_t)t].block_mi.skip != 0;
             }
             deblockBlocksPtr = deblockBlocks.data();
         }
@@ -3699,11 +3711,16 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                     preFilteredV.assign(reconV, reconV + (std::size_t)cw * ch);
                 }
             }
+            std::vector<std::uint8_t> cdefBlockSkip(static_cast<std::size_t>(tileCount), 0);
+            for (int t = 0; t < tileCount; ++t)
+                if (tileDecisions[static_cast<std::size_t>(t)].block_mi.skip)
+                    cdefBlockSkip[static_cast<std::size_t>(t)] = 1;
             std::int32_t strength[2] = {0, 0};
             if (!pipeline::applyCdefToRecon10(reconY, mono ? nullptr : reconU,
                                               mono ? nullptr : reconV, W, H, W, cw, baseQIdx,
                                               strength, mono, enc->chroma444,
-                                              enc->chroma422, enc->bitDepth, keyframe))
+                                              enc->chroma422, enc->bitDepth, keyframe,
+                                              cdefBlockSkip.data()))
                 return 0;
             frameCdefStrength[0] = strength[0];
             frameCdefStrength[1] = strength[1];
