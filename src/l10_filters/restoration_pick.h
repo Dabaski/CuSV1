@@ -684,6 +684,9 @@ void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const Re
 // and planes 1/2 are reported as RESTORE_NONE (av1_num_planes == 1).
 // chroma444 = 1 selects full-size chroma (subsampling 0/0);
 // chroma422 = 1 selects half-width/full-height chroma (subsampling 1/0).
+// Partial-edge frame dimensions are supported: unit counts are ceil over the
+// frame (unit blocks clamp at the frame edge) and the search runs as one
+// segment covering every unit of each plane.
 bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint8_t* reconV,
     const std::uint8_t* inputY, const std::uint8_t* inputU, const std::uint8_t* inputV,
     std::int32_t strideY, std::int32_t strideU, std::int32_t strideV, std::int32_t width,

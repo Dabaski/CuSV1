@@ -684,7 +684,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
         l10_filters::restoration_pick::RestSegPcs pcs{};
         std::int32_t restype[3] = {0, 0, 0};
         l10_filters::restoration::RestorationInfo rsi[3]{};
-        const int restUnits = (W / 64) * (H / 64);
+    const int restUnits = ((W + 63) / 64) * ((H + 63) / 64);
         std::vector<l10_filters::restoration::RestorationUnitInfo> srcUnitInfo(
             (std::size_t)3 * restUnits);
         if (!l10_filters::restoration_pick::restorationDriveFrame(
@@ -942,7 +942,7 @@ nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
         if (!keyframeCdef10(enc, recY.data(), recU.data(), recV.data())) return false;
     }
     if (!lossless10 && enc->cfg.restoration) {
-        const int restUnits = (W / 64) * (H / 64);
+    const int restUnits = ((W + 63) / 64) * ((H + 63) / 64);
         l10_filters::restoration_pick::RestSegPcs restPc{};
         std::int32_t restype[3] = {0, 0, 0};
         l10_filters::restoration::RestorationInfo rsi[3]{};
@@ -1173,7 +1173,7 @@ nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
         if (!keyframeCdef10(enc, recY.data(), recU.data(), recV.data())) return false;
     }
     if (!lossless10 && enc->cfg.restoration) {
-        const int restUnits = (W / 64) * (H / 64);
+    const int restUnits = ((W + 63) / 64) * ((H + 63) / 64);
         l10_filters::restoration_pick::RestSegPcs restPc{};
         std::int32_t restype[3] = {0, 0, 0};
         l10_filters::restoration::RestorationInfo rsi[3]{};
@@ -1332,7 +1332,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         }
     }
     if (!losslessFlag && enc->cfg.restoration) {
-        const int restUnits = (W / 64) * (H / 64);
+    const int restUnits = ((W + 63) / 64) * ((H + 63) / 64);
         std::vector<std::uint8_t> recBuf((std::size_t)W * H);
         std::vector<std::uint8_t> recUBuf((std::size_t)cw * ch);
         std::vector<std::uint8_t> recVBuf((std::size_t)cw * ch);
@@ -1766,18 +1766,12 @@ return nullptr;
         // clears the frame-level enable_restoration when all_lossless
         // (md_config_process.c:1046-1048) and the header writer omits the
         // restoration mode. The 64-alignment check applies only to lossy
-        // frames (R4b-11); non-64-multiples remain refused there (named).
-        if (cfg->restoration != 1) {
-            createError() = "restoration must be 0 or 1";
-            return nullptr;
-        }
-        if (cfg->qp != 0 && ((cfg->width & 63) != 0 || (cfg->height & 63) != 0)) {
-            createError() =
-                "restoration requires width/height multiples of 64 (the 64x64 restoration unit "
-                "grid is exact for the uniform NONE-leaf grid; partial-edge geometries are a "
-                "named follow-up)";
-            return nullptr;
-        }
+// frames (R4b-11); partial-edge geometries are supported on the generic
+// keyframe grid (ceil unit counts, unit blocks clamped at frame edges).
+if (cfg->restoration != 1) {
+createError() = "restoration must be 0 or 1";
+return nullptr;
+}
     }
     if (cfg->preset != 0) {
         createError() = "preset is reserved (the mode_config conveyor is P4-6)";

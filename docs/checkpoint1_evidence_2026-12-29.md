@@ -39,7 +39,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: restoration is wired for lossy 8-bit and 10-bit 4:2:2 keyframes (single-tile and multi-tile, 64-multiple dims), including the combined deblock -> CDEF -> restoration chain; the restoration drive takes a trailing chroma422 flag, uses half-width/full-height chroma planes (subsamplingX=1, subsamplingY=0) and passes the flag through the 8-bit-downshifted HBD search. FFmpeg/libdav1d and libaom-av1 decode to the exact restored encoder recon. Lossy partial-edge 4:2:2, low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: CDEF is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0 and 4:4:4 keyframes; the CDEF glue builds the forced keyframe-tree mi-grid (64x64 roots plus 16x16 partial-edge leaves) and uses ceil filter-block counts, and the CDEF driver clamps its filter blocks at the frame edge. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon on 176x144, 40x48 and 128x96. Restoration remains 64-multiple only on partial-edge geometries.
 2026-12-30 update: 8-bit and 10-bit lossy 4:2:2 keyframes now cover the generic partial-edge keyframe grid. A 16x16 luma partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16 DCT_DCT TU per plane; the transforms library gained defaultScan8x16 and quantizeFp8x16 (128 coefficients, log_scale 0) for that path. Deblock and CDEF are wired for partial-edge lossy 4:2:2; restoration remains 64-multiple only there. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 236.11 s; full Debug ASan CTest 25/25 in 912.50 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,192 assertions.
+2026-12-30 update: restoration is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2 keyframes. The restoration drive now accepts non-64 frame dimensions with ceil unit counts and runs the search as one segment covering every unit of each plane; the single-segment change also fixed an ASan heap-buffer-overflow in searchNorestoreSeg that the first 4:2:0 128x96 --deblock --cdef --restoration probe hit. The full deblock -> CDEF -> restoration chain is wired on partial-edge geometries for all three chroma formats. FFmpeg/libdav1d and libaom-av1 decode to the exact filtered encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 239.74 s; full Debug ASan CTest 25/25 in 942.32 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,211 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -386,9 +387,9 @@ This record lists the measured state at HEAD
    at 64-multiple dimensions are supported, single-tile and multi-tile, with
    deblock, CDEF and restoration wired for lossy 4:4:4 keyframes; both bit
    depths additionally cover the generic partial-edge keyframe grid, with
-   deblock and CDEF wired there and restoration still 64-multiple only
-   (Checkpoint 1 4:4:4 slices 1-12 and partial-edge CDEF slice, 2026-12-30);
-   partial-edge CDEF also covers 8/10-bit 4:2:0 keyframes. 8-bit and 10-bit 4:2:2 lossless keyframes are supported
+   deblock, CDEF and restoration wired there (Checkpoint 1 4:4:4 slices 1-12,
+   partial-edge CDEF slice and partial-edge restoration slice, 2026-12-30);
+   partial-edge CDEF and restoration also cover 8/10-bit 4:2:0 keyframes. 8-bit and 10-bit 4:2:2 lossless keyframes are supported
    as single-tile frames on the generic partial-edge keyframe grid (BLOCK_8X16
    lossless chroma) and as single/multi-tile frames at 64-multiple dimensions;
    8-bit and 10-bit 4:2:2 lossy keyframes (single-tile on the generic
@@ -396,9 +397,9 @@ This record lists the measured state at HEAD
    are supported: a 64x64 luma leaf maps to a 32x64 chroma block coded as
    two TX_32X32 chroma TUs, and a 16x16 partial-edge leaf maps to an 8x16
    chroma block coded as one TX_8X16 chroma TU. Deblock, CDEF and restoration
-   are wired at 64-multiple dims; partial-edge lossy 4:2:2 has deblock and
-   CDEF wired (restoration remains 64-multiple only) (4:2:2 slices 1-10,
-   2026-12-30); lossy/low-delay P 4:2:2, partial-edge multi-tile 4:2:2,
+   are wired on both the 64-multiple and partial-edge grids (4:2:2 slices
+   1-10 and partial-edge restoration slice, 2026-12-30); lossy/low-delay P
+   4:2:2, partial-edge multi-tile 4:2:2,
    4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
@@ -982,3 +983,71 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_422_lossy_pe.log`
   - `build/n2_ref_probe/ctest_asan_422_lossy_pe.log`
   - `build/n2_ref_probe/fate_422_lossy_pe.log`
+
+### Restoration on partial-edge keyframes (4:2:0, 4:4:4 and 4:2:2, 8/10-bit)
+
+- 176x144 1f (restoration alone), 176x144 2f (--deblock --cdef --restoration),
+  40x48 2f (restoration alone) and 128x96 1f (--deblock --cdef --restoration)
+  for 4:2:0, 4:4:4 and 4:2:2 at both bit depths (24 external-probe cases).
+- `restorationDriveFrame` and `restorationDriveFrameHighbd` no longer require
+  64-multiple dimensions. Unit counts use ceil: `unitsCols = (width + 63) /
+  64`, `unitsRows = (height + 63) / 64`; the encoder's four `restUnits`
+  calculations use the same ceil product. Create drops the restoration
+  non-64 refusal (the restoration mode/unit-size checks stay).
+- **Crash found by the probe and fixed:** the first run failed 2 of 24 cases
+  with exit 0xC0000005 (4:2:0 8-bit and 10-bit, 128x96, full filter chain).
+  ASan pinned a heap-buffer-overflow WRITE in `searchNorestoreSeg`
+  (`src/l10_filters/restoration_pick.cpp:2685`) 16 bytes before the
+  `RestUnitSearchInfo` array. Cause: the drive set
+  `restSegmentsColumnCount = unitsCols`, `restSegmentsRowCount = unitsRows`
+  but called `restorationSegSearch(..., segment_index = 0)` once, so only
+  segment 0 (the first unit) was searched; for a 4:2:0 128x96 chroma plane
+  (64x48, unit size 64) the segment-0 y-loop computed `yend = 64` against
+  `tile_h = 48`, iterated past the plane's last unit and indexed out of
+  bounds. The drive now runs a single segment (`restSegmentsColumnCount = 1`,
+  `restSegmentsRowCount = 1`), matching SVT's PARALLEL_LEVEL_1 configuration,
+  so segment 0 covers every unit of each plane and the loop exits on the
+  plane's own tile height. The fixed ASan CLI run exits 0.
+- Existing 64-multiple restoration probes were re-run after the single-segment
+  change: `probe_422_restoration.py` (10 cases), `probe_422_filters.py` (8
+  cases) and `probe_444_restoration.py` all still pass with decoded raw equal
+  to encoder recon.
+- RED evidence (`build/n2_ref_probe/red_pe_restoration.log`):
+  - 4:2:0 test failed at `tools/cli/tests/test_cli.cpp:3987`;
+  - 8-bit 4:4:4 partial-edge test at `tools/cli/tests/test_cli.cpp:4665`;
+  - 10-bit 4:4:4 partial-edge test at `tools/cli/tests/test_cli.cpp:4911`;
+  - 8-bit 4:2:2 test at `tools/cli/tests/test_cli.cpp:5145`;
+  - 10-bit 4:2:2 test at `tools/cli/tests/test_cli.cpp:5394`;
+  all REQUIRE_EQ(runCli({... "--qp", "100", "--restoration", "--recon" ...}),
+  0) values 4, 0 with CLI error `restoration requires width/height multiples
+  of 64 (the 64x64 restoration unit grid is exact for the uniform NONE-leaf
+  grid; partial-edge geometries are a named follow-up)`. A 4:2:0 176x144
+  noisy plain-vs-restored check asserts the restored recon differs from the
+  unfiltered qp 100 recon.
+- GREEN measured:
+  - Focused CLI tests: 5 cases / 386 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,211 assertions.
+  - External probe `build/n2_ref_probe/probe_pe_restoration.py` over 24 cases
+    (4:2:0, 4:4:4, 4:2:2; 8-bit and 10-bit; 176x144 1f restoration, 176x144 2f
+    full chain, 40x48 2f restoration, 128x96 1f full chain): enc=0 dec=0 aom=0
+    on every case and FFmpeg/libdav1d and libaom-av1 decode raw equal to the
+    filtered encoder recon.
+  - FFmpeg acceptance adds `y420_pe_restoration_176x144.obu`,
+    `y444_pe_restoration_176x144.obu`, `y444p10_pe_restoration_176x144.obu`,
+    `y422_pe_restoration_176x144.obu` and `y422p10_pe_restoration_176x144.obu`.
+  - Full Release CTest 25/25 in 239.74 s; full Debug ASan CTest 25/25 in
+    942.32 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_pe_restoration.log`
+  - `build/n2_ref_probe/asan_pe_rest_crash.log`
+  - `build/n2_ref_probe/asan_pe_rest_retest.log`
+  - `build/n2_ref_probe/probe_pe_restoration.py`
+  - `build/n2_ref_probe/probe_pe_restoration.log`
+  - `build/n2_ref_probe/probe_422_restoration_after_pe.log`
+  - `build/n2_ref_probe/probe_422_filters_after_pe.log`
+  - `build/n2_ref_probe/probe_444_restoration_after_pe.log`
+  - `build/n2_ref_probe/cli_after_pe_restoration.log`
+  - `build/n2_ref_probe/cli_after_pe_restoration_full.log`
+  - `build/n2_ref_probe/ctest_release_pe_restoration.log`
+  - `build/n2_ref_probe/ctest_asan_pe_restoration.log`
+  - `build/n2_ref_probe/fate_pe_restoration.log`

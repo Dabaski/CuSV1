@@ -35,17 +35,17 @@
  *     keyframes are wired on the generic grid: a 64x64 luma leaf maps to a
  *     32x64 chroma block coded as two TX_32X32 DCT_DCT TUs, and a 16x16
  *     partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16
- *     DCT_DCT TU per plane. Deblock, CDEF and restoration are wired for
- *     64-multiple lossy 4:2:2; partial-edge lossy 4:2:2 has deblock and CDEF
- *     wired (restoration remains 64-multiple only). Multi-tile 4:2:2 remains
- *     on the 64-multiple tile surface. PROFESSIONAL profile, subsampling 1/0,
- *     C422/C422p10 y4m input. Low-delay P 4:2:2 is not wired yet.
- *   - Checkpoint 1 partial-edge CDEF: applyCdefToRecon8/10 build the forced
- *     keyframe-tree mi-grid (64x64 roots plus 16x16 leaves) and the CDEF
- *     driver clamps filter blocks at the frame edge. CDEF is wired for
- *     4:2:0, 4:4:4 and 4:2:2 keyframes at 64-multiple dims and for
- *     partial-edge 4:2:0/4:4:4 keyframes; restoration remains 64-multiple
- *     only on partial-edge geometries.
+ *     DCT_DCT TU per plane. Deblock, CDEF and restoration are wired for lossy
+ *     4:2:2 on both the 64-multiple and partial-edge grids. Multi-tile 4:2:2
+ *     remains on the 64-multiple tile surface. PROFESSIONAL profile,
+ *     subsampling 1/0, C422/C422p10 y4m input. Low-delay P 4:2:2 is not wired
+ *     yet.
+ *   - Checkpoint 1 partial-edge in-loop filters: CDEF builds the forced
+ *     keyframe-tree mi-grid (64x64 roots plus 16x16 leaves) and clamps filter
+ *     blocks at the frame edge; restoration uses ceil unit counts and a
+ *     single search segment covering every unit of each plane. Deblock, CDEF
+ *     and restoration are all wired on partial-edge 4:2:0, 4:4:4 and 4:2:2
+ *     keyframes at both bit depths.
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a

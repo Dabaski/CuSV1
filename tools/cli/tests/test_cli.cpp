@@ -3940,8 +3940,7 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
     std::filesystem::remove(outMtFull);
     std::filesystem::remove(recMtFull);
 
-    // Refusals (create errors, exit 4): non-64-aligned geometry. Lossless
-    // accepts the flag and bypasses restoration (CDEF-4d R4b-11).
+// Lossless accepts the flag and bypasses restoration (CDEF-4d R4b-11).
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--lossless"}), 0);
     CHECK(std::filesystem::exists(out));
     std::filesystem::remove(out);
@@ -3954,12 +3953,49 @@ TEST_CASE("CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals
         std::filesystem::remove(out);
         std::filesystem::remove(in2);
     }
-    {
-        const std::filesystem::path inBad = dir / "rest_176.y4m";
-        writeFile(inBad.string(), fixtureGridY4m420(176, 144));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--restoration"}), 4);
-        std::filesystem::remove(inBad);
-    }
+// Partial-edge 176x144 restoration is wired on the generic keyframe grid:
+// the restored recon differs from the unfiltered qp 100 recon.
+{
+const std::filesystem::path inPe = dir / "rest_176.y4m";
+std::vector<std::uint8_t> yPe((std::size_t)176 * 144), uPe((std::size_t)88 * 72),
+vPe((std::size_t)88 * 72);
+std::uint32_t seed = 987654321u;
+for (int r = 0; r < 144; ++r)
+for (int c = 0; c < 176; ++c) {
+seed = seed * 1664525u + 1013904223u;
+yPe[(std::size_t)r * 176 + c] =
+static_cast<std::uint8_t>((((seed >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+}
+for (int r = 0; r < 72; ++r)
+for (int c = 0; c < 88; ++c) {
+seed = seed * 1664525u + 1013904223u;
+const std::size_t i = (std::size_t)r * 88 + c;
+uPe[i] = static_cast<std::uint8_t>((((seed >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+vPe[i] = static_cast<std::uint8_t>(255 - uPe[i]);
+}
+writeFile(inPe.string(),
+makeY4m420("YUV4MPEG2 W176 H144 F30:1 Ip A1:1 C420", {yPe}, {uPe}, {vPe}));
+const std::filesystem::path outPeNo = dir / "rest176_no.obu";
+const std::filesystem::path outPeRes = dir / "rest176_res.obu";
+const std::filesystem::path recPeNo = dir / "rest176_no.raw";
+const std::filesystem::path recPeRes = dir / "rest176_res.raw";
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", outPeNo.string(), "--qp", "100",
+"--recon", recPeNo.string()}),
+0);
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", outPeRes.string(), "--qp", "100",
+"--restoration", "--recon", recPeRes.string()}),
+0);
+std::vector<std::uint8_t> rNo, rRes;
+REQUIRE(readFile(recPeNo.string(), &rNo));
+REQUIRE(readFile(recPeRes.string(), &rRes));
+REQUIRE(rRes.size() == rNo.size());
+CHECK(rRes != rNo);
+std::filesystem::remove(inPe);
+std::filesystem::remove(outPeNo);
+std::filesystem::remove(outPeRes);
+std::filesystem::remove(recPeNo);
+std::filesystem::remove(recPeRes);
+}
     // 64x64 cannot form a 2x1 tile grid (independent of restoration).
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--restoration", "--tiles",
                      "2x1"}),
@@ -4596,15 +4632,15 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-// 4:4:4 deblock and CDEF are wired on the generic keyframe-grid geometry;
-// restoration still requires 64-multiple dimensions.
+// 4:4:4 deblock, CDEF and restoration are wired on the generic keyframe-grid
+// geometry.
 {
     const std::filesystem::path in = dir / "y444_pe_filter.y4m";
     const std::filesystem::path out = dir / "y444_pe_filter.obu";
     const std::filesystem::path rec = dir / "y444_pe_filter.raw";
     std::vector<std::uint8_t> raw;
     writeFile(in.string(), makeY4m(176, 144, &raw));
-    std::vector<std::uint8_t> plain, gotD, gotC;
+    std::vector<std::uint8_t> plain, gotD, gotC, gotR;
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                            "--recon", rec.string()}),
                    0);
@@ -4624,9 +4660,12 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
     REQUIRE(gotC.size() == raw.size());
     CHECK(gotC != raw);
     CHECK(gotC != plain);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                     "--restoration"}),
-             4);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &gotR));
+    REQUIRE(gotR.size() == raw.size());
+    CHECK(gotR != plain);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
@@ -4839,15 +4878,15 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
     }
-// 4:4:4 deblock and CDEF are wired on the generic keyframe-grid geometry;
-// restoration still requires 64-multiple dimensions.
+// 4:4:4 deblock, CDEF and restoration are wired on the generic keyframe-grid
+// geometry.
 {
     const std::filesystem::path in = dir / "y444p10_pe_filter.y4m";
     const std::filesystem::path out = dir / "y444p10_pe_filter.obu";
     const std::filesystem::path rec = dir / "y444p10_pe_filter.raw";
     writeFile(in.string(), hbdY4m444p10(176, 144, 1));
     const std::vector<std::uint8_t> raw = hbdRaw444p10(176, 144);
-    std::vector<std::uint8_t> plain, gotD, gotC;
+    std::vector<std::uint8_t> plain, gotD, gotC, gotR;
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                            "--recon", rec.string()}),
                    0);
@@ -4867,9 +4906,12 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
     REQUIRE(gotC.size() == raw.size());
     CHECK(gotC != raw);
     CHECK(gotC != plain);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                     "--restoration"}),
-             4);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    REQUIRE(readFile(rec.string(), &gotR));
+    REQUIRE(gotR.size() == raw.size());
+    CHECK(gotR != raw);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
@@ -4880,9 +4922,9 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 8-bit lossy keyframes at 64-multiple
 // dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
-// 8-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock
-// and CDEF wired, restoration refused). Lossy low-delay P and grid-invalid
-// 4:2:2 remain refused.
+// 8-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock,
+// CDEF and restoration wired). Lossy low-delay P and grid-invalid 4:2:2 remain
+// refused.
 TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5094,14 +5136,23 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusals: 4:2:2 lossy low-delay P, partial-edge restoration and
-// grid-invalid dimensions are not wired.
+// 8-bit 4:2:2 partial-edge restoration is wired: qp 100 at 176x144 restores
+// and writes the full recon.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+// Refusals: 4:2:2 lossy low-delay P and grid-invalid dimensions are not
+// wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
              4);
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
-                 "--restoration"}),
-         4);
     {
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";
         std::vector<std::uint8_t> rawBad;
@@ -5122,9 +5173,9 @@ CHECK_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp",
 // single/multi-tile and generic partial-edge single-tile keyframes (single-
 // frame and all-intra multi-frame), plus 10-bit lossy keyframes at 64-multiple
 // dimensions, with deblock, CDEF and restoration wired (subsampling 1/0), and
-// 10-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock
-// and CDEF wired, restoration refused). 10-bit lossy low-delay P and
-// grid-invalid 4:2:2 remain refused.
+// 10-bit lossy partial-edge keyframes (TX_8X16 chroma for 16x16 leaves; deblock,
+// CDEF and restoration wired). 10-bit lossy low-delay P and grid-invalid 4:2:2
+// remain refused.
 TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     const std::filesystem::path dir = testDir();
     auto makeY4m = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
@@ -5334,14 +5385,22 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusals: 10-bit lossy low-delay P, partial-edge restoration and
-// grid-invalid 4:2:2 are not wired.
+// 10-bit 4:2:2 partial-edge restoration is wired: qp 100 at 176x144 restores
+// and writes the full recon.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--restoration", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
+// Refusals: 10-bit lossy low-delay P and grid-invalid 4:2:2 are not wired.
 CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
                  "--gop", "4"}),
              4);
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
-                 "--restoration"}),
-         4);
     {
         const std::filesystem::path inBad = dir / "y422p10_72x64.y4m";
         std::vector<std::uint8_t> rawBad;

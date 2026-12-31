@@ -430,6 +430,11 @@ $y444PeCdefOut = & $CliPath -i $y444PeY4m -o $y444PeCdefObu --qp 100 --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("8-bit 4:4:4 partial-edge CDEF encode exit " + $LASTEXITCODE + ": " + ($y444PeCdefOut -join " "))
 }
+$y444PeRstObu = Join-Path $scratch 'y444_pe_restoration_176x144.obu'
+$y444PeRstOut = & $CliPath -i $y444PeY4m -o $y444PeRstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:4:4 partial-edge restoration encode exit " + $LASTEXITCODE + ": " + ($y444PeRstOut -join " "))
+}
 $y444p10PeY4m = Join-Path $scratch 'y444p10_pe_176x144.y4m'
 $y444p10PeBytes = New-Object System.Collections.Generic.List[byte]
 $y444p10PeBytes.AddRange([Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W176 H144 F30:1 Ip A1:1 C444p10`nFRAME`n"))
@@ -474,6 +479,11 @@ $y444p10PeCdefObu = Join-Path $scratch 'y444p10_pe_cdef_176x144.obu'
 $y444p10PeCdefOut = & $CliPath -i $y444p10PeY4m -o $y444p10PeCdefObu --qp 100 --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit 4:4:4 partial-edge CDEF encode exit " + $LASTEXITCODE + ": " + ($y444p10PeCdefOut -join " "))
+}
+$y444p10PeRstObu = Join-Path $scratch 'y444p10_pe_restoration_176x144.obu'
+$y444p10PeRstOut = & $CliPath -i $y444p10PeY4m -o $y444p10PeRstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:4:4 partial-edge restoration encode exit " + $LASTEXITCODE + ": " + ($y444p10PeRstOut -join " "))
 }
 $y422Y4m = Join-Path $scratch 'y422_128_2f.y4m'
 $y422Bytes = New-Object System.Collections.Generic.List[byte]
@@ -573,6 +583,11 @@ $y422PeFiltObu = Join-Path $scratch 'y422_pe_filters_176x144.obu'
 $y422PeFiltOut = & $CliPath -i $y422PeY4m -o $y422PeFiltObu --qp 100 --deblock --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("8-bit 4:2:2 partial-edge deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y422PeFiltOut -join " "))
+}
+$y422PeRstObu = Join-Path $scratch 'y422_pe_restoration_176x144.obu'
+$y422PeRstOut = & $CliPath -i $y422PeY4m -o $y422PeRstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:2:2 partial-edge restoration encode exit " + $LASTEXITCODE + ": " + ($y422PeRstOut -join " "))
 }
 $y422p10Y4m = Join-Path $scratch 'y422p10_128_2f.y4m'
 $y422p10Bytes = New-Object System.Collections.Generic.List[byte]
@@ -682,6 +697,11 @@ $y422p10PeFiltObu = Join-Path $scratch 'y422p10_pe_filters_176x144.obu'
 $y422p10PeFiltOut = & $CliPath -i $y422p10PeY4m -o $y422p10PeFiltObu --qp 100 --deblock --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("10-bit 4:2:2 partial-edge deblock+CDEF encode exit " + $LASTEXITCODE + ": " + ($y422p10PeFiltOut -join " "))
+}
+$y422p10PeRstObu = Join-Path $scratch 'y422p10_pe_restoration_176x144.obu'
+$y422p10PeRstOut = & $CliPath -i $y422p10PeY4m -o $y422p10PeRstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("10-bit 4:2:2 partial-edge restoration encode exit " + $LASTEXITCODE + ": " + ($y422p10PeRstOut -join " "))
 }
 $y444p10Y4m = Join-Path $scratch 'y444p10_64_2f.y4m'
 $y444p10Bytes = New-Object System.Collections.Generic.List[byte]
@@ -952,6 +972,11 @@ $y420PeCdefOut = & $CliPath -i $llPartY4m -o $y420PeCdefObu --qp 100 --cdef 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail ("8-bit 4:2:0 partial-edge CDEF encode exit " + $LASTEXITCODE + ": " + ($y420PeCdefOut -join " "))
 }
+$y420PeRstObu = Join-Path $scratch 'y420_pe_restoration_176x144.obu'
+$y420PeRstOut = & $CliPath -i $llPartY4m -o $y420PeRstObu --qp 100 --restoration 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail ("8-bit 4:2:0 partial-edge restoration encode exit " + $LASTEXITCODE + ": " + ($y420PeRstOut -join " "))
+}
 Write-Output ("enc lossless: mono " + (Get-Item $llMonoObu).Length + " bytes, 2-frame " + (Get-Item $ll2Obu).Length + " bytes, partial 176x144 " + (Get-Item $llPartObu).Length + " bytes")
 
 # Multi-tile all-intra multi-frame: 128x128 2 frames with 2x1 tiles.
@@ -1019,7 +1044,7 @@ if (-not $ffmpeg) {
     exit 0
 }
 Write-Output ("ffmpeg: " + $ffmpeg)
-foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444CdefObu, $y444FullObu, $y444RstObu, $y444RstFullObu, $y444PeLlObu, $y444PeLossyObu, $y444PeDbObu, $y444PeCdefObu, $y444p10PeLlObu, $y444p10PeLossyObu, $y444p10PeDbObu, $y444p10PeCdefObu, $y422LlObu, $y422MtLlObu, $y422LossyObu, $y422MtLossyObu, $y422DbObu, $y422CdefObu, $y422RstObu, $y422FiltObu, $y422PeLlObu, $y422PeLossyObu, $y422PeFiltObu, $y422p10LlObu, $y422p10MtLlObu, $y422p10LossyObu, $y422p10MtLossyObu, $y422p10DbObu, $y422p10CdefObu, $y422p10RstObu, $y422p10FiltObu, $y422p10PeLlObu, $y422p10PeLossyObu, $y422p10PeFiltObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $y444p10CdefObu, $y444p10FullObu, $y444p10RstObu, $y444p10RstFullObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu, $y420PeCdefObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
+foreach ($f in @(@($obuPath, $ivfPath, $ldpObu, $ldp0Obu, $ldpBigObu, $ldpBig0Obu, $ldpBig0FullObu, $ldpBigRestObu, $ldpBigFullObu, $ldpMonoObu, $ldpMonoFullObu, $ldpMono0Obu, $ldpNpObu, $mtF0Obu, $rstF0Obu, $rstMtF0Obu, $rstMonoObu, $fullMonoObu, $fullMtF0Obu, $llMtF0Obu, $y444Obu, $y444LossyObu, $y444MtLlObu, $y444MtLossyObu, $y444DbObu, $y444CdefObu, $y444FullObu, $y444RstObu, $y444RstFullObu, $y444PeLlObu, $y444PeLossyObu, $y444PeDbObu, $y444PeCdefObu, $y444PeRstObu, $y444p10PeLlObu, $y444p10PeLossyObu, $y444p10PeDbObu, $y444p10PeCdefObu, $y444p10PeRstObu, $y422LlObu, $y422MtLlObu, $y422LossyObu, $y422MtLossyObu, $y422DbObu, $y422CdefObu, $y422RstObu, $y422FiltObu, $y422PeLlObu, $y422PeLossyObu, $y422PeFiltObu, $y422PeRstObu, $y422p10LlObu, $y422p10MtLlObu, $y422p10LossyObu, $y422p10MtLossyObu, $y422p10DbObu, $y422p10CdefObu, $y422p10RstObu, $y422p10FiltObu, $y422p10PeLlObu, $y422p10PeLossyObu, $y422p10PeFiltObu, $y422p10PeRstObu, $y444p10LlObu, $y444p10LossyObu, $y444p10MtLlObu, $y444p10MtLossyObu, $y444p10DbObu, $y444p10CdefObu, $y444p10FullObu, $y444p10RstObu, $y444p10RstFullObu, $tenObu, $tenTilesObu, $tenTilesRestObu, $tenTilesFullObu, $tenTilesLosslessObu, $tenLdpObu, $tenLdpLlObu, $tenLdp128Obu, $tenLdp128RestObu, $tenLdp128FullObu, $tenLdp128LlFullObu, $tenLlObu, $tenMonoLlObu, $llMonoObu, $ll2Obu, $llPartObu, $y420PeCdefObu, $y420PeRstObu) + $tenExtraObus.ToArray() + $residueObus.ToArray())) {
     $name = [IO.Path]::GetFileName($f)
     $ffOut = & $ffmpeg -hide_banner -loglevel error -y -i $f -f null - 2>&1
     if ($LASTEXITCODE -ne 0) {

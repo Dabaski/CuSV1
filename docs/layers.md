@@ -7780,6 +7780,27 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   acceptance includes `y422_pe_lossy_176x144.obu`,
   `y422_pe_filters_176x144.obu`, `y422p10_pe_lossy_176x144.obu` and
   `y422p10_pe_filters_176x144.obu`.
+- Restoration on partial-edge keyframes (2026-12-30)
+  (`src/l10_filters/restoration_pick.h`,
+  `src/l10_filters/restoration_pick.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `restorationDriveFrame`/`restorationDriveFrameHighbd` accept non-64
+  dimensions with ceil unit counts, the four encoder `restUnits`
+  calculations match, and create drops the restoration non-64 refusal.
+  The drive runs one search segment (SVT PARALLEL_LEVEL_1) instead of
+  `unitsCols x unitsRows` with only segment 0 executed; the old
+  segmentation left later units unsearched and crashed ASan in
+  `searchNorestoreSeg` (`restoration_pick.cpp:2685`, heap-buffer-overflow
+  at 4:2:0 128x96 full chain because the segment-0 chroma loop ran past
+  the plane tile height). The full deblock -> CDEF -> restoration chain
+  is wired on partial-edge 4:2:0/4:4:4/4:2:2 at both bit depths.
+  External probe over 24 cases (4:2:0/4:4:4/4:2:2, 8/10-bit; 176x144 1f
+  restoration, 176x144 2f full chain, 40x48 2f restoration, 128x96 1f
+  full chain): FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder
+  recon. Existing 64-multiple restoration probes still pass. FFmpeg
+  acceptance includes `y420_pe_restoration_176x144.obu`,
+  `y444_pe_restoration_176x144.obu`, `y444p10_pe_restoration_176x144.obu`,
+  `y422_pe_restoration_176x144.obu` and
+  `y422p10_pe_restoration_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

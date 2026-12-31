@@ -2018,9 +2018,9 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     int chroma422) {
     const std::int32_t cw = chroma444 ? width : width / 2; // 4:4:4 or 4:2:0/4:2:2 chroma
     const std::int32_t ch = (chroma444 || chroma422) ? height : height / 2;
-    if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
-    const std::int32_t unitsCols = width / 64;
-    const std::int32_t unitsRows = height / 64;
+    if (width <= 0 || height <= 0) return false;
+    const std::int32_t unitsCols = (width + 63) / 64;
+    const std::int32_t unitsRows = (height + 63) / 64;
     const std::int32_t units = unitsCols * unitsRows;
     const std::int32_t pad = 8; // bordered margin each side, >= the search's
                                 // RESTORATION_BORDER + 1 + align16 extension
@@ -2151,8 +2151,15 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     }
     pcs.ssePart = &driveSsePart;
     pcs.restExtendFlag[0] = pcs.restExtendFlag[1] = pcs.restExtendFlag[2] = false;
-    pcs.restSegmentsColumnCount = static_cast<std::uint8_t>(unitsCols);
-    pcs.restSegmentsRowCount = static_cast<std::uint8_t>(unitsRows);
+    // Single search segment: segment 0 covers every restoration unit of each
+    // plane. (The previous unitsCols x unitsRows segmentation only searched
+    // segment 0 and left the remaining units unsearched; for partial-edge
+    // chroma planes with fewer units than luma it also pushed the unit walk
+    // past the plane's last unit - ASan heap-buffer-overflow in
+    // searchNorestoreSeg at 4:2:0 128x96.) The remaining search is the same
+    // single-segment configuration SVT uses for PARALLEL_LEVEL_1.
+    pcs.restSegmentsColumnCount = 1;
+    pcs.restSegmentsRowCount = 1;
 
     RestMb mb{};
     std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
@@ -2362,15 +2369,15 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
     std::int32_t outType[3], restoration::RestorationInfo* outRsi,
     restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV, int chroma444, int chroma422) {
-    if (width <= 0 || height <= 0 || (width % 64) != 0 || (height % 64) != 0) return false;
+    if (width <= 0 || height <= 0) return false;
     if (reconY == nullptr || inputY == nullptr) return false;
     const std::int32_t cw = chroma444 ? width : width / 2;
     const std::int32_t ch = (chroma444 || chroma422) ? height : height / 2;
     if (!monochrome && (reconU == nullptr || reconV == nullptr || inputU == nullptr ||
                            inputV == nullptr))
         return false;
-    const std::int32_t unitsCols = width / 64;
-    const std::int32_t unitsRows = height / 64;
+    const std::int32_t unitsCols = (width + 63) / 64;
+    const std::int32_t unitsRows = (height + 63) / 64;
     const std::int32_t units = unitsCols * unitsRows;
 
     // The search runs on 8-bit downshifted planes (named limitation); the
