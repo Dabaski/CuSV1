@@ -847,7 +847,7 @@ static bool keyframeDeblock10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS,
         cStrideS, enc->cfg.qp, levels, nullptr, 0, 0, chroma444 ? 1 : 0,
-        chroma422 ? 1 : 0))
+        chroma422 ? 1 : 0, enc->cfg.bit_depth))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -1619,8 +1619,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "12-bit low-delay P is not wired yet";
             return nullptr;
         }
-        if (cfg->deblock || cfg->cdef || cfg->restoration) {
-            createError() = "12-bit in-loop filters are not wired yet";
+        if (cfg->cdef || cfg->restoration) {
+            createError() =
+                "12-bit CDEF/restoration are not wired yet (12-bit keyframes: deblock only)";
             return nullptr;
         }
     }

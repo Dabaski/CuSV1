@@ -70,6 +70,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
                            int height, int yStride, int cStride, int qindex,
                            std::int32_t levelsOut[4],
                            const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
-                           int blockRows = 0, int chroma444 = 0, int chroma422 = 0);
+                           int blockRows = 0, int chroma444 = 0, int chroma422 = 0,
+                           int bitDepth = 10);
 
 }  // namespace pipeline

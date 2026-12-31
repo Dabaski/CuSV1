@@ -7916,6 +7916,18 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   acceptance includes `y444p12_64x64_lossless.obu`, `y444p12_64x64_q100.obu`,
   `y422p12_64x64_lossless.obu` and `y422p12_64x64_q100.obu`. Full CLI 70/70
   cases, 950,872 assertions.
+- 12-bit deblock (2026-12-30): `applyDeblockToRecon10` takes a trailing
+  `bitDepth` (default 10) used for the filter-level quant
+  (`acQuantQtx(qindex, 0, bitDepth)`), `PickQParams`, `ctx.encoderBitDepth`
+  and `loopFilterFrame`; `keyframeDeblock10` passes `cfg.bit_depth`.
+  Create admits `--deblock` for 12-bit 4:4:4/4:2:2 keyframes and refuses
+  `--cdef`/`--restoration`. External probe over 12 cases (4:4:4/4:2:2;
+  64x64 1f q200, 128x128 2f q100, 192x128 2x2 q200, 176x144 q100,
+  40x48 q200, 72x64 q100): enc=0 base=0 dec=0 aom=0, filtered recon
+  differs from unfiltered recon, FFmpeg/libdav1d and libaom-av1 decode raw
+  equal to encoder recon. FFmpeg acceptance includes
+  `y444p12_deblock_64x64_q100.obu` and `y422p12_deblock_64x64_q100.obu`.
+  Full CLI 70/70 cases, 950,903 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

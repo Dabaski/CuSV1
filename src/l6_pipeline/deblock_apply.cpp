@@ -176,7 +176,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
                            int height, int yStride, int cStride, int qindex,
                            std::int32_t levelsOut[4],
                            const DeblockBlockInfo* blocks, int blockCols, int blockRows,
-                           int chroma444, int chroma422) {
+                           int chroma444, int chroma422, int bitDepth) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
@@ -196,8 +196,8 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
     pq.doUv = doUv;
     pq.refs = defaultWalls.refLevels;
     pq.refCount = defaultWalls.refLevelCount;
-    pq.bitDepth = 10;
-    const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, 10);
+    pq.bitDepth = bitDepth;
+    const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, bitDepth);
     l10_filters::deblock::pickFilterLevelByQ(pq, q, levelsOut);
 
     const int miCols = width / 4;
@@ -253,7 +253,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
     ctx.superresOrResize = false;
     ctx.frameWidth = width;
     ctx.frameHeight = height;
-    ctx.encoderBitDepth = 10;
+    ctx.encoderBitDepth = bitDepth;
     ctx.chromaSubsamplingX = chroma444 ? 0 : 1;
     ctx.chromaSubsamplingY = (chroma444 || chroma422) ? 0 : 1;
 
@@ -261,7 +261,7 @@ bool applyDeblockToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v,
                               reinterpret_cast<std::uint8_t*>(u),
                               reinterpret_cast<std::uint8_t*>(v)};
     int strides[3] = {yStride, cStride, cStride};
-    l10_filters::deblock::loopFilterFrame(bufs, strides, 10, ctx, width, height, 0, 3, true);
+    l10_filters::deblock::loopFilterFrame(bufs, strides, bitDepth, ctx, width, height, 0, 3, true);
     return true;
 }
 

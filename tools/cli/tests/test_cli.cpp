@@ -3918,8 +3918,8 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
                           ys, us, vs);
     };
     auto check = [&](const char* what, const std::vector<std::uint8_t>& y4m,
-                     const std::vector<std::uint8_t>& raw, bool lossless,
-                     const char* tiles) {
+                      const std::vector<std::uint8_t>& raw, bool lossless,
+                      const char* tiles, const char* filter = nullptr) {
         CAPTURE(what);
         writeFile(in.string(), y4m);
         std::filesystem::remove(out);
@@ -3936,6 +3936,7 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
             args.push_back("--tiles");
             args.push_back(tiles);
         }
+        if (filter != nullptr) args.push_back(filter);
         REQUIRE_EQ(runCli(args), 0);
         CHECK(std::filesystem::exists(out));
         CHECK(std::filesystem::file_size(out) > 0);
@@ -3985,13 +3986,39 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
         check("422p12 72x64 q100", make422(72, 64, 1, &raw), raw, false, nullptr);
     }
     {
-        // Refusals: 12-bit low-delay P and 12-bit in-loop filters.
+        // 12-bit deblock: accepted on lossy 4:4:4 and 4:2:2 keyframes; the
+        // filtered recon differs from the unfiltered recon of the same source.
+        for (int fmt = 0; fmt < 2; ++fmt) {
+            std::vector<std::uint8_t> raw;
+            const std::vector<std::uint8_t> y4m =
+                fmt == 0 ? make444(128, 128, 2, &raw) : make422(128, 128, 2, &raw);
+            check(fmt == 0 ? "444p12 128x128 2f q100 deblock"
+                           : "422p12 128x128 2f q100 deblock",
+                  y4m, raw, false, nullptr, "--deblock");
+            writeFile(in.string(), y4m);
+            std::filesystem::remove(out);
+            std::filesystem::remove(rec);
+            REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                               "--qp", "100", "--recon", rec.string()}),
+                       0);
+            std::vector<std::uint8_t> base;
+            REQUIRE(readFile(rec.string(), &base));
+            std::filesystem::remove(out);
+            std::filesystem::remove(rec);
+            REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                               "--qp", "100", "--deblock", "--recon", rec.string()}),
+                       0);
+            std::vector<std::uint8_t> filt;
+            REQUIRE(readFile(rec.string(), &filt));
+            REQUIRE(filt.size() == base.size());
+            CHECK(filt != base);
+        }
+    }
+    {
+        // Refusals: 12-bit low-delay P, 12-bit CDEF and 12-bit restoration.
         writeFile(in.string(), make444(64, 64, 2, nullptr));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
-                 4);
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--deblock"}),
                  4);
         writeFile(in.string(), make422(64, 64, 1, nullptr));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
