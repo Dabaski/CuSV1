@@ -8440,6 +8440,34 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   reruns 0 failures in isolated output dirs. Full Release CTest
   25/25 in 268.40 s; full Debug ASan CTest 25/25 in 1075.07 s;
   GATE unchanged; FATE PASS 32 / FAIL 0.
+- One-pass CBR rate control for 10-bit and 12-bit sessions (P4-12g)
+  (2026-12-31): removed the 8-bit-only bitrate create refusal
+  (av1_gpu_enc_create); the l15 picks (pickKeyframeQindexCbr /
+  pickPframeQindexAndLambdaCbr) already take the session bit depth
+  through their carriers and lambdaAssign (8/10/12-bit SAD lambda
+  tables and rd-mult). emitLowDelayFrame keeps the fixed-qp 8-bit
+  proxy lambda lowDelayPFullLambda(frameQIdx) on the HBD low-delay
+  P path (the pick's MD lambda is consumed on the 8-bit path only),
+  so an HBD CBR stream is byte-identical to the fixed-qp stream at
+  the picked qindex. CLI --bitrate help updated to 8/10/12-bit
+  single-frame, all-intra multi-frame and low-delay P; P4-12e stays
+  the CRF design label. Tests: CLI P4-12g keyframe (10-bit 4:2:0
+  128x128 and 12-bit 4:4:4 64x64 vs --qp 16 byte-identical) and
+  low-delay P 10-bit (accepted and RC-regulated); P4-12b refusal
+  test drops the 10-bit expectation. RED: REQUIRE_EQ(4, 0) for both
+  new cases, stderr "bitrate rate control is 8-bit only (P4-12b)"
+  (red_hbd_cbr_behavior.log; tests written P4-12e, renamed P4-12g).
+  GREEN: focused 4 cases / 48,470 assertions; full CLI 76/76 cases,
+  958,142 assertions; l19 57/57, 186,646; l6 577/577, 1,499,074;
+  probe_hbd_cbr.py 46 cases ALL_OK (24 keyframes x 8 HBD formats x
+  1/50/20 kbps, 18 low-delay P 4-frame cases, 4 all-intra
+  multi-frame; both decoders match recon; every 1 Mbps stream ==
+  --qp 16; 10-bit 4:2:0 keyframe at 50 kbps == --qp 93; 50 kbps
+  low-delay P differs from --qp 16 and --qp 100); 17 probes ALL_OK;
+  part-3 (936 cases, 502.4 s) and part-4 (1,392 cases, 755.7 s)
+  matrix reruns 0 failures in isolated output dirs. Full Release
+  CTest 25/25 in 270.44 s; full Debug ASan CTest 25/25 in
+  1099.47 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

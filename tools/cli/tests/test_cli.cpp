@@ -4524,8 +4524,8 @@ TEST_CASE("P4-12b: CLI --bitrate one-pass CBR keyframe == --qp picked-q stream")
 }
 
 // P4-12b: --bitrate usage errors (2) + create refusals (4). The refusals are
-// the named P4-12b surface bounds: 8-bit single-frame still keyframes only
-// (multi-frame / low-delay RC is P4-12c; 10-bit and lossless are named).
+// the named surface bounds: lossless conflicts are named (multi-frame /
+// low-delay RC is P4-12c; high-bit-depth CBR is P4-12g).
 TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in64 = dir / "rc64.y4m";
@@ -4551,15 +4551,9 @@ TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
     // wires the per-frame one-pass CBR pick + lambda). It is pinned by the F1-2
     // equivalence case below. The multi-frame all-intra (gop_size 0) + --bitrate
     // case is also ALLOWED (P4-12c F0-1).
-    // create refusal: 10-bit + --bitrate
-    {
-        const std::filesystem::path in10 = dir / "rc10.y4m";
-        writeFile(in10.string(), hbdY4m420p10(128, 128));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--bitrate",
-                         "1000000"}),
-                 4);
-        std::filesystem::remove(in10);
-    }
+    // P4-12g: 10-bit/12-bit + --bitrate is no longer refused (the pick entries
+    // already take the session bit depth; pinned by the P4-12g equivalence and
+    // low-delay P tests).
     std::filesystem::remove(in64);
     std::filesystem::remove(out);
 }
@@ -4651,6 +4645,91 @@ TEST_CASE("P4-12c F1-2: CLI --bitrate low-delay P produces an RC-regulated strea
     REQUIRE(readFile(outBw.string(), &bw));
     REQUIRE(readFile(outQ100.string(), &q100));
     // (2) the RC moved the qindex: the streams differ.
+    CHECK(bw != q100);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outBw);
+    std::filesystem::remove(outQ100);
+}
+
+// P4-12g: one-pass CBR rate control now covers the high-bit-depth surfaces
+// (10-bit/12-bit keyframes and 10-bit low-delay P). The l15 pick entries
+// already take the session bit depth (carriers + lambdaAssign); the slice
+// removes the 8-bit-only create refusal and keeps the fixed-qp lambda path for
+// the downshifted 8-bit proxy of the HBD low-delay P decision, so a CBR stream
+// is byte-identical to the fixed-qp stream at the picked qindex.
+TEST_CASE("P4-12g: CLI --bitrate one-pass CBR 10-bit and 12-bit keyframe == --qp picked-q stream") {
+    const std::filesystem::path dir = testDir();
+    // 10-bit 128x128 4:2:0 keyframe: 1 Mbps sits at the CBR qindex-16 floor.
+    {
+        const std::filesystem::path in = dir / "rc10_kf.y4m";
+        writeFile(in.string(), hbdY4m420p10(128, 128));
+        const std::filesystem::path outBw = dir / "rc10_kf_bw.obu";
+        const std::filesystem::path outQ = dir / "rc10_kf_q16.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--bitrate",
+                           "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ.string(), "--qp", "16"}),
+                   0);
+        std::vector<std::uint8_t> a, b;
+        REQUIRE(readFile(outBw.string(), &a));
+        REQUIRE(readFile(outQ.string(), &b));
+        REQUIRE(a.size() == b.size());
+        for (std::size_t i = 0; i < a.size(); ++i) CHECK_EQ((int)a[i], (int)b[i]);
+        std::filesystem::remove(in);
+        std::filesystem::remove(outBw);
+        std::filesystem::remove(outQ);
+    }
+    // 12-bit 4:4:4 64x64 keyframe (PROFESSIONAL profile): same qindex-16 floor.
+    {
+        std::vector<std::uint8_t> bytes;
+        const std::string hdr = "YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C444p12\nFRAME\n";
+        bytes.insert(bytes.end(), hdr.begin(), hdr.end());
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                appendLe16(&bytes, (std::uint16_t)((c * 7 + r * 11 + 64) & 4095));
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                appendLe16(&bytes, (std::uint16_t)((c * 13 + r * 5 + 200) & 4095));
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                appendLe16(&bytes, (std::uint16_t)(4095 - ((c * 13 + r * 5 + 200) & 4095)));
+        const std::filesystem::path in = dir / "rc12_kf.y4m";
+        writeFile(in.string(), bytes);
+        const std::filesystem::path outBw = dir / "rc12_kf_bw.obu";
+        const std::filesystem::path outQ = dir / "rc12_kf_q16.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--bitrate",
+                           "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ.string(), "--qp", "16"}),
+                   0);
+        std::vector<std::uint8_t> a, b;
+        REQUIRE(readFile(outBw.string(), &a));
+        REQUIRE(readFile(outQ.string(), &b));
+        REQUIRE(a.size() == b.size());
+        for (std::size_t i = 0; i < a.size(); ++i) CHECK_EQ((int)a[i], (int)b[i]);
+        std::filesystem::remove(in);
+        std::filesystem::remove(outBw);
+        std::filesystem::remove(outQ);
+    }
+}
+
+TEST_CASE("P4-12g: CLI --bitrate low-delay P 10-bit produces an RC-regulated stream") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "rc10_ldp.y4m";
+    // 4-frame 128x128 10-bit 4:2:0 low-delay P fixture (moving noise).
+    writeFile(in.string(), noisyHbdY4m420p10(128, 128, 4));
+    const std::filesystem::path outBw = dir / "rc10_ldp_bw.obu";
+    const std::filesystem::path outQ100 = dir / "rc10_ldp_q100.obu";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--gop", "4",
+                       "--bitrate", "1000000"}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ100.string(), "--gop", "4",
+                       "--qp", "100"}),
+               0);
+    std::vector<std::uint8_t> bw, q100;
+    REQUIRE(readFile(outBw.string(), &bw));
+    REQUIRE(readFile(outQ100.string(), &q100));
+    // The RC moved the qindex off q100: the streams differ.
     CHECK(bw != q100);
     std::filesystem::remove(in);
     std::filesystem::remove(outBw);

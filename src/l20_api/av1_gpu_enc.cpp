@@ -337,11 +337,18 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
                 frameNumber, enc->rcMinQpAllowed, enc->rcMaxQpAllowed));
         } else {
-            frameLambda = 0;
+            std::uint32_t pickedLambda = 0;
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickPframeQindexAndLambdaCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
-                frameNumber, enc->rcLastQIdx, frameLambda, enc->rcMinQpAllowed,
+                frameNumber, enc->rcLastQIdx, pickedLambda, enc->rcMinQpAllowed,
                 enc->rcMaxQpAllowed));
+            // P4-12g: the 8-bit low-delay P path consumes the pick's MD lambda.
+            // The HBD path runs an 8-bit-downshifted proxy decision with
+            // in.fullLambda and a qindex-derived HBD re-rank lambda, exactly
+            // like the fixed-qp path (lowDelayPFullLambda(frameQIdx)), so the
+            // HBD CBR stream is the fixed-qp stream at the picked qindex.
+            frameLambda = (enc->cfg.bit_depth >= 10) ? lowDelayPFullLambda(frameQIdx)
+                                                     : pickedLambda;
         }
         enc->rcLastQIdx = frameQIdx;
     }
@@ -1670,7 +1677,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->crf != 0) {
         createError() =
-            "crf rate control is not wired yet (P4-12e; CQP + one-pass CBR are the landed modes)";
+            "crf rate control is not wired yet (P4-12g; CQP + one-pass CBR are the landed modes)";
         return nullptr;
     }
     if (cfg->bitrate != 0) {
@@ -1685,10 +1692,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "bitrate must be positive (0 = rate control off)";
             return nullptr;
         }
-        if (cfg->bit_depth != 8) {
-            createError() = "bitrate rate control is 8-bit only (P4-12b)";
-            return nullptr;
-        }
+        // P4-12g: one-pass CBR covers every accepted bit depth (8/10/12). The
+        // l15 pick entries already take the session bit depth; the HBD
+        // low-delay P path keeps the fixed-qp 8-bit proxy lambda (see
+        // emitLowDelayFrame), so the CBR stream equals the fixed-qp stream at
+        // the picked qindex.
         // P4-12c F1-2: low-delay P (gop_size > 1) one-pass CBR is now wired.
         // The per-frame pick + lambda live in emitLowDelayFrame (the frame-0
         // keyframe pick seeds rcLastQIdx; each P frame picks over the previous
