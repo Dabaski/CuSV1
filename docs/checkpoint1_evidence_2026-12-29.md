@@ -54,7 +54,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 3, slice 2): the 10/12-bit 4:4:4/4:2:2 low-delay P decision now runs the real-plane HBD re-rank instead of keeping only the 8-bit-downshifted proxy decision. InterHbdRerankInput gains chroma444/chroma422; HBD prediction uses the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); prediction SSE covers every real chroma sample; lossy scoring transforms/quantizes/inverse-reconstructs and coefficient-rate-estimates each TX_32X32 chroma TU (four for 4:4:4, two for 4:2:2, one for 4:2:0); and the 10/12-bit 4:4:4/4:2:2 driver branch calls chooseInterHbdCandidate on the real uint16 planes after the proxy decision, replacing the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner. NAMED DEVIATION: the candidate set still comes from the 8-bit downshifted 4:2:0-proxy decision, and 8-bit 4:4:4/4:2:2 still uses the proxy decision without a real-plane re-rank.
 2026-12-31 update (steering item 3, slice 3): 8-bit 4:4:4/4:2:2 low-delay P now runs the real-plane 8-bit re-rank after the 4:2:0-proxy decision. InterRerankInput / InterRerankResult and chooseInterCandidate re-evaluate every simple single-reference trace candidate on the real 8-bit planes: prediction through the l19 adapter at the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); lossless qindex == 0 scores the real-plane prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32 token domain via quantizeFp64x64Token, TX_32X32 chroma DCT_DCT TUs: four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, via quantizeFp32x32; inverse transform on the prediction for the reconstruction SSE; txbEstimateCoeffBits coefficient bits; rate = fastLumaRate + coeff bits) with cost RDCOST(full_lambda_md[0], rate, dist). The 8-bit driver branch calls chooseInterCandidate on the real luma/chroma planes after decideInterBlock64 and replaces the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner (tileDecisions updated so restoration pass-2 uses it). NAMED DEVIATION: the candidate set still comes from the 4:2:0-proxy decision, and the lossless re-rank keeps the trace's totalRate (proxy chroma rate).
 2026-12-31 update (steering item 4, proof-matrix part 3): the bounded decoder-verified matrix is re-baselined on the searched low-delay P code and extended by 1,128 new cases: low-delay P over all 12 format/depth combinations at 20 64-multiple shapes up to 384x384 (lossless + q100, 4 frames gop 4, full chain, 480 cases), mid/high qp (`--qp 50` and `--qp 180`, 4 shapes, 96 cases each: 48 lossy at that qp plus 48 repeated lossless), 8-frame gop 4 (96) and gop 3 (48), 4-frame gop 8 (48), multi-tile `--tiles 2x2`/`3x2`/`4x4` (24 each), and checker / noise content patterns (96 each). All passed with 0 failures (decoded raw == encoder recon from FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy recon != source, matching byte length); cumulative bounded matrix 13,680 + 1,128 = 14,808 cases. `tools/probe_size_matrix.py` gains `--pattern ramp|checker|noise` (default `ramp` is byte-identical to the pattern earlier runs used; no encoder or CLI code changed in this slice).
-2026-12-31 latest measured: full Release CTest 25/25 in 269.70 s; full Debug ASan CTest 25/25 in 1090.10 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 44/44 cases, 186,282 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 14,808 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 3, slice 4): lossless qindex == 0 on 4:4:4/4:2:2 low-delay P no longer scores prediction SSE with the trace candidate's totalRate. Lossless recon is exact (candidate distortion 0), so chooseInterCandidate / chooseInterHbdCandidate now estimate the real-plane 4x4 WHT coefficient bits of every TU: the same levels the lossless inter TU emitter codes (fwht4x4, reference transpose, /4) on the real luma and chroma planes (4:4:4 64x64, 4:2:2 32x64; HBD 10/12-bit residual), estimated with txbEstimateCoeffBits over buildDefaultInterRateTables(qindex 0, allowHighPrecisionMv 1) at TX_4X4. Rate = fastLumaRate + WHT coefficient bits; cost = RDCOST(fullLambda, rate, 0). The trace candidate's totalRate is no longer read by the re-rank. NAMED DEVIATION remaining for item 3: the candidate set still comes from the 4:2:0-proxy decision.
+2026-12-31 latest measured: full Release CTest 25/25 in 259.86 s; full Debug ASan CTest 25/25 in 1079.64 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 46/46 cases, 186,338 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 14,808 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2366,3 +2367,66 @@ Notes and updated coverage boundaries:
   `build/n2_ref_probe/size3_p_tiles3x2.log`, `build/n2_ref_probe/size3_p_tiles4x4.log`,
   `build/n2_ref_probe/size3_p_checker.log`, `build/n2_ref_probe/size3_p_noise.log`,
   `build/n2_ref_probe/size3_ramp_sanity.log`.
+
+## Lossless 4:4:4/4:2:2 low-delay P re-rank on real-plane WHT coefficient bits (steering item 3, slice 4) (2026-12-31)
+
+For lossless qindex == 0 the 4:4:4/4:2:2 re-rank had been scoring candidates by
+real-plane prediction SSE with the trace candidate's totalRate (the
+proxy full-RD rate). This slice replaces that with the real-plane lossless
+rate model:
+
+- `src/l6_pipeline/inter_decision.cpp`: `losslessTuBits` forms the lossless
+  inter TU levels (fwht4x4, reference transpose, /4 - identical to the
+  `losslessTx4x4` levels `emitLosslessInter4x4TU` / `emitHbdLosslessInter4x4TU`
+  code), derives the eob from `defaultScan4x4`, and estimates the coefficient
+  bits with `txbEstimateCoeffBits` over `buildDefaultInterRateTables(qindex 0,
+  allowHighPrecisionMv 1)` at TX_4X4. `estimateLosslessBits8` /
+  `estimateLosslessBitsHbd` walk every 4x4 TU of the real luma and both real
+  chroma planes (4:4:4 64x64, 4:2:2 32x64, HBD 10/12-bit uint16 residual; luma
+  only for monochrome). `chooseInterCandidate` and `chooseInterHbdCandidate`
+  build the rate tables for qindex == 0 too, score lossless candidates with
+  SSE 0 (exact recon) and rate = fastLumaRate + WHT coefficient bits, and cost
+  RDCOST(fullLambda, rate, 0). The trace candidate's totalRate is no longer
+  read by the re-rank.
+- `src/l19_encoder/tests/test_forced_inter_driver.cpp`: `LosslessBitOracle`
+  (heap-allocated: InterRateTables is large) computes the same per-TU WHT
+  bits over the real planes; three new tests:
+  "8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane
+  WHT bits" (both candidates candSse == 0; candRate == fastLumaRate + oracle
+  bits; RDCOST formula), "8-bit lossless re-rank: flat residual beats an
+  equal-SSE dense residual" (two candidates with equal prediction SSE, 1024
+  per TU: dense WHT levels vs DC-only; rate scoring picks candidate 1 where
+  SSE scoring would tie at candidate 0) and "HBD re-rank: lossless
+  4:4:4/4:2:2 candidates are scored by real-plane WHT bits" (10/12-bit, 4:4:4
+  and 4:2:2). The three older HBD lossless re-rank tests were updated to the
+  new contract (distortion 0, rate decides).
+
+NAMED DEVIATION (remaining for item 3): the candidate set still comes from the
+4:2:0-proxy decision; the re-rank no longer uses the trace totalRate.
+
+- RED: the new lossless WHT oracle tests failed on the pre-implementation
+  scoring: `CHECK( rr.candHbdSse[0] == 0u )` values 387072 == 0 and
+  `CHECK( rr.candHbdRate[0] == tr.cands[0].fastLumaRate + bits0 )` values
+  2000 == 7339880 (HBD 10-bit 4:2:2); 3 test cases, 26 failed assertions.
+  Log: `build/n2_ref_probe/red_lossless_rate_test.log`.
+- GREEN:
+  - Focused lossless tests: 3 cases / 68 assertions; full l19 suite 46/46
+    cases, 186,338 assertions (`build/n2_ref_probe/l19_after_lossless_rate.log`).
+  - `probe_lossless_rerank.py` (old = CLI from d84eb50, new = current CLI): 24
+    lossless cases (8/10/12-bit 4:4:4 and 4:2:2, low_move / tiny_move /
+    chroma_only at 64x64 and low_move at 128x128 full chain); all old and new
+    streams satisfy source == encoder recon == decoded raw; 1 stream differs
+    (`ll_C422p12_tiny_move_64_4f`, recon unchanged), proving the real-plane
+    WHT rate changed a lossless decision. Log:
+    `build/n2_ref_probe/probe_lossless_rerank.log`.
+  - Re-run on the new CLI: `probe_8bit_chroma_rerank.py` 10 cases ALL_OK (6
+    stream differences), `probe_hbd_chroma_rerank.py` 8 HBD cases unchanged
+    (ALL_OK), `probe_ldp_hbd_chroma.py` ALL_OK, `probe_12bit_ldp.py` ALL_OK.
+  - Full Release CTest 25/25 in 259.86 s; full Debug ASan CTest 25/25 in
+    1079.64 s; GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_lossless_rate_test.log`,
+  `build/n2_ref_probe/l19_after_lossless_rate.log`,
+  `build/n2_ref_probe/probe_lossless_rerank.log`,
+  `build/n2_ref_probe/probes_after_lossless_rate.log`.

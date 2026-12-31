@@ -8150,6 +8150,19 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   and noise patterns (96 each) - 1,128 new cases, 0 failures, 543.1 s;
   cumulative bounded matrix 14,808 cases, 0 failures. No encoder/CLI
   code changed.
+- Lossless 4:4:4/4:2:2 low-delay P re-rank on real-plane WHT coefficient
+  bits (2026-12-31): lossless qindex == 0 no longer scores prediction
+  SSE with the trace totalRate. Lossless recon is exact (SSE 0), so
+  the re-rank estimates each real-plane 4x4 TU's WHT coefficient bits
+  (fwht4x4, reference transpose, /4 - the lossless inter TU emitter's
+  levels) with txbEstimateCoeffBits over the default inter rate tables
+  at qindex 0 for TX_4X4, for luma and both real chroma planes (HBD
+  10/12-bit residual too); rate = fastLumaRate + WHT bits, cost =
+  RDCOST(fullLambda, rate, 0). NAMED DEVIATION remaining: candidate
+  set from the 4:2:0-proxy decision. Focused lossless tests 3 cases/68
+  assertions; full l19 46/46 cases, 186,338 assertions;
+  probe_lossless_rerank.py 24 old-vs-new lossless cases all src == recon
+  == decode with 1 stream difference (C422p12 tiny_move 64x64).
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

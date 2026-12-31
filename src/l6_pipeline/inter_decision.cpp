@@ -3617,6 +3617,183 @@ bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
     return true;
 }
 
+// Steering item 3: lossless qindex == 0 candidate scoring. Lossless recon is
+// exact, so the candidate distortion is 0 and the cost is purely rate-based.
+// The lossless inter TU emitter codes 4x4 WHT levels (fwht4x4, reference
+// transpose, /4) per TU; estimate each real-plane TU's coefficient bits with
+// txbEstimateCoeffBits over the default inter rate tables at qindex 0 for
+// TX_4X4 (the same estimator the lossy re-rank uses for DCT TUs).
+bool losslessTuBits(const std::int16_t res[16], const std::int16_t* scan4,
+                    std::int32_t levels[16], l16_rdo::TxbEstimateCtx* tc,
+                    std::uint8_t* levelsBuf, int levelsBufBytes, std::int8_t* coeffContexts,
+                    int plane, std::uint64_t* bitsOut) {
+    std::int32_t fwd[16];
+    transforms::fwdFwht4x4(res, fwd, 4);
+    std::int32_t buf[16];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+    for (int k = 0; k < 16; ++k) levels[k] = buf[k] / 4;
+    int eob = 0;
+    for (int k = 0; k < 16; ++k)
+        if (levels[scan4[k]] != 0) eob = k + 1;
+    std::memset(levelsBuf, 0, static_cast<std::size_t>(levelsBufBytes));
+    std::memset(coeffContexts, 0, static_cast<std::size_t>(l16_rdo::kMaxTxSquare));
+    l16_rdo::TxbCoeffBufs bufs{
+        plane == 0 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr,
+        plane == 1 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr,
+        plane == 2 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr};
+    l16_rdo::TxbEstimateIn tin{};
+    tin.ctx = tc;
+    tin.bufs = &bufs;
+    tin.yOrigin = 0;
+    tin.cbOrigin = 0;
+    tin.yEob = plane == 0 ? static_cast<std::uint32_t>(eob) : 0;
+    tin.cbEob = plane == 1 ? static_cast<std::uint32_t>(eob) : 0;
+    tin.crEob = plane == 2 ? static_cast<std::uint32_t>(eob) : 0;
+    tin.txSize = static_cast<std::int32_t>(entropy::TX_4X4);
+    tin.txSizeUv = static_cast<std::int32_t>(entropy::TX_4X4);
+    tin.txType = 0;
+    tin.txTypeUv = 0;
+    tin.componentType = plane == 0 ? l16_rdo::kComponentLuma
+                                   : (plane == 1 ? l16_rdo::kComponentChromaCb
+                                                 : l16_rdo::kComponentChromaCr);
+    l16_rdo::TxbEstimateOut tout{};
+    l16_rdo::txbEstimateCoeffBits(tin, &tout);
+    *bitsOut = plane == 0 ? tout.y : (plane == 1 ? tout.cb : tout.cr);
+    return true;
+}
+
+void initLosslessTxbCtx(l16_rdo::TxbEstimateCtx* tc, const l16_rdo::MdRateEstimationContext& me,
+                        int mode, std::uint8_t* levelsBuf, std::int8_t* coeffContexts) {
+    *tc = l16_rdo::TxbEstimateCtx{};
+    tc->me = &me;
+    tc->mdsSubresStep = 0;
+    tc->mdsFastCoeffEstLevel = 1;
+    tc->levelsBuf = levelsBuf;
+    tc->coeffContexts = coeffContexts;
+    tc->lumaMode = mode;
+    tc->filterIntraMode = 5;
+    tc->isInter = true;
+    tc->reducedTxSet = true;
+    tc->lumaTxbSkipCtx = 0;
+    tc->cbTxbSkipCtx = 0;
+    tc->crTxbSkipCtx = 0;
+    tc->lumaDcSignCtx = 0;
+    tc->cbDcSignCtx = 0;
+    tc->crDcSignCtx = 0;
+    tc->allowUpdateCdf = 0;
+    tc->fc = nullptr;
+    tc->fcSyntax = nullptr;
+}
+
+// Real-plane lossless coefficient bits for one 8-bit candidate: every 4x4 TU
+// of luma and both real chroma planes, at the real chroma geometry.
+bool estimateLosslessBits8(const InterDecisionCand& c, const InterRerankInput& in,
+                           const std::uint8_t* predY, const std::uint8_t* predU,
+                           const std::uint8_t* predV,
+                           const l16_rdo::MdRateEstimationContext& me,
+                           RerankScratch8* scratch, std::uint64_t* bitsOut) {
+    const int cw = in.chroma444 ? 64 : 32;
+    const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
+    std::int16_t scan4[16];
+    transforms::defaultScan4x4(scan4);
+    l16_rdo::TxbEstimateCtx tc{};
+    initLosslessTxbCtx(&tc, me, c.mode, scratch->levelsBuf, scratch->coeffContexts);
+    std::uint64_t bits = 0;
+    std::int16_t res[16];
+    std::int32_t levels[16];
+    for (int ty = 0; ty < 64; ty += 4) {
+        for (int tx = 0; tx < 64; tx += 4) {
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x)
+                    res[y * 4 + x] = static_cast<std::int16_t>(
+                        static_cast<int>(in.srcY[(std::size_t)(ty + y) * in.srcStrideY + tx + x]) -
+                        static_cast<int>(predY[(ty + y) * 64 + tx + x]));
+            std::uint64_t b = 0;
+            losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
+                           static_cast<int>(sizeof(scratch->levelsBuf)), scratch->coeffContexts,
+                           0, &b);
+            bits += b;
+        }
+    }
+    for (int plane = 0; plane < 2; ++plane) {
+        const std::uint8_t* csrc = plane ? in.srcV : in.srcU;
+        const std::uint32_t cstride = plane ? in.srcStrideV : in.srcStrideU;
+        const std::uint8_t* cpred = plane ? predV : predU;
+        for (int ty = 0; ty < ch; ty += 4) {
+            for (int tx = 0; tx < cw; tx += 4) {
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x)
+                        res[y * 4 + x] = static_cast<std::int16_t>(
+                            static_cast<int>(csrc[(std::size_t)(ty + y) * cstride + tx + x]) -
+                            static_cast<int>(cpred[(ty + y) * cw + tx + x]));
+                std::uint64_t b = 0;
+                losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
+                               static_cast<int>(sizeof(scratch->levelsBuf)),
+                               scratch->coeffContexts, plane + 1, &b);
+                bits += b;
+            }
+        }
+    }
+    *bitsOut = bits;
+    return true;
+}
+
+// Real-plane lossless coefficient bits for one HBD candidate (10/12-bit).
+bool estimateLosslessBitsHbd(const InterDecisionCand& c, const InterHbdRerankInput& in,
+                             const std::uint16_t* predY, const std::uint16_t* predU,
+                             const std::uint16_t* predV,
+                             const l16_rdo::MdRateEstimationContext& me,
+                             HbdRerankScratch* scratch, std::uint64_t* bitsOut) {
+    const int cw = in.chroma444 ? 64 : 32;
+    const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
+    const bool hasUv = !in.monochrome;
+    std::int16_t scan4[16];
+    transforms::defaultScan4x4(scan4);
+    l16_rdo::TxbEstimateCtx tc{};
+    initLosslessTxbCtx(&tc, me, c.mode, scratch->levelsBuf, scratch->coeffContexts);
+    std::uint64_t bits = 0;
+    std::int16_t res[16];
+    std::int32_t levels[16];
+    for (int ty = 0; ty < 64; ty += 4) {
+        for (int tx = 0; tx < 64; tx += 4) {
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x)
+                    res[y * 4 + x] = static_cast<std::int16_t>(
+                        static_cast<int>(in.srcY[(std::size_t)(ty + y) * in.srcStrideY + tx + x]) -
+                        static_cast<int>(predY[(ty + y) * 64 + tx + x]));
+            std::uint64_t b = 0;
+            losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
+                           static_cast<int>(sizeof(scratch->levelsBuf)), scratch->coeffContexts,
+                           0, &b);
+            bits += b;
+        }
+    }
+    if (hasUv) {
+        for (int plane = 0; plane < 2; ++plane) {
+            const std::uint16_t* csrc = plane ? in.srcV : in.srcU;
+            const std::uint32_t cstride = plane ? in.srcStrideV : in.srcStrideU;
+            const std::uint16_t* cpred = plane ? predV : predU;
+            for (int ty = 0; ty < ch; ty += 4) {
+                for (int tx = 0; tx < cw; tx += 4) {
+                    for (int y = 0; y < 4; ++y)
+                        for (int x = 0; x < 4; ++x)
+                            res[y * 4 + x] = static_cast<std::int16_t>(
+                                static_cast<int>(csrc[(std::size_t)(ty + y) * cstride + tx + x]) -
+                                static_cast<int>(cpred[(ty + y) * cw + tx + x]));
+                    std::uint64_t b = 0;
+                    losslessTuBits(res, scan4, levels, &tc, scratch->levelsBuf,
+                                   static_cast<int>(sizeof(scratch->levelsBuf)),
+                                   scratch->coeffContexts, plane + 1, &b);
+                    bits += b;
+                }
+            }
+        }
+    }
+    *bitsOut = bits;
+    return true;
+}
+
 }  // namespace
 
 std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
@@ -3641,11 +3818,10 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
 
     std::unique_ptr<RerankScratch8> scratch(new RerankScratch8());
     const bool lossy = in.qindex > 0;
-    std::unique_ptr<InterRateTables> rateTables;
+    std::unique_ptr<InterRateTables> rateTables(new InterRateTables());
+    buildDefaultInterRateTables(rateTables.get(), in.qindex, in.allowHighPrecisionMv);
     transforms::QuantTables qt{};
     if (lossy) {
-        rateTables.reset(new InterRateTables());
-        buildDefaultInterRateTables(rateTables.get(), in.qindex, in.allowHighPrecisionMv);
         transforms::buildQuantTables(in.qindex, qt);
         transforms::defaultScan32x32(scratch->scan32);
     }
@@ -3668,6 +3844,15 @@ std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
                                 &coeffBits))
                 continue;
             sse = reconSse;
+            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
+        } else {
+            // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
+            // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
+            std::uint64_t coeffBits = 0;
+            if (!estimateLosslessBits8(c, in, scratch->predY, scratch->predU, scratch->predV,
+                                       rateTables->me, scratch.get(), &coeffBits))
+                continue;
+            sse = 0;
             rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
         }
         const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
@@ -3716,11 +3901,10 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
     std::uint16_t* const predU = scratch->predU;
     std::uint16_t* const predV = scratch->predV;
     const bool lossy = in.qindex > 0;
-    std::unique_ptr<InterRateTables> rateTables;
+    std::unique_ptr<InterRateTables> rateTables(new InterRateTables());
+    buildDefaultInterRateTables(rateTables.get(), in.qindex, in.allowHighPrecisionMv);
     transforms::QuantTables qt{};
     if (lossy) {
-        rateTables.reset(new InterRateTables());
-        buildDefaultInterRateTables(rateTables.get(), in.qindex, in.allowHighPrecisionMv);
         transforms::buildQuantTablesBd(in.qindex, in.bitDepth, qt);
         transforms::defaultScan32x32(scratch->scan32);
     }
@@ -3744,6 +3928,15 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                   scratch.get(), &reconSse, &coeffBits))
                 continue;
             sse = reconSse;
+            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
+        } else {
+            // Lossless qindex == 0: exact reconstruction (SSE 0); the cost is
+            // the luma symbol rate plus the real-plane 4x4 WHT coefficient bits.
+            std::uint64_t coeffBits = 0;
+            if (!estimateLosslessBitsHbd(c, in, predY, predU, predV, rateTables->me,
+                                         scratch.get(), &coeffBits))
+                continue;
+            sse = 0;
             rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
         }
         const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,

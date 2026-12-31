@@ -15,6 +15,7 @@
 #include <cstring>
 #include <algorithm>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -28,6 +29,8 @@
 #include <forced_inter_driver.h>
 #include <transform.h>
 #include <transform_hbd.h>
+#include <rd_cost.h>
+#include <inter_rate_bridge.h>
 #include "inter_prediction_adapter.h"
 
 namespace {
@@ -881,6 +884,108 @@ std::vector<std::uint16_t> makePaddedRef(const std::vector<std::uint16_t>& plane
     return out;
 }
 
+// Lossless WHT coefficient-bit oracle for the real-plane re-rank: the same
+// 4x4 WHT levels the lossless inter TU emitter codes (fwht4x4, reference
+// transpose, /4), estimated with txbEstimateCoeffBits over the default inter
+// rate tables at qindex 0 for TX_4X4.
+struct LosslessBitOracle {
+    pipeline::InterRateTables tables{};
+    std::uint8_t levelsBuf[(64 + 4) * (64 + 4) + 16]{};
+    std::int8_t coeffContexts[l16_rdo::kMaxTxSquare]{};
+    l16_rdo::TxbEstimateCtx tc{};
+
+    LosslessBitOracle() {
+        pipeline::buildDefaultInterRateTables(&tables, 0, 1);
+        tc.me = &tables.me;
+        tc.mdsSubresStep = 0;
+        tc.mdsFastCoeffEstLevel = 1;
+        tc.levelsBuf = levelsBuf;
+        tc.coeffContexts = coeffContexts;
+        tc.lumaMode = 13;
+        tc.filterIntraMode = 5;
+        tc.isInter = true;
+        tc.reducedTxSet = true;
+        tc.lumaTxbSkipCtx = 0;
+        tc.cbTxbSkipCtx = 0;
+        tc.crTxbSkipCtx = 0;
+        tc.lumaDcSignCtx = 0;
+        tc.cbDcSignCtx = 0;
+        tc.crDcSignCtx = 0;
+        tc.allowUpdateCdf = 0;
+        tc.fc = nullptr;
+        tc.fcSyntax = nullptr;
+    }
+
+    std::uint64_t tuBits(const std::int16_t res[16], int plane) {
+        std::int16_t scan4[16];
+        transforms::defaultScan4x4(scan4);
+        std::int32_t fwd[16], buf[16], levels[16];
+        transforms::fwdFwht4x4(res, fwd, 4);
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+        for (int k = 0; k < 16; ++k) levels[k] = buf[k] / 4;
+        int eob = 0;
+        for (int k = 0; k < 16; ++k)
+            if (levels[scan4[k]] != 0) eob = k + 1;
+        std::memset(levelsBuf, 0, sizeof(levelsBuf));
+        std::memset(coeffContexts, 0, sizeof(coeffContexts));
+        l16_rdo::TxbCoeffBufs bufs{
+            plane == 0 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr,
+            plane == 1 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr,
+            plane == 2 ? reinterpret_cast<const std::uint8_t*>(levels) : nullptr};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = plane == 0 ? (std::uint32_t)eob : 0;
+        tin.cbEob = plane == 1 ? (std::uint32_t)eob : 0;
+        tin.crEob = plane == 2 ? (std::uint32_t)eob : 0;
+        tin.txSize = static_cast<std::int32_t>(entropy::TX_4X4);
+        tin.txSizeUv = static_cast<std::int32_t>(entropy::TX_4X4);
+        tin.txType = 0;
+        tin.txTypeUv = 0;
+        tin.componentType = plane == 0 ? l16_rdo::kComponentLuma
+                                       : (plane == 1 ? l16_rdo::kComponentChromaCb
+                                                     : l16_rdo::kComponentChromaCr);
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        return plane == 0 ? tout.y : (plane == 1 ? tout.cb : tout.cr);
+    }
+
+    std::uint64_t plane8(const std::uint8_t* src, int srcW, const std::uint8_t* pred, int predW,
+                         int w, int h, int plane) {
+        std::uint64_t bits = 0;
+        for (int ty = 0; ty < h; ty += 4)
+            for (int tx = 0; tx < w; tx += 4) {
+                std::int16_t res[16];
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x)
+                        res[y * 4 + x] = static_cast<std::int16_t>(
+                            (int)src[(ty + y) * srcW + tx + x] -
+                            (int)pred[(ty + y) * predW + tx + x]);
+                bits += tuBits(res, plane);
+            }
+        return bits;
+    }
+
+    std::uint64_t plane16(const std::uint16_t* src, int srcW, const std::uint16_t* pred,
+                          int predW, int w, int h, int plane) {
+        std::uint64_t bits = 0;
+        for (int ty = 0; ty < h; ty += 4)
+            for (int tx = 0; tx < w; tx += 4) {
+                std::int16_t res[16];
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x)
+                        res[y * 4 + x] = static_cast<std::int16_t>(
+                            (int)src[(ty + y) * srcW + tx + x] -
+                            (int)pred[(ty + y) * predW + tx + x]);
+                bits += tuBits(res, plane);
+            }
+        return bits;
+    }
+};
+
 // Bordered uint8 reference plane for the 8-bit re-rank tests.
 std::vector<std::uint8_t> makeBytePaddedRef(const std::vector<std::uint8_t>& plane, int w, int h,
                                             int pad, std::uint32_t* stride) {
@@ -931,10 +1036,13 @@ TEST_CASE("HBD re-rank: zero-MV candidate is an exact reference copy on real uin
     const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
     REQUIRE(chosen == 0u);
     CHECK(rr.evaluated == 1u);
+    // Lossless qindex == 0: exact recon (SSE 0); the rate is the luma symbol
+    // rate plus the real-plane 4x4 WHT coefficient bits of the zero residual.
     CHECK(rr.candHbdSse[0] == 0u);
-    const std::uint64_t wantCost =
-        (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd, 2000, 0);
-    CHECK(rr.candCost[0] == wantCost);
+    CHECK(rr.candHbdRate[0] > tr.cands[0].fastLumaRate);
+    CHECK(rr.candCost[0] ==
+          (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                (std::int64_t)rr.candHbdRate[0], 0));
 }
 
 TEST_CASE("HBD re-rank: selects on the real high-bit-depth planes, not the 8-bit downshift") {
@@ -977,8 +1085,12 @@ TEST_CASE("HBD re-rank: selects on the real high-bit-depth planes, not the 8-bit
         const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
         CAPTURE(bitDepth);
         CHECK(rr.evaluated == 2u);
-        CHECK(rr.candHbdSse[0] > 0u);
+        // Lossless qindex == 0: both candidates reconstruct exactly (SSE 0);
+        // the zero-residual +1-pixel candidate has the lower real-plane WHT
+        // rate, so the real high-bit-depth planes decide through the rate.
+        CHECK(rr.candHbdSse[0] == 0u);
         CHECK(rr.candHbdSse[1] == 0u);
+        CHECK(rr.candHbdRate[0] > rr.candHbdRate[1]);
         CHECK(chosen == 1u);
         CHECK(rr.chosenIndex == 1u);
         CHECK(rr.chosenCost == rr.candCost[1]);
@@ -1038,8 +1150,11 @@ TEST_CASE("HBD re-rank: chroma planes take part in the high-bit-depth cost") {
     pipeline::InterHbdRerankResult rr{};
     const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
     CHECK(rr.evaluated == 2u);
-    CHECK(rr.candHbdSse[0] > 0u);
+    // Lossless qindex == 0: exact recon for both candidates; the real HBD
+    // chroma residual of candidate 0 costs WHT bits, candidate 1 has none.
+    CHECK(rr.candHbdSse[0] == 0u);
     CHECK(rr.candHbdSse[1] == 0u);
+    CHECK(rr.candHbdRate[0] > rr.candHbdRate[1]);
     CHECK(chosen == 1u);
 }
 
@@ -1533,7 +1648,7 @@ TEST_CASE("HBD re-rank: 4:4:4/4:2:2 lossy chroma reconstruction uses every TX_32
 // the real planes. Candidate prediction uses the real chroma subsampling;
 // lossless scoring is the real-plane prediction SSE, lossy scoring the real
 // 8-bit reconstruction/coefficient-bit chain.
-TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 candidates are scored on all real chroma samples") {
+TEST_CASE("8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane WHT bits") {
     for (int chroma444 : {1, 0}) {
         const int cw = chroma444 ? 64 : 32;
         const int ch = 64;
@@ -1558,15 +1673,102 @@ TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 candidates are scored on all real chroma s
         const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
         const std::vector<std::uint8_t> padU = makeBytePaddedRef(refU, cw, ch, 16, &strideC);
         const std::vector<std::uint8_t> padV = makeBytePaddedRef(refV, cw, ch, 16, &strideC);
-        // Oracle prediction SSE: NEARESTMV copies ref, NEWMV at +1 chroma px
-        // copies src; luma is flat so only the real chroma samples contribute.
-        std::uint64_t oracle0 = 0;
+        const auto oracle = std::make_unique<LosslessBitOracle>();
+        // Lossless recon is exact (SSE 0). The rate is the candidate's luma
+        // symbol rate plus the real-plane WHT coefficient bits of every 4x4 TU:
+        // candidate 0 keeps the zero-MV copy (chroma residual), candidate 1
+        // predicts src exactly (zero residual on all planes).
+        const std::uint64_t bitsY = oracle->plane8(srcY.data(), 64, refYv.data(), 64, 64, 64, 0);
+        const std::uint64_t bits0 = bitsY + oracle->plane8(srcU.data(), cw, refU.data(), cw, cw, ch, 1) +
+                                    oracle->plane8(srcV.data(), cw, refV.data(), cw, cw, ch, 2);
+        const std::uint64_t bits1 = bitsY + oracle->plane8(srcU.data(), cw, srcU.data(), cw, cw, ch, 1) +
+                                    oracle->plane8(srcV.data(), cw, srcV.data(), cw, cw, ch, 2);
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 2;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        tr.cands[1] = makeHbdCand(15 /* NEWMV */, mvX, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = static_cast<std::uint32_t>(cw);
+        in.srcV = srcV.data();
+        in.srcStrideV = static_cast<std::uint32_t>(cw);
+        in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 0;  // lossless: real-plane WHT coefficient bits, exact recon
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        pipeline::InterRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterCandidate(tr, in, &rr);
+        CAPTURE(chroma444);
+        REQUIRE(chosen == 1u);
+        CHECK(rr.evaluated == 2u);
+        CHECK(rr.candSse[0] == 0u);
+        CHECK(rr.candSse[1] == 0u);
+        CHECK(rr.candRate[0] == tr.cands[0].fastLumaRate + bits0);
+        CHECK(rr.candRate[1] == tr.cands[1].fastLumaRate + bits1);
+        CHECK(bits0 > bits1);
+        for (std::uint32_t i = 0; i < 2; ++i) {
+            CHECK(rr.candCost[i] ==
+                  (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                        (std::int64_t)rr.candRate[i],
+                                        (std::int64_t)rr.candSse[i]));
+        }
+    }
+}
+
+TEST_CASE("8-bit lossless re-rank: flat residual beats an equal-SSE dense residual") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        const int mvX = chroma444 ? 8 : 16;  // +1 chroma px in both formats
+        const std::uint8_t base = 100;
+        const int F = 2;       // flat residual of candidate 1
+        const int A = -2 * F;  // impulse at each TU origin: residual0 = F + A there
+        // ref: R(c+1) = R(c) + (c % 4 == 0 ? A : 0); src = R(c+1) + F. Candidate
+        // 0 (zero-MV) has residual F + A at each TU origin, F elsewhere; its
+        // prediction SSE equals flat F (A = -2F) but its WHT has all 16 levels
+        // nonzero, while candidate 1 (+1 chroma px) has the flat residual (DC
+        // only). Rate scoring must pick the flat residual.
+        std::vector<std::uint8_t> srcY(64 * 64, base), refYv(64 * 64, base);
+        std::vector<std::uint8_t> refU(cw * ch), refV(cw * ch), srcU(cw * ch), srcV(cw * ch);
+        for (int plane = 0; plane < 2; ++plane) {
+            std::vector<std::uint8_t>& ref = plane ? refV : refU;
+            std::vector<std::uint8_t>& src = plane ? srcV : srcU;
+            for (int r = 0; r < ch; ++r) {
+                int R = plane ? 180 : 200;
+                for (int c = 0; c < cw; ++c) {
+                    ref[r * cw + c] = static_cast<std::uint8_t>(R);
+                    const int next = R + ((c % 4 == 0) ? A : 0);
+                    src[r * cw + c] = static_cast<std::uint8_t>(next + F);
+                    R = next;
+                }
+            }
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refU, cw, ch, 16, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refV, cw, ch, 16, &strideC);
+        std::uint64_t predSse0 = 0, predSse1 = 0;
         for (int r = 0; r < ch; ++r) {
             for (int c = 0; c < cw; ++c) {
-                int d = (int)refU[r * cw + c] - (int)srcU[r * cw + c];
-                oracle0 += (std::uint64_t)(d * d);
-                d = (int)refV[r * cw + c] - (int)srcV[r * cw + c];
-                oracle0 += (std::uint64_t)(d * d);
+                const int sc = std::min(cw - 1, c + 1);
+                int d0 = (int)refU[r * cw + c] - (int)srcU[r * cw + c];
+                predSse0 += (std::uint64_t)(d0 * d0);
+                int d1 = (int)refU[r * cw + sc] - (int)srcU[r * cw + c];
+                predSse1 += (std::uint64_t)(d1 * d1);
+                d0 = (int)refV[r * cw + c] - (int)srcV[r * cw + c];
+                predSse0 += (std::uint64_t)(d0 * d0);
+                d1 = (int)refV[r * cw + sc] - (int)srcV[r * cw + c];
+                predSse1 += (std::uint64_t)(d1 * d1);
             }
         }
         pipeline::InterDecisionTrace tr{};
@@ -1589,24 +1791,19 @@ TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 candidates are scored on all real chroma s
         in.fullLambda = 33847u;
         in.chroma444 = chroma444;
         in.chroma422 = chroma444 ? 0 : 1;
-        in.qindex = 0;  // lossless: real-plane prediction SSE
+        in.qindex = 0;
         in.allowHighPrecisionMv = 1;
         in.interPredictionFn = &l19_encoder::interPredictAdapter;
         pipeline::InterRerankResult rr{};
         const std::uint32_t chosen = pipeline::chooseInterCandidate(tr, in, &rr);
         CAPTURE(chroma444);
-        REQUIRE(chosen == 1u);
-        CHECK(rr.evaluated == 2u);
-        CHECK(rr.candSse[0] == oracle0);
+        CHECK(predSse0 == predSse1);
+        CHECK(predSse0 > 0u);
+        REQUIRE(rr.evaluated == 2u);
+        CHECK(rr.candSse[0] == 0u);
         CHECK(rr.candSse[1] == 0u);
-        CHECK(rr.candRate[0] == tr.cands[0].totalRate);
-        CHECK(rr.candRate[1] == tr.cands[1].totalRate);
-        for (std::uint32_t i = 0; i < 2; ++i) {
-            CHECK(rr.candCost[i] ==
-                  (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
-                                        (std::int64_t)rr.candRate[i],
-                                        (std::int64_t)rr.candSse[i]));
-        }
+        CHECK(rr.candRate[0] > rr.candRate[1]);
+        CHECK(chosen == 1u);
     }
 }
 
@@ -1696,5 +1893,86 @@ TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 lossy chroma reconstruction uses every TX_
               (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
                                     (std::int64_t)rr.candRate[0],
                                     (std::int64_t)rr.candSse[0]));
+    }
+}
+
+TEST_CASE("HBD re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane WHT bits") {
+    for (int bd : {10, 12}) {
+        for (int chroma444 : {1, 0}) {
+            const int factor = 1 << (bd - 10);
+            const int cw = chroma444 ? 64 : 32;
+            const int ch = 64;
+            const int mvX = chroma444 ? 8 : 16;  // +1 chroma px in both formats
+            const std::uint16_t base = static_cast<std::uint16_t>(512 * factor);
+            std::vector<std::uint16_t> srcY(64 * 64, base), refYv(64 * 64, base);
+            std::vector<std::uint16_t> refU(cw * ch), refV(cw * ch), srcU(cw * ch), srcV(cw * ch);
+            for (int r = 0; r < ch; ++r) {
+                for (int c = 0; c < cw; ++c) {
+                    refU[r * cw + c] =
+                        static_cast<std::uint16_t>(base + ((r + c) & 3) * factor);
+                    refV[r * cw + c] =
+                        static_cast<std::uint16_t>(base + ((r * 3 + c) & 3) * factor);
+                }
+            }
+            for (int r = 0; r < ch; ++r) {
+                for (int c = 0; c < cw; ++c) {
+                    const int sc = std::min(cw - 1, c + 1);
+                    srcU[r * cw + c] = refU[r * cw + sc];
+                    srcV[r * cw + c] = refV[r * cw + sc];
+                }
+            }
+            std::uint32_t strideY = 0, strideC = 0;
+            const std::vector<std::uint16_t> padY = makePaddedRef(refYv, 64, 64, 16, &strideY);
+            const std::vector<std::uint16_t> padU = makePaddedRef(refU, cw, ch, 16, &strideC);
+            const std::vector<std::uint16_t> padV = makePaddedRef(refV, cw, ch, 16, &strideC);
+            const auto oracle = std::make_unique<LosslessBitOracle>();
+            const std::uint64_t bitsY = oracle->plane16(srcY.data(), 64, refYv.data(), 64, 64, 64, 0);
+            const std::uint64_t bits0 = bitsY + oracle->plane16(srcU.data(), cw, refU.data(), cw, cw, ch, 1) +
+                                        oracle->plane16(srcV.data(), cw, refV.data(), cw, cw, ch, 2);
+            const std::uint64_t bits1 = bitsY + oracle->plane16(srcU.data(), cw, srcU.data(), cw, cw, ch, 1) +
+                                        oracle->plane16(srcV.data(), cw, srcV.data(), cw, cw, ch, 2);
+            pipeline::InterDecisionTrace tr{};
+            tr.numCands = 2;
+            tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+            tr.cands[1] = makeHbdCand(15 /* NEWMV */, mvX, 0, 1000, 2000);
+            pipeline::InterHbdRerankInput in{};
+            in.srcY = srcY.data();
+            in.srcStrideY = 64;
+            in.srcU = srcU.data();
+            in.srcStrideU = static_cast<std::uint32_t>(cw);
+            in.srcV = srcV.data();
+            in.srcStrideV = static_cast<std::uint32_t>(cw);
+            in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+            in.refStrideY = strideY;
+            in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+            in.refStrideU = strideC;
+            in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+            in.refStrideV = strideC;
+            in.fullLambdaHbd = kHbdTestLambda;
+            in.bitDepth = bd;
+            in.monochrome = false;
+            in.chroma444 = chroma444;
+            in.chroma422 = chroma444 ? 0 : 1;
+            in.qindex = 0;  // lossless: real-plane WHT coefficient bits, exact recon
+            in.allowHighPrecisionMv = 1;
+            in.interPredictionFn = &l19_encoder::interPredictAdapter;
+            pipeline::InterHbdRerankResult rr{};
+            const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+            CAPTURE(bd);
+            CAPTURE(chroma444);
+            REQUIRE(chosen == 1u);
+            CHECK(rr.evaluated == 2u);
+            CHECK(rr.candHbdSse[0] == 0u);
+            CHECK(rr.candHbdSse[1] == 0u);
+            CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate + bits0);
+            CHECK(rr.candHbdRate[1] == tr.cands[1].fastLumaRate + bits1);
+            CHECK(bits0 > bits1);
+            for (std::uint32_t i = 0; i < 2; ++i) {
+                CHECK(rr.candCost[i] ==
+                      (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                            (std::int64_t)rr.candHbdRate[i],
+                                            (std::int64_t)rr.candHbdSse[i]));
+            }
+        }
     }
 }
