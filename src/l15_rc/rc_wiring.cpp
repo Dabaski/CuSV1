@@ -7,8 +7,11 @@ namespace l15_rc {
 void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
                              std::int64_t bandwidthBps, int width, int height,
                              int bitDepth, int frameNumber, double frameRate) {
-    // RcConfig: one-pass CBR. The buffer-level (ms) constants are initial CBR
-    // seeds; P4-12b sources/validates them against the reference static_config.
+    // RcConfig: one-pass CBR with the reference's resolved default config.
+    // P4-12h: under/over_shoot_pct resolve to 25 for CBR (enc_handle.c:4539-
+    // 4549) and the buffer sizes to 600/600/1000 ms (enc_settings.c:981-983).
+    // The earlier 500/1000/2000 ms seeds and zero shoot pcts left the P-frame
+    // target independent of the carried buffer level.
     cfg = RcConfig{};
     cfg.mode = kRcCbr;
     // P4-12c F1-3: the reference resolves the default MIN_QP_AUTO to
@@ -19,9 +22,11 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     // libdav1d/libaom reject; the reference's CBR never reaches it.
     cfg.minQpAllowed = 4;
     cfg.maxQpAllowed = 63;
-    cfg.startingBufferLevelMs = 500;
-    cfg.optimalBufferLevelMs = 1000;
-    cfg.maximumBufferSizeMs = 2000;
+    cfg.underShootPct = 25;
+    cfg.overShootPct = 25;
+    cfg.startingBufferLevelMs = 600;
+    cfg.optimalBufferLevelMs = 600;
+    cfg.maximumBufferSizeMs = 1000;
 
     // RcControl: zero-init, then the buffer model from the bandwidth target.
     rc = RcControl{};
@@ -110,9 +115,10 @@ int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int 
 void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
                            std::int64_t bandwidthBps, int width, int height, int bitDepth,
                            int frameNumber, double frameRate) {
-    // RcConfig: one-pass CBR. The buffer-level (ms) constants are the same CBR
-    // seeds buildKeyframeRcCarriers uses (the reference's rc_cfg is per-stream,
-    // not per-frame-type).
+    // RcConfig: one-pass CBR with the same reference-resolved defaults as
+    // buildKeyframeRcCarriers (the reference's rc_cfg is per-stream, not
+    // per-frame-type): under/over_shoot_pct 25 (enc_handle.c:4539-4549), buffer
+    // 600/600/1000 ms (enc_settings.c:981-983).
     cfg = RcConfig{};
     cfg.mode = kRcCbr;
     // P4-12c F1-3: same reference CBR floor as the keyframe - min_qp_allowed = 4
@@ -122,9 +128,11 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     // the pick to q0, the corrupt lossy-q0 stream the reference's CBR never emits.
     cfg.minQpAllowed = 4;
     cfg.maxQpAllowed = 63;
-    cfg.startingBufferLevelMs = 500;
-    cfg.optimalBufferLevelMs = 1000;
-    cfg.maximumBufferSizeMs = 2000;
+    cfg.underShootPct = 25;
+    cfg.overShootPct = 25;
+    cfg.startingBufferLevelMs = 600;
+    cfg.optimalBufferLevelMs = 600;
+    cfg.maximumBufferSizeMs = 1000;
 
     // RcControl: zero-init, then the buffer model from the bandwidth target.
     rc = RcControl{};
@@ -248,6 +256,133 @@ int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int heigh
                  /*multiplyLambda*/ false, /*lambdaScaleFactor*/ 128, /*rtc*/ false,
                  /*statsBasedSbLambdaModulation*/ false);
     return q;
+}
+
+// ---- P4-12h: stateful one-pass CBR session (low-delay P) -------------------
+
+namespace {
+
+constexpr int kCbrKeyFrame = 0;    // KEY_FRAME (definitions.h:1585)
+constexpr int kCbrInterFrame = 1;  // INTER_FRAME
+constexpr int kCbrIntraPeriodLength = -1;  // the reference's kf_interval auto
+constexpr int kCbrVbrmaxSection = 2000;    // enc_settings.c:974 default
+
+// One-time rc_init equivalent over the carried carriers: the config-derived
+// fields + the buffer model + the reference CBR state (rc_process.c:498-536).
+void cbrSessionInitState(CbrSession& s) {
+    double newFramerate = 0.0;
+    const int frNum = s.frameRate >= 1.0 ? static_cast<int>(s.frameRate + 0.5) : 1;
+    rcInit(s.rc, s.cfg, newFramerate, frNum, 1, /*hierarchicalLevels*/ 0, s.bandwidthBps,
+           ((s.width + 15) / 16) * ((s.height + 15) / 16), /*vbrmaxSection*/ kCbrVbrmaxSection);
+    s.rc.kfBoost = kDefaultKfBoostRt;
+    s.rc.gfuBoost = kDefaultGfBoostRt;
+    s.pcs.frameType = kCbrKeyFrame;
+    s.pcs.pictureNumber = 0;
+    s.pcs.frameWidth = s.width;
+    s.pcs.frameHeight = s.height;
+    s.pcs.encoderBitDepth = s.bitDepth;
+    s.pcs.frameOffset = 0;
+    s.pcs.temporalLayerIndex = 0;
+    s.pcs.hierarchicalLevels = 0;
+    s.pcs.refList0CountTry = 0;
+    s.pcs.refList1CountTry = 0;
+    s.pcs.updateType = kSvtAv1LfUpdate;
+    s.pcs.scClass1 = false;
+    s.pcs.isOverlay = false;
+    s.pcs.showableFrame = true;
+    s.pcs.disableCdfUpdate = false;
+    s.pcs.sliceType = kIslice;
+    s.pcs.baseQIdx = 0;
+    s.pcs.baseFrameTarget = 0;
+    s.frameUpdated = 0;
+    s.initialized = true;
+}
+
+}  // namespace
+
+void cbrSessionInit(CbrSession& s, std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                    double frameRate, int minQpAllowed, int maxQpAllowed) {
+    s = CbrSession{};
+    buildKeyframeRcCarriers(s.rc, s.cfg, s.pcs, bandwidthBps, width, height, bitDepth, 0, frameRate);
+    s.bandwidthBps = bandwidthBps;
+    s.width = width;
+    s.height = height;
+    s.bitDepth = bitDepth;
+    s.frameRate = frameRate;
+    s.b64TotalCount = ((width + 15) / 16) * ((height + 15) / 16);
+    // P4-12d-2: the resolved user QP bounds override the builder's default
+    // 4/63, then the quantizer->qindex mapping + the SVT intra clamp.
+    s.cfg.minQpAllowed = minQpAllowed;
+    s.cfg.maxQpAllowed = maxQpAllowed;
+    s.cfg.bestAllowedQ = kQuantizerToQindex[s.cfg.minQpAllowed];
+    s.cfg.worstAllowedQ = kQuantizerToQindex[s.cfg.maxQpAllowed];
+    s.cfg.maxIntraBitratePct = 300;
+    cbrSessionInitState(s);
+}
+
+int cbrSessionPickKeyframe(CbrSession& s, int frameNumber) {
+    s.pcs.pictureNumber = frameNumber;
+    s.pcs.frameType = kCbrKeyFrame;
+    s.pcs.sliceType = kIslice;
+    s.pcs.refList0CountTry = 0;
+    s.pcs.refList1CountTry = 0;
+    s.pcs.thisFrameTarget = calcIframeTargetSizeOnePassCbr(s.rc, s.cfg, s.pcs, 0.0);
+    s.pcs.baseFrameTarget = s.pcs.thisFrameTarget;
+    return rcPickQAndBoundsNoStatsCbr(s.rc, s.cfg, s.pcs, nullptr, nullptr, nullptr, nullptr,
+                                      /*frameUpdated*/ 0, /*intraPeriodLength*/ kCbrIntraPeriodLength);
+}
+
+int cbrSessionPickPframe(CbrSession& s, int frameNumber, int refBaseQIdx, std::uint32_t& fullLambda) {
+    s.pcs.frameType = kCbrInterFrame;
+    s.pcs.pictureNumber = frameNumber;
+    s.pcs.showableFrame = true;
+    s.pcs.isOverlay = false;
+    s.pcs.scClass1 = false;
+    s.pcs.updateType = kSvtAv1LfUpdate;
+    s.pcs.sliceType = kBslice;
+    s.pcs.temporalLayerIndex = 0;
+    s.pcs.hierarchicalLevels = 0;
+    s.pcs.frameOffset = 0;
+    s.pcs.refList0CountTry = 1;
+    s.pcs.refList1CountTry = 0;
+    // P-frame target from the carried buffer level (rc_vbr_cbr.c:71-95).
+    s.pcs.thisFrameTarget = calcPframeTargetSizeOnePassCbr(s.rc, s.cfg);
+    s.pcs.baseFrameTarget = s.pcs.thisFrameTarget;
+
+    CbrRefView refList0[1];
+    refList0[0] = CbrRefView{kBslice, /*tmpLayerIdx*/ 0, frameNumber - 1};
+    const std::uint8_t ref0BaseQIdx[1] = {static_cast<std::uint8_t>(refBaseQIdx)};
+    const int q = rcPickQAndBoundsNoStatsCbr(s.rc, s.cfg, s.pcs, refList0, ref0BaseQIdx, nullptr,
+                                             nullptr, /*frameUpdated*/ 0,
+                                             /*intraPeriodLength*/ kCbrIntraPeriodLength);
+    s.pcs.baseQIdx = static_cast<std::uint8_t>(q);
+    std::uint32_t fastLambda = 0;
+    fullLambda = 0;
+    lambdaAssign(s.pcs, fastLambda, fullLambda, s.bitDepth, static_cast<std::uint8_t>(q),
+                 /*multiplyLambda*/ false, /*lambdaScaleFactor*/ 128, /*rtc*/ false,
+                 /*statsBasedSbLambdaModulation*/ false);
+    return q;
+}
+
+void cbrSessionPostEncode(CbrSession& s, int frameType, int qIndex, int actualFrameBits) {
+    s.pcs.frameType = frameType;
+    s.pcs.baseQIdx = qIndex;
+    s.pcs.totalNumBits = static_cast<std::uint64_t>(actualFrameBits);
+    s.pcs.showableFrame = true;
+    s.pcs.disableCdfUpdate = false;
+    s.pcs.isOverlay = false;
+    s.pcs.scClass1 = false;
+    s.pcs.updateType = kSvtAv1LfUpdate;
+    s.pcs.sliceType = (frameType == kCbrKeyFrame) ? kIslice : kBslice;
+    s.pcs.refList0CountTry = (frameType == kCbrKeyFrame) ? 0 : 1;
+    s.pcs.refList1CountTry = 0;
+    s.pcs.temporalLayerIndex = 0;
+    s.pcs.frameOffset = 0;
+    s.pcs.avgCntZeromv = 0;
+    const CrRefreshCarrier cr{};
+    postencodeUpdate(s.rc, s.cfg, s.pcs, cr, static_cast<std::uint16_t>(s.b64TotalCount), s.bitDepth,
+                     s.frameUpdated);
+    updateRcCounts(s.rc, s.pcs);
 }
 
 }  // namespace l15_rc

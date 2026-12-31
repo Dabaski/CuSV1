@@ -142,6 +142,13 @@ struct Av1GpuEnc {
     // control) keep every pre-P4-12d stream byte-identical.
     int rcMinQpAllowed = 4;
     int rcMaxQpAllowed = 63;
+    // P4-12h: the stateful one-pass CBR session for low-delay P (gop_size > 1
+    // with bitrate != 0). The carried RC state (buffer level, rate-correction
+    // factors, q history, rolling/total monitors) is seeded by the keyframe
+    // pick at create and updated after every emitted frame with its actual
+    // coded bits; the P-frame targets read that carried buffer level.
+    l15_rc::CbrSession cbrSession{};
+    bool cbrStateful = false;
 };
 
 namespace {
@@ -332,7 +339,22 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
         const int frameNumber = enc->framesSent;
         const bool keyframe =
             (frameNumber % static_cast<int>(enc->cfg.gop_size)) == 0;
-        if (keyframe) {
+        if (enc->cbrStateful) {
+            // P4-12h: the carried session. The keyframe pick runs over the
+            // stream state (frames_since_key, buffer level); P-frame targets
+            // read the carried buffer level, which cbrSessionPostEncode below
+            // updates with the frame's actual coded bits after each emit.
+            if (keyframe) {
+                frameQIdx = static_cast<std::uint8_t>(
+                    l15_rc::cbrSessionPickKeyframe(enc->cbrSession, frameNumber));
+            } else {
+                std::uint32_t pickedLambda = 0;
+                frameQIdx = static_cast<std::uint8_t>(l15_rc::cbrSessionPickPframe(
+                    enc->cbrSession, frameNumber, enc->rcLastQIdx, pickedLambda));
+                frameLambda = (enc->cfg.bit_depth >= 10) ? lowDelayPFullLambda(frameQIdx)
+                                                         : pickedLambda;
+            }
+        } else if (keyframe) {
             frameQIdx = static_cast<std::uint8_t>(l15_rc::pickKeyframeQindexCbr(
                 enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
                 frameNumber, enc->rcMinQpAllowed, enc->rcMaxQpAllowed));
@@ -392,6 +414,12 @@ enc->cfg.max_width : enc->cfg.width,
 enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
         if (n10 == 0 || n10 > out.size()) return false;
         out.resize(n10);
+        if (enc->cbrStateful) {
+            const int frameNumber = enc->framesSent;
+            const bool keyframe = (frameNumber % static_cast<int>(enc->cfg.gop_size)) == 0;
+            l15_rc::cbrSessionPostEncode(enc->cbrSession, keyframe ? 0 : 1, frameQIdx,
+                                         static_cast<int>(out.size() * 8u));
+        }
         enc->reconY16 = std::move(recY16);
         enc->reconU16 = std::move(recU16);
         enc->reconV16 = std::move(recV16);
@@ -405,6 +433,12 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
         enc->cfg.max_height > 0 ? enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
+    if (enc->cbrStateful) {
+        const int frameNumber = enc->framesSent;
+        const bool keyframe = (frameNumber % static_cast<int>(enc->cfg.gop_size)) == 0;
+        l15_rc::cbrSessionPostEncode(enc->cbrSession, keyframe ? 0 : 1, frameQIdx,
+                                     static_cast<int>(out.size() * 8u));
+    }
     enc->reconY.resize(static_cast<std::size_t>(W) * H);
     enc->reconU.resize(static_cast<std::size_t>(cw) * ch);
     enc->reconV.resize(static_cast<std::size_t>(cw) * ch);
@@ -1677,7 +1711,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (cfg->crf != 0) {
         createError() =
-            "crf rate control is not wired yet (P4-12g; CQP + one-pass CBR are the landed modes)";
+            "crf rate control is not wired yet (P4-12e; CQP + one-pass CBR are the landed modes)";
         return nullptr;
     }
     if (cfg->bitrate != 0) {
@@ -1923,9 +1957,20 @@ return nullptr;
     enc->effQ = enc->cfg.qp;
     if (enc->cfg.bitrate != 0) {
         const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
-        enc->effQ = l15_rc::pickKeyframeQindexCbr(enc->cfg.bitrate, enc->cfg.width, enc->cfg.height,
-                                                  enc->cfg.bit_depth, fps, /*frameNumber*/ 0,
-                                                  enc->rcMinQpAllowed, enc->rcMaxQpAllowed);
+        if (enc->cfg.gop_size > 1) {
+            // P4-12h: low-delay P carries one stateful one-pass CBR session
+            // across frames; the keyframe pick seeds it (cbrSessionInitState).
+            l15_rc::cbrSessionInit(enc->cbrSession, enc->cfg.bitrate, enc->cfg.width,
+                                   enc->cfg.height, enc->cfg.bit_depth, fps, enc->rcMinQpAllowed,
+                                   enc->rcMaxQpAllowed);
+            enc->cbrStateful = true;
+            enc->effQ = l15_rc::cbrSessionPickKeyframe(enc->cbrSession, /*frameNumber*/ 0);
+        } else {
+            enc->effQ = l15_rc::pickKeyframeQindexCbr(enc->cfg.bitrate, enc->cfg.width,
+                                                      enc->cfg.height, enc->cfg.bit_depth, fps,
+                                                      /*frameNumber*/ 0, enc->rcMinQpAllowed,
+                                                      enc->rcMaxQpAllowed);
+        }
     }
     if (enc->cfg.gop_size > 1) {
         // CDEF-4d R10: thread the restoration flag through the low-delay P

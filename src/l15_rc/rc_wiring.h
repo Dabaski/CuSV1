@@ -74,4 +74,49 @@ int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int heigh
                                  std::uint32_t& fullLambda,
                                  int minQpAllowed = 4, int maxQpAllowed = 63);
 
+// P4-12h: stateful one-pass CBR session for low-delay P. The per-call pick
+// entries above rebuild the RC state every frame (a named deviation: the
+// buffer level never sees the bits the previous frames actually spent). The
+// reference keeps one RATE_CONTROL / rc_cfg / ppcs state for the stream:
+// svt_av1_rc_init seeds it once (rc_process.c:498-536), every frame's target
+// reads the carried buffer level, and after each coded frame
+// svt_av1_rc_postencode_update + svt_aom_update_rc_counts fold the actual
+// bits into the buffer level, rate-correction factors, q history and
+// rolling/total monitors (rc_vbr_cbr.c:1563-1629, rc_process.c:568-590).
+// This struct carries that state; the functions below run the same reference
+// arithmetic over it:
+//   cbrSessionInit      - one-time rc_init + the reference's resolved CBR
+//                         config defaults (enc_handle.c:4539-4549: under/over
+//                         shoot pct 25; enc_settings.c:981-983: buffer 600/600/
+//                         1000 ms), keyframe target and carrier state.
+//   cbrSessionPickKeyframe - keyframe qindex pick over the carried state.
+//   cbrSessionPickPframe   - P-frame qindex + MD lambda pick over the carried
+//                         state (the P-frame target reads rc.bufferLevel).
+//   cbrSessionPostEncode   - post-encode update after a frame of
+//                         actualFrameBits bits was emitted.
+struct CbrSession {
+    RcControl rc;
+    RcConfig cfg;
+    PcsCarrier pcs;
+    RcIntervalParamCarrier rcParam;
+    int frameUpdated;
+    int width;
+    int height;
+    int bitDepth;
+    double frameRate;
+    std::int64_t bandwidthBps;
+    int b64TotalCount;
+    bool initialized;
+};
+
+void cbrSessionInit(CbrSession& s, std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                    double frameRate, int minQpAllowed = 4, int maxQpAllowed = 63);
+
+int cbrSessionPickKeyframe(CbrSession& s, int frameNumber);
+
+int cbrSessionPickPframe(CbrSession& s, int frameNumber, int refBaseQIdx, std::uint32_t& fullLambda);
+
+// frameType is the reference FrameType (0 = KEY_FRAME, 1 = INTER_FRAME).
+void cbrSessionPostEncode(CbrSession& s, int frameType, int qIndex, int actualFrameBits);
+
 }  // namespace l15_rc

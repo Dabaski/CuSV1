@@ -8468,6 +8468,48 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   matrix reruns 0 failures in isolated output dirs. Full Release
   CTest 25/25 in 270.44 s; full Debug ASan CTest 25/25 in
   1099.47 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- Stateful one-pass CBR buffer feedback for low-delay P (P4-12h)
+  (2026-12-31): the per-call CBR picks rebuilt the RC state every frame
+  (the P-frame target never saw spent bits; at 1 Mbps the low-delay P
+  stream equaled --qp 16: 8-frame 8-bit ramp 44,022 B, 8-frame 10-bit
+  noise 150,930 B). l15_rc::CbrSession carries the reference
+  RATE_CONTROL / rc_cfg / ppcs state: cbrSessionInit runs rc_init once
+  with the resolved CBR config defaults (under/over_shoot_pct 25,
+  enc_handle.c:4539-4549; buffer 600/600/1000 ms, enc_settings.c:981-
+  983); cbrSessionPickKeyframe / cbrSessionPickPframe pick over the
+  carried state (calcPframeTargetSizeOnePassCbr reads rc.bufferLevel);
+  cbrSessionPostEncode runs postencodeUpdate + updateRcCounts with the
+  frame's actual coded bits. av1_gpu_enc.cpp seeds the session for
+  low-delay P + bitrate at create and updates it after every emitted
+  frame; keyframe-only/all-intra CBR keeps the stateless single pick
+  (keyframe CBR streams byte-identical old vs new). Fix-forwards: CRF
+  refusal message restored to the P4-12e design label (regression test
+  P4-12e: CRF create refusal names the P4-12e design label); CLI help
+  corrected for the 8/10/12-bit 4:2:0/mono/4:4:4/4:2:2 keyframe and
+  low-delay P surface, the searched low-delay P leaf, full filter
+  coverage, power-of-two tiles and the stateful CBR session. Tests:
+  l15 stateful CBR session carries the buffer level and q history
+  across low-delay P frames (carried first P pick == stateless entry;
+  after two 70,000-bit overshoots the next pick rises above the q16
+  floor; fresh session keeps the floor); CLI P4-12h low-delay P CBR
+  regulates away from the fixed-qp floor (8-frame 10-bit noise and
+  8-frame 8-bit ramp at 1 Mbps differ from and are smaller than --qp
+  16). RED: l15 C2039 CbrSession not a member of l15_rc; CRF label test
+  failed (P4-12e absent, P4-12g at offset 35); CLI CHECK(bw != q16)
+  failed 65,590 vs 65,590 B and 21,998 vs 21,998 B; final 8-frame
+  fixtures on the old CLI measured CBR == --qp 16 (red_cbr_state_*.log).
+  GREEN: focused 2 cases / 20 assertions; rate-control CLI 6 cases /
+  48,490 assertions; full l15 311/311 cases, 31,606 assertions; full
+  CLI 78/78, 958,162; l19 57/57, 186,646; l6 577/577, 1,499,074;
+  probe_cbr_state.py 47 cases ALL_OK (12 keyframes byte-identical old
+  vs new; 27 low-delay P format x bitrate cases; 8 larger/noise cases;
+  both decoders match recon; e.g. 420_8 300k 20,384 -> 16,976 B =
+  1,223.0 -> 1,018.6 kbps; 10-bit noise 1M 75,250 -> 55,232 B =
+  4,515.0 -> 3,313.9 kbps); fixed-qp probes ALL_OK; part-3 (936 cases,
+  525.5 s) and part-4 (1,392 cases, 784.3 s) matrix reruns 0 failures
+  in isolated output dirs. Full Release CTest 25/25 in 279.17 s; full
+  Debug ASan CTest 25/25 in 1114.19 s; GATE unchanged; FATE PASS 32 /
+  FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

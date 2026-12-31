@@ -4651,6 +4651,96 @@ TEST_CASE("P4-12c F1-2: CLI --bitrate low-delay P produces an RC-regulated strea
     std::filesystem::remove(outQ100);
 }
 
+// P4-12e: the CRF create refusal must name the P4-12e design label (P4-12e is
+// CRF; P4-12g is the HBD one-pass CBR slice). The refusal message was
+// accidentally renamed to P4-12g by the P4-12g label cleanup; this pins it.
+TEST_CASE("P4-12e: CRF create refusal names the P4-12e design label") {
+    Av1GpuCfg cfg{};
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.crf = 30;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    const std::string why = av1_gpu_enc_last_create_error();
+    CHECK(why.find("crf rate control is not wired yet") != std::string::npos);
+    CHECK(why.find("P4-12e") != std::string::npos);
+    CHECK(why.find("P4-12g") == std::string::npos);
+}
+
+// P4-12h: stateful one-pass CBR for low-delay P. The stateless per-frame pick
+// rebuilt the RC state every frame, so at 1 Mbps the low-delay P stream was
+// byte-identical to the fixed --qp 16 stream (measured on the pre-slice code:
+// the 8-frame 128x128 8-bit ramp 44,022 B and the 4-frame 10-bit noise 65,590 B
+// both equal to --qp 16, 1.32 / 1.40 Mbps against a 1 Mbps target). With the
+// reference's carried buffer level + post-encode update the later P frames
+// regulate up from the floor and the CBR stream differs from the fixed-qp
+// stream.
+TEST_CASE("P4-12h: CLI --bitrate low-delay P CBR regulates away from the fixed-qp floor") {
+    const std::filesystem::path dir = testDir();
+    // 10-bit 8-frame 128x128 4:2:0 noise (the HBD low-delay P surface).
+    {
+        const std::filesystem::path in = dir / "rc10_state.y4m";
+        writeFile(in.string(), noisyHbdY4m420p10(128, 128, 8));
+        const std::filesystem::path outBw = dir / "rc10_state_bw.obu";
+        const std::filesystem::path outQ16 = dir / "rc10_state_q16.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--gop", "4",
+                           "--bitrate", "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ16.string(), "--gop", "4",
+                           "--qp", "16"}),
+                   0);
+        std::vector<std::uint8_t> bw, q16;
+        REQUIRE(readFile(outBw.string(), &bw));
+        REQUIRE(readFile(outQ16.string(), &q16));
+        CHECK(bw != q16);
+        CHECK(bw.size() < q16.size());
+        std::filesystem::remove(in);
+        std::filesystem::remove(outBw);
+        std::filesystem::remove(outQ16);
+    }
+    // 8-bit 8-frame 128x128 4:2:0 ramp (the full-RD low-delay P surface).
+    {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < 8; ++f) {
+            std::vector<std::uint8_t> y(128u * 128u), u(64u * 64u);
+            for (int r = 0; r < 128; ++r)
+                for (int c = 0; c < 128; ++c)
+                    y[(std::size_t)r * 128u + c] = (std::uint8_t)((c * 7 + r * 11 + 64 + f * 13) & 0xff);
+            for (int r = 0; r < 64; ++r)
+                for (int c = 0; c < 64; ++c)
+                    u[(std::size_t)r * 64u + c] = (std::uint8_t)((c * 13 + r * 5 + 200 + f * 7) & 0xff);
+            std::vector<std::uint8_t> v = u;
+            for (auto& x : v) x = (std::uint8_t)(255 - x);
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        const std::filesystem::path in = dir / "rc8_state.y4m";
+        writeFile(in.string(), makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", ys, us, vs));
+        const std::filesystem::path outBw = dir / "rc8_state_bw.obu";
+        const std::filesystem::path outQ16 = dir / "rc8_state_q16.obu";
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--gop", "4",
+                           "--bitrate", "1000000"}),
+                   0);
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ16.string(), "--gop", "4",
+                           "--qp", "16"}),
+                   0);
+        std::vector<std::uint8_t> bw, q16;
+        REQUIRE(readFile(outBw.string(), &bw));
+        REQUIRE(readFile(outQ16.string(), &q16));
+        CHECK(bw != q16);
+        CHECK(bw.size() < q16.size());
+        std::filesystem::remove(in);
+        std::filesystem::remove(outBw);
+        std::filesystem::remove(outQ16);
+    }
+}
+
 // P4-12g: one-pass CBR rate control now covers the high-bit-depth surfaces
 // (10-bit/12-bit keyframes and 10-bit low-delay P). The l15 pick entries
 // already take the session bit depth (carriers + lambdaAssign); the slice

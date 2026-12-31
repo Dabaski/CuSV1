@@ -65,7 +65,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 3, slice 7): the 8-bit 4:4:4/4:2:2 low-delay P leaf now also runs the TX-depth search and emits TX depth 1, mirroring the HBD leaf. `InterRerankInput` gains `int txSearch`; `InterRerankResult` gains `candTxDepth`; `evaluateLossy8` takes `int txDepth` and at depth 1 scores four TX_32X32 DCT_DCT luma TUs (raster order, `fwdTxfm2d32x32`, `quantizeFp32x32`, `invTxfm2dAdd32x32`, per-TU `txbEstimateCoeffBits` with cleared level/context buffers) beside the depth-0 TX_64X64 compacted token chain; chroma TX_32X32 TUs unchanged. `chooseInterCandidate` (lossy qindex > 0) loops the depths 0..`in.txSearch ? 1 : 0`, takes `cellTxSizeBits(me, td, refFrame, true)` for the chosen depth and keeps the cheaper RDCOST option (skip reports depth 0). The driver's 8-bit 4:4:4/4:2:2 branch sets `rrIn.txSearch = 1`, copies `rr.candTxDepth[chosen8]` to `blk.block_mi.tx_depth`, and `F1FrameDecision.txDepth` reports it; `tileDecisions` stores the signalled block so the 8-bit deblock txDepth grid follows it (the CDEF blockSkip grid already follows the signalled skip). `encodeFrameInterZeroMvChromaQ` derives `txDepth = (!skip && qindex != 0 && searched && searchedDecision->block_mi.tx_depth == 1) ? 1 : 0`, signals it through `writeSearchedInterLeafTxSize(w, BLOCK_64X64, txDepth, skip ? 1 : 0, 16, 16)`, and at depth 1 codes four TX_32X32 DCT_DCT luma TUs in `txOrg[64x64][inter]` order (`fwdTxfm2d32x32`, `quantizeFp32x32`, per-TU `writeBlockCoeffs` at `oy/4, ox/4`, `invTxfm2dAdd32x32` recon); lossless qindex == 0 and depth 0 keep the existing chains. Tests: l19 `8-bit 4:4:4/4:2:2 low-delay P: TX search picks depth 1 for a high-frequency P residual` and `8-bit re-rank: TX search picks depth 1 when four TX_32X32 TUs beat one TX_64X64`. RED: on the pre-slice code the 8-bit leaf coded the checkerboard as skip (`CHECK( d1.skip == 0u )` values 1==0; `CHECK( d1.txDepth == 1u )` values 0==1, both formats; `red_8bit_tx_behavior.log`), and the new fields failed to compile (`red_8bit_tx_build.log`). GREEN: focused 3 cases/42 assertions; full l19 56/56 cases, 186,550 assertions; l6 577/577, 1,499,074; CLI 74/74, 951,267; `probe_8bit_tx.py` 38 cases ALL_OK (18 eight-bit 4:4:4/4:2:2 streams changed, e.g. 444_8 checker q100 6,962 -> 4,069 bytes, 444_8 checker 128x128 q100 25,069 -> 15,787, 422_8 checker 128x128 q100 4,126 -> 12,960, 444_8 noise q40 21,959 -> 27,970, 422_8 noise q40 12,259 -> 18,429; HBD, 8-bit 4:2:0/mono and lossless controls byte-identical); 16 probes ALL_OK; proof-matrix part 3 (936 cases, 506.1 s) and part 4 (1,392 cases, 757.7 s) re-run with 0 failures. Full Release CTest 25/25 in 268.75 s; full Debug ASan CTest 25/25 in 1078.63 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 2026-12-31 update (steering item 3, slice 8): lossless qindex == 0 low-delay P now decides skip on the real planes and follows the reference fullCost lossless arms. Reference `svt_aom_full_cost` (rd_cost.c:1372, 1380-1415, 1409-1417) charges fastLumaRate + fastChromaRate + skip_factor_bits[0][skip] at lossless too (`svt_aom_tx_size_bits` returns 0 for a lossless segment, rd_cost.c:1754-1755), allows skip only when the block has no coefficients (`block_mi.skip = !block_has_coeff`, mode_decision.c:3819, adaptive_mv_pred.c:1463), and never skips a coded lossless residual. `estimateLosslessBits8` / `estimateLosslessBitsHbd` now also report `blockHasCoeff` (any WHT TU eob > 0); `chooseInterCandidate` and `chooseInterHbdCandidate` lossless arms price a coded residual at fastLumaRate + fastChromaRate + WHT coefficient bits + skipFacBits[0][0] (skip=0) and a zero-coefficient block at fastLumaRate + fastChromaRate + skipFacBits[0][1] (skip=1, coefficient bits dropped). The lossless emitters now honour skip=1: `encodeFrameInterQ` (8-bit 4:2:0/mono) no longer forces carrySkip=0 at qindex 0 and writes no WHT coefficients when the carried skip is set; `encodeHbd10InterLeaf`, `encodeFrameInterZeroMvChromaQ` and `encodeFrameInterZeroMvChromaHbd10Q` write skip=1 at lossless and skip their 4x4 WHT loops, leaving recon = prediction. A zero-residual lossless P frame is therefore signalled skip=1 with recon == source. Test: l19 `lossless low-delay P: zero-residual P frame is coded as skip` (8-bit 4:4:4/4:2:2 and 4:2:0/mono, 10/12-bit 4:2:0/mono and 4:4:4/4:2:2; flat keyframe + P source = frame-0 recon; `F1FrameDecision.skip == 1` and recon equals source); oracle tests `8-bit re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane WHT bits` and `HBD re-rank: lossless 4:4:4/4:2:2 candidates are scored by real-plane WHT bits` now assert the fullCost lossless arms (fastChromaRate + skipFacBits; zero-coefficient candidate -> skip=1 with the skip rate). RED: `test_forced_inter_driver.cpp(1735)/(1822)/(1858): CHECK( d1.skip == 1u )` values `CHECK( 0 == 1 )` for all ten 4:4:4/4:2:2 and HBD 4:2:0/mono cases (8-bit 4:2:0/mono already reported skip=1 from the 8-bit full-RD path) (`red_lossless_skip_behavior.log`). GREEN: full l19 57/57 cases, 186,646 assertions; l6 577/577, 1,499,074; CLI 74/74, 951,267; `probe_lossless_skip.py` 22 static lossless cases ALL_OK (both decoders, recon == source; 22 streams changed: P-frame bytes 18 -> 15 for HBD and 8-bit 4:4:4/4:2:2, 16 -> 15 for 8-bit 4:2:0/mono) plus 6 moving lossless controls byte-identical; 17 probes ALL_OK; proof-matrix part 3 (936 cases, 508.3 s) and part 4 (1,392 cases, 759.1 s) re-run with 0 failures. Full Release CTest 25/25 in 268.40 s; full Debug ASan CTest 25/25 in 1075.07 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 2026-12-31 update (P4-12g): one-pass CBR rate control now covers 10-bit and 12-bit sessions. `av1_gpu_enc_create` no longer refuses `bitrate != 0` when `bit_depth != 8`; the l15 pick entries (`pickKeyframeQindexCbr`, `pickPframeQindexAndLambdaCbr`) already take the session bit depth through their RC carriers and `lambdaAssign` (8/10/12-bit SAD lambda tables and rd-mult), so the keyframe and P-frame qindex picks were already bit-depth aware. In `emitLowDelayFrame` the HBD low-delay P path runs the 8-bit-downshifted proxy decision and re-ranks on the HBD planes; its 8-bit proxy `fullLambda` keeps the fixed-qp value `lowDelayPFullLambda(frameQIdx)` (the pick's MD lambda is consumed on the 8-bit path only), so an HBD CBR stream is byte-identical to the fixed-qp stream at the picked qindex, exactly like the fixed-qp path. CLI `--bitrate` help updated to 8/10/12-bit single-frame, all-intra multi-frame and low-delay P. P4-12e stays the design label for CRF (still refused: needs the TPL r0 state). Test: CLI `P4-12g: CLI --bitrate one-pass CBR 10-bit and 12-bit keyframe == --qp picked-q stream` (10-bit 128x128 4:2:0 and 12-bit 64x64 4:4:4, 1 Mbps == --qp 16 byte-identical) and `P4-12g: CLI --bitrate low-delay P 10-bit produces an RC-regulated stream` (4-frame 128x128 10-bit 4:2:0, gop 4, 1 Mbps accepted and differs from --qp 100); the old P4-12b refusal test drops the 10-bit refusal expectation. RED: both new cases failed on the pre-slice code (`test_cli.cpp` in the log: `(4666)` case `REQUIRE_EQ( runCli({... "--bitrate", "1000000"}), 0 )` values `REQUIRE_EQ( 4, 0 )`; `(4722)` low-delay P case same 4 vs 0), stderr `av1_gpu_cli: encode error: bitrate rate control is 8-bit only (P4-12b)`; 2 cases, 6 assertions, 2 failed (`red_hbd_cbr_behavior.log`). The tests were written as P4-12e and renamed P4-12g before commit (P4-12e is the CRF design label). GREEN: focused `P4-12g:*,P4-12b:*` 4 cases / 48,470 assertions; full CLI 76/76 cases, 958,142 assertions; full l19 57/57 cases, 186,646 assertions; full l6 577/577 cases, 1,499,074 assertions; `probe_hbd_cbr.py` 46 cases ALL_OK (24 keyframes across 8 HBD formats x 1/50/20 kbps; 18 low-delay P 4-frame cases across 8 formats; 4 all-intra multi-frame; every stream decoded by FFmpeg/libdav1d and libaom-av1 to the encoder recon; every 1 Mbps stream byte-identical to --qp 16; the 10-bit 4:2:0 keyframe at 50 kbps byte-identical to the picked --qp 93 stream; the 50 kbps low-delay P streams differ from both --qp 16 and --qp 100); 17 probes ALL_OK; proof-matrix part 3 (936 cases, 502.4 s) and part 4 (1,392 cases, 755.7 s) re-run with 0 failures. Full Release CTest 25/25 in 270.44 s; full Debug ASan CTest 25/25 in 1099.47 s; GATE unchanged; FATE PASS 32 / FAIL 0.
-2026-12-31 latest measured: full Release CTest 25/25 in 270.44 s; full Debug ASan CTest 25/25 in 1099.47 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 57/57 cases, 186,646 assertions; `av1_cli_tests` 76/76 cases, 958,142 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the HBD one-pass CBR code with isolated output directories).
+2026-12-31 update (P4-12h): one-pass CBR low-delay P now carries a stateful RC session across frames. The per-call pick entries rebuilt the RC state every frame, so the buffer level never saw the bits actually spent and the P-frame target was independent of the stream history; at 1 Mbps the 8-frame 128x128 8-bit ramp and the 8-frame 10-bit noise low-delay P streams were byte-identical to the fixed --qp 16 stream (44,022 B and 150,930 B). `l15_rc::CbrSession` (rc_wiring.h/.cpp) now holds the reference RATE_CONTROL / rc_cfg / ppcs state: `cbrSessionInit` runs the reference rc_init once with the resolved CBR config defaults (under/over_shoot_pct 25, enc_handle.c:4539-4549; buffer 600/600/1000 ms, enc_settings.c:981-983); `cbrSessionPickKeyframe` / `cbrSessionPickPframe` pick over the carried state (`calcPframeTargetSizeOnePassCbr` reads the carried `rc.bufferLevel`; the P pick still assigns the MD lambda over the same state); `cbrSessionPostEncode` runs the reference `postencodeUpdate` + `updateRcCounts` with the frame's actual coded bits (`out.size() * 8`). `av1_gpu_enc.cpp` seeds the session at create for low-delay P + bitrate (`cbrStateful`) and updates it after every emitted frame (keyframes included). Keyframe-only and all-intra CBR keep the stateless single keyframe pick; keyframe CBR streams are byte-identical old vs new in the probe. Fix-forwards in the same slice: the CRF create refusal message is restored to the P4-12e design label (the P4-12g label cleanup had renamed it to P4-12g; regression test `P4-12e: CRF create refusal names the P4-12e design label`), and the CLI help text is corrected for the landed surface (8/10/12-bit 4:2:0/mono/4:4:4/4:2:2; searched 4:4:4/4:2:2 and 10/12-bit low-delay P leaves; full deblock/CDEF/restoration coverage; power-of-two tile grids and the low-delay P 64x64 tile grid; the stateful CBR session). Test: new l15 `stateful CBR session carries the buffer level and q history across low-delay P frames` (the carried first P pick equals the stateless entry; after two 70,000-bit overshoots the next carried pick rises above the q16 floor; a fresh session keeps the floor) and new CLI `P4-12h: CLI --bitrate low-delay P CBR regulates away from the fixed-qp floor` (8-frame 10-bit noise and 8-frame 8-bit ramp at --gop 4 --bitrate 1000000 must differ from and be smaller than the --qp 16 stream). RED: l15 build `error C2039: 'CbrSession': is not a member of 'l15_rc'` (red_cbr_state_l15_build.log); CRF label test `why.find("P4-12e")` false and `why.find("P4-12g")` == 35 (red_cbr_state_behavior.log); CLI stateful test `CHECK( bw != q16 )` failed with 65,590 vs 65,590 B (10-bit noise 4f) and 21,998 vs 21,998 B (8-bit ramp 4f), and the final 8-frame fixtures on the old CLI measured old CBR == --qp 16 (10-bit noise 8f 150,930 B; 8-bit ramp 8f 44,022 B) (red_cbr_state_behavior.log). GREEN: focused P4-12e:CRF*,P4-12h:* 2 cases / 20 assertions; all rate-control CLI tests 6 cases / 48,490 assertions; full l15 311/311 cases, 31,606 assertions; full CLI 78/78 cases, 958,162 assertions; l19 57/57, 186,646; l6 577/577, 1,499,074; `probe_cbr_state.py` 47 cases ALL_OK (12 keyframe cases byte-identical old vs new; 27 low-delay P format x bitrate cases; 8 larger-8-frame/noise cases; both FFmpeg/libdav1d and libaom-av1 decode every new stream to the encoder recon); fixed-qp probes re-run; proof-matrix part 3 (936 cases, 525.5 s) and part 4 (1,392 cases, 784.3 s) re-run with 0 failures. Full Release CTest 25/25 in 279.17 s; full Debug ASan CTest 25/25 in 1114.19 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+2026-12-31 latest measured: full Release CTest 25/25 in 279.17 s; full Debug ASan CTest 25/25 in 1114.19 s; FATE PASS 32 / FAIL 0; full l15 rc suite 311/311 cases, 31,606 assertions; full l19 encoder suite 57/57 cases, 186,646 assertions; `av1_cli_tests` 78/78 cases, 958,162 assertions; full l6 pipeline suite 577/577 cases, 1,499,074 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the stateful CBR code with isolated output directories).
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -3473,3 +3474,163 @@ P CBR stream is the fixed-qp stream at the per-frame picked qindex (the HBD
 re-rank uses the qindex-derived lambda, not the picked MD lambda); the
 candidate set/ME/injection and trace-producing 8-bit full-RD stage remain
 8-bit, as named in slices 1-8.
+
+
+## Stateful one-pass CBR buffer feedback for low-delay P (P4-12h) (2026-12-31)
+
+The per-call CBR pick entries rebuilt the RC state every frame: the buffer
+level never saw the bits actually spent, the P-frame target was independent of
+the stream history and the low-delay P CBR stream was the fixed-qp stream at
+the picked qindex (measured at 1 Mbps: the 8-frame 128x128 8-bit ramp 44,022 B
+and the 8-frame 10-bit noise 150,930 B, both byte-identical to --qp 16; the
+4-frame 8-bit ramp 21,998 B / 1.32 Mbps and the 4-frame 10-bit noise 65,590 B /
+1.40 Mbps against a 1 Mbps target). The reference keeps one RATE_CONTROL /
+rc_cfg / ppcs state for the stream: svt_av1_rc_init seeds it once
+(rc_process.c:498-536), every frame's target reads the carried buffer level,
+and after each coded frame svt_av1_rc_postencode_update +
+svt_aom_update_rc_counts fold the actual bits into the buffer level,
+rate-correction factors, q history and rolling/total monitors
+(rc_vbr_cbr.c:1563-1629, rc_process.c:568-590).
+
+- `src/l15_rc/rc_wiring.h/.cpp`:
+  - `CbrSession` holds the carried `RcControl`, `RcConfig`, `PcsCarrier`,
+    `RcIntervalParamCarrier` and the frame-updated counter.
+  - `cbrSessionInit` runs the keyframe carrier build + rc_init once; the CBR
+    `RcConfig` now uses the reference-resolved defaults: under_shoot_pct = 25
+    and over_shoot_pct = 25 for CBR (enc_handle.c:4539-4549), buffer sizes
+    starting/optimal/maximum = 600/600/1000 ms (enc_settings.c:981-983). The
+    earlier 500/1000/2000 ms seeds and zero shoot pcts left the P-frame target
+    independent of the carried buffer level. Keyframe CBR picks are unchanged
+    (measured byte-identical old vs new for 420_8/420_10/444_10/420_12 at
+    1 Mbps / 50 kbps / 20 kbps).
+  - `cbrSessionPickKeyframe` picks over the carried state;
+    `cbrSessionPickPframe` sets the inter carrier, computes the P-frame target
+    from the carried buffer level (`calcPframeTargetSizeOnePassCbr`), runs
+    `rcPickQAndBoundsNoStatsCbr` over the single-LAST reference view and
+    assigns the MD lambda over the same state.
+  - `cbrSessionPostEncode` sets the frame's actual coded bits
+    (`pcs.totalNumBits`), qindex and frame-type carriers and runs
+    `postencodeUpdate` + `updateRcCounts`.
+  - The stateless `pickKeyframeQindexCbr` / `pickPframeQindexAndLambdaCbr`
+    entries remain for the keyframe-only/all-intra CBR surface and the unit
+    pins.
+- `src/l20_api/av1_gpu_enc.cpp`:
+  - `Av1GpuEnc` gains the `CbrSession` + `cbrStateful` flag. Create seeds the
+    session for `bitrate != 0 && gop_size > 1` and takes the keyframe qindex
+    from `cbrSessionPickKeyframe`; keyframe-only/all-intra CBR keeps the
+    stateless single pick.
+  - `emitLowDelayFrame` picks every frame (keyframes after frame 0 included)
+    from the carried session; after each emitted frame (HBD and 8-bit
+    branches) `cbrSessionPostEncode` folds `out.size() * 8` actual coded bits
+    into the state. The P lambda rule is unchanged (8-bit consumes the pick's
+    MD lambda; HBD uses the fixed-qp proxy lambda `lowDelayPFullLambda`).
+- Fix-forwards in the same slice:
+  - `av1_gpu_enc.cpp`: the CRF create refusal message is restored to the
+    P4-12e design label. The P4-12g label cleanup in `0f78ce1` had renamed
+    the CRF message to P4-12g; P4-12e is CRF (still refused) and P4-12g is
+    the HBD CBR slice. Regression test `P4-12e: CRF create refusal names the
+    P4-12e design label`.
+  - `tools/cli/cli_main.cpp`: the help text is corrected for the landed
+    surface. `-i` now lists 8/10/12-bit 4:2:0/mono/4:4:4/4:2:2, the generic
+    keyframe grid, all-intra multi-frame and low-delay P on the 64x64 tile
+    grid (up to 128 tiles); `--gop` describes the searched 4:4:4/4:2:2 leaf
+    and the 8-bit-downshifted + real-plane HBD re-rank for 10/12-bit
+    4:2:0/mono instead of the old zero-MV 4:4:4/4:2:2 wording; `--deblock`,
+    `--cdef` and `--restoration` list 8/10/12-bit and 4:2:0/mono/4:4:4/4:2:2;
+    `--bitrate` mentions the carried session; `--tiles` describes
+    power-of-two uniform grids and the low-delay P 64x64 tile grid.
+- Tests:
+  - l15 `stateful CBR session carries the buffer level and q history across
+    low-delay P frames`: before any frame is coded the carried P pick equals
+    the stateless entry (`q1 == q1Fresh`, same lambda); after two 70,000-bit
+    overshoots of the 33,333-bit average target at 1 Mbps the next carried
+    pick rises above the q16 floor (`q2 > q1`); a fresh session keeps the
+    floor.
+  - CLI `P4-12h: CLI --bitrate low-delay P CBR regulates away from the
+    fixed-qp floor`: 8-frame 10-bit 4:2:0 noise and 8-frame 8-bit 4:2:0 ramp
+    at `--gop 4 --bitrate 1000000` differ from and are smaller than the
+    `--qp 16` stream.
+  - CLI `P4-12e: CRF create refusal names the P4-12e design label`.
+
+- RED:
+  - l15 build: `test_rc_wiring.cpp(217): error C2039: 'CbrSession': is not a
+    member of 'l15_rc'` and the missing `cbrSessionInit` /
+    `cbrSessionPickKeyframe` identifiers (`red_cbr_state_l15_build.log`).
+  - CLI behavior (`red_cbr_state_behavior.log`): CRF label test
+    `why.find("P4-12e")` failed and `why.find("P4-12g")` returned 35; the
+    stateful test's `CHECK( bw != q16 )` failed with 65,590 vs 65,590 B
+    (4-frame 10-bit noise) and 21,998 vs 21,998 B (4-frame 8-bit ramp), and
+    on the final 8-frame fixtures the old CLI's CBR streams equaled --qp 16:
+    10-bit noise 8f 150,930 B, 8-bit ramp 8f 44,022 B.
+- GREEN:
+  - Focused `P4-12e: CRF*,P4-12h:*` 2 cases / 20 assertions
+    (`green_cbr_state_cli.log`); all rate-control CLI tests
+    `P4-12b:*,P4-12c:*,P4-12d:*,P4-12g:*,P4-12h:*,P4-12e: CRF*` 6 cases /
+    48,490 assertions (`green_cbr_state_cli_rc.log`).
+  - Full l15 311/311 cases, 31,606 assertions (`l15_after_cbr_state.log`);
+    full CLI 78/78 cases, 958,162 assertions (`cli_after_cbr_state.log`);
+    full l19 57/57, 186,646 (`l19_after_cbr_state.log`); full l6 577/577,
+    1,499,074 (`l6_after_cbr_state.log`).
+  - `probe_cbr_state.py` 47 cases ALL_OK (`probe_cbr_state.log`); old = CLI
+    from `0f78ce1` (`av1_gpu_cli_pre_cbr_state.exe`), new = current:
+    - 12 keyframe cases (420_8/420_10/444_10/420_12 x 1 Mbps/50 kbps/20 kbps):
+      all byte-identical old vs new, both decoders decode to recon.
+    - 9 low-delay P formats x 3 bitrates (128x128, 4 frames, gop 4, ramp).
+      Both decoders (FFmpeg/libdav1d and libaom-av1) decode every new stream
+      to the encoder recon; old/new stream bytes:
+      420_8: 1M 21,998 -> 21,998 (1,319.9 kbps, q16 floor unchanged);
+      300k 20,384 -> 16,976 (1,223.0 -> 1,018.6); 50k 10,330 -> 6,972
+      (619.8 -> 418.3).
+      420_10: 1M 32,308 -> 28,503 (1,938.5 -> 1,710.2); 300k 24,363 ->
+      13,418 (1,461.8 -> 805.1); 50k 3,282 -> 6,840 (196.9 -> 410.4).
+      444_10: 1M 76,926 -> 55,982 (4,615.6 -> 3,358.9); 300k 59,121 ->
+      37,181 (3,547.3 -> 2,230.9); 50k 9,225 -> 14,773.
+      422_10: 1M 50,314 -> 39,470; 300k 38,354 -> 22,844; 50k 5,339 ->
+      11,763.
+      mono_10: 1M 19,242 -> 18,797; 300k 14,202 -> 8,012; 50k 1,656 ->
+      3,126.
+      420_12: 1M 546 -> 546 (32.8 kbps, unchanged); 300k 429 -> 496; 50k
+      254 -> 297. 444_12: 1M 1,093 -> 1,093; 300k 825 -> 1,052; 50k 416 ->
+      497. 422_12: 1M 725 -> 725; 300k 573 -> 680; 50k 309 -> 369.
+      mono_12: 1M 319 -> 319; 300k 253 -> 285; 50k 174 -> 186.
+    - 8 extra cases: 8-bit 8-frame ramp at 1M 44,022 -> 43,911 (1,320.7 ->
+      1,317.3 kbps) and at 700k 44,022 -> 40,919 (1,320.7 -> 1,227.6);
+      10-bit noise 4f at 1M 75,250 -> 55,232 (4,515.0 -> 3,313.9), 300k
+      57,986 -> 31,350 (3,479.2 -> 1,881.0), 50k 21,674 -> 12,969 (1,300.4
+      -> 778.1); 8-bit noise 4f at 1M 23,270 -> 23,270 (unchanged), 300k
+      21,457 -> 17,912 (1,287.4 -> 1,074.7), 50k 11,173 -> 7,373 (670.4 ->
+      442.4).
+    - The 1 Mbps floor cases are unchanged where the qindex-16 floor is
+      still selected (8-bit 4f, 12-bit); the carried buffer feedback moves
+      the binding and 10-bit cases and the later P frames.
+  - Fixed-qp probes re-run ALL_OK (`probes_after_cbr_state.log`).
+  - Proof-matrix part 3 (936 cases, 525.5 s) and part 4 (1,392 cases,
+    784.3 s) re-run on the new code in isolated `--out` directories: both
+    0 failures (`size3_all_cbr_state.log`, `size4_all_cbr_state.log`).
+  - Full Release CTest 25/25 in 279.17 s (`ctest_release_cbr_state.log`);
+    full Debug ASan CTest 25/25 in 1114.19 s (`ctest_asan_cbr_state.log`);
+    GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0 (`fate_cbr_state.log`).
+- Evidence files: `build/n2_ref_probe/red_cbr_state_behavior.log`,
+  `build/n2_ref_probe/red_cbr_state_l15_build.log`,
+  `build/n2_ref_probe/green_cbr_state_cli.log`,
+  `build/n2_ref_probe/green_cbr_state_cli_rc.log`,
+  `build/n2_ref_probe/probe_cbr_state.log`,
+  `build/n2_ref_probe/probes_after_cbr_state.log`,
+  `build/n2_ref_probe/size3_all_cbr_state.log`,
+  `build/n2_ref_probe/size4_all_cbr_state.log`.
+
+NAMED DEVIATION remaining: the stateful session carries the reference
+rc_init/post-encode state for low-delay P, but the actual coded bits are the
+emitted frame OBU bytes (out.size() * 8) rather than the reference
+ppcs->total_num_bits, the reference's per-frame recode loop
+(recode_loop_update_q / the GF-ARF recode pass) is not run, and the
+low-delay P structure is the port's forced single-reference LAST LD-CQP chain
+(no hierarchical mini-GoP), so the picked qindex sequence is not expected to
+match the reference encoder frame-for-frame; the regulation direction and the
+carried-state arithmetic are the reference ones. Keyframe-only and all-intra
+CBR still use the stateless single pick (the reference also forces frame 0's
+qindex on the all-intra CBR surface). CRF (P4-12e) still needs the TPL r0
+state and stays refused; two-pass (P4-12f) stays deferred; one-pass VBR is not
+wired. The codec deviations of slices 1-9 are unchanged.

@@ -204,3 +204,50 @@ TEST_CASE("pick pframe qindex cbr honours user QP bounds") {
                                                     /*minQpAllowed*/ 20, /*maxQpAllowed*/ 63);
     CHECK(q >= 80);
 }
+
+// P4-12h: the stateful one-pass CBR session. The per-call pick entries rebuild
+// the RC state every frame (a named deviation: the buffer level never sees the
+// bits actually spent). cbrSession* carries the reference's RATE_CONTROL /
+// rc_cfg / ppcs state across the stream: the keyframe pick seeds it, each
+// P-frame target reads the carried buffer level, and cbrSessionPostEncode runs
+// the reference svt_av1_rc_postencode_update + svt_aom_update_rc_counts with
+// the frame's actual coded bits.
+TEST_CASE("stateful CBR session carries the buffer level and q history across low-delay P frames") {
+    namespace rc = l15_rc;
+    rc::CbrSession s{};
+    rc::cbrSessionInit(s, 1000000, /*width*/ 128, /*height*/ 128, /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                       /*minQpAllowed*/ 4, /*maxQpAllowed*/ 63);
+    const int q0 = rc::cbrSessionPickKeyframe(s, 0);
+    CHECK(q0 == rc::pickKeyframeQindexCbr(1000000, 128, 128, 8, 30.0, 0));
+
+    // Before any frame is coded the carried state is the rc_init state, so the
+    // first P-frame pick matches the stateless entry for the same reference q.
+    std::uint32_t lam1 = 0, lamFresh = 0;
+    const int q1 = rc::cbrSessionPickPframe(s, 1, q0, lam1);
+    const int q1Fresh = rc::pickPframeQindexAndLambdaCbr(1000000, 128, 128, 8, 30.0, 1, q0, lamFresh);
+    CHECK(q1 == q1Fresh);
+    CHECK(lam1 == lamFresh);
+    CHECK(lam1 > 0u);
+
+    // Both frames overshoot the 33,333-bit average target heavily (70,000 bits
+    // each); the post-encode update folds the actual bits into the buffer
+    // level, the rate correction factors and the q history.
+    rc::cbrSessionPostEncode(s, /*KEY_FRAME*/ 0, q0, 70000);
+    rc::cbrSessionPostEncode(s, /*INTER_FRAME*/ 1, q1, 70000);
+    std::uint32_t lam2 = 0;
+    const int q2 = rc::cbrSessionPickPframe(s, 2, q1, lam2);
+    // The carried deficit now regulates the next pick above the q16 floor.
+    CHECK(q2 > q1);
+    CHECK(q2 >= 16);
+    CHECK(lam2 > 0u);
+
+    // A fresh session that has spent nothing keeps the floor for its early
+    // P frames (the stateless F1-3 floor is still the starting point).
+    rc::CbrSession s2{};
+    rc::cbrSessionInit(s2, 1000000, 128, 128, 8, 30.0, 4, 63);
+    const int q0b = rc::cbrSessionPickKeyframe(s2, 0);
+    std::uint32_t lamA = 0;
+    const int q1b = rc::cbrSessionPickPframe(s2, 1, q0b, lamA);
+    CHECK(q0b == q0);
+    CHECK(q1b == q1);
+}
