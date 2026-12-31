@@ -21,10 +21,17 @@ Typical invocations (from the repo root, ffmpeg on PATH or --ffmpeg):
   python tools/probe_size_matrix.py --fmts 420_8,444_12 --mindim 136 --maxdim 256 --step 8
   python tools/probe_size_matrix.py --fmts 420_8,444_12 --shapes 128x128,176x144 \
       --filter-set deblock        # deblock | cdef | restoration | full | none
+  python tools/probe_size_matrix.py --fmts 420_8,444_8,444_10,422_8,422_10 \
+      --shapes 64x64,128x128,192x128,256x256 --frames 4 --gop 4 --filters \
+      --pattern checker           # ramp | checker | noise
 
 --mindim bounds the regular grid from below (default: --step); --filter-set
 selects a single filter (deblock/cdef/restoration), the full chain, or none
-(--filters is an alias for --filter-set full).
+(--filters is an alias for --filter-set full). --pattern selects the
+procedural content: ramp (the default ramp/linear pattern), checker (moving
+checkerboard of flat tiles plus a linear ramp) or noise (deterministic
+multiply-xor hash texture). The default ramp pattern is byte-identical to the
+pattern earlier matrices used.
 
 Artifacts are removed for passing cases and kept under --out for failures.
 """
@@ -54,7 +61,7 @@ FMTS = {
 }
 
 
-def make_y4m(w, h, n, path, fmt):
+def make_y4m(w, h, n, path, fmt, pattern='ramp'):
     tag, pix, sub, bd = FMTS[fmt]
     if sub is None:
         planes = [(0, w, h)]
@@ -70,11 +77,27 @@ def make_y4m(w, h, n, path, fmt):
             for r in range(ph):
                 for c in range(pw):
                     if p == 0:
-                        val = (c * 7 + r * 11 + f * 13 + 64) & mask
+                        if pattern == 'checker':
+                            val = ((c + r + f) & 1) * 64 + ((c * 7 + r * 11 + f * 13) & 63)
+                        elif pattern == 'noise':
+                            val = ((c * 2654435761) ^ (r * 40503) ^ (f * 97)) & mask
+                        else:
+                            val = (c * 7 + r * 11 + f * 13 + 64) & mask
                     elif p == 1:
-                        val = (c * 13 + r * 5 + f * 7 + 200) & mask
+                        if pattern == 'checker':
+                            val = ((c + r + f) & 1) * 48 + ((c * 13 + r * 5 + f * 7) & 31) + 20
+                        elif pattern == 'noise':
+                            val = ((c * 2246822519) ^ (r * 3266489917) ^ (f * 668265263)) & mask
+                        else:
+                            val = (c * 13 + r * 5 + f * 7 + 200) & mask
                     else:
-                        val = mask - ((c * 13 + r * 5 + f * 7 + 200) & mask)
+                        if pattern == 'checker':
+                            val = mask - (((c + r + f) & 1) * 48 +
+                                          ((c * 13 + r * 5 + f * 7) & 31) + 20)
+                        elif pattern == 'noise':
+                            val = ((c * 3266489917) ^ (r * 668265263) ^ (f * 2246822519)) & mask
+                        else:
+                            val = mask - ((c * 13 + r * 5 + f * 7 + 200) & mask)
                     if bd > 8:
                         body.append(val & 0xFF)
                         body.append((val >> 8) & 0xFF)
@@ -92,9 +115,10 @@ def run(cmd, log):
     return p.returncode
 
 
-def case(out_dir, cli, ffmpeg, fmt, w, h, n, lossless, gop, tiles, filters, qp, tag):
+def case(out_dir, cli, ffmpeg, fmt, w, h, n, lossless, gop, tiles, filters, qp, tag,
+         pattern='ramp'):
     y4m = out_dir / (tag + '.y4m')
-    pix, srcraw = make_y4m(w, h, n, y4m, fmt)
+    pix, srcraw = make_y4m(w, h, n, y4m, fmt, pattern)
     obu = out_dir / (tag + '.obu')
     rec = out_dir / (tag + '_rec.raw')
     dec = out_dir / (tag + '_dec.raw')
@@ -171,6 +195,7 @@ def main():
     ap.add_argument('--gop', default='')
     ap.add_argument('--frames', type=int, default=1)
     ap.add_argument('--qp', type=int, default=100)
+    ap.add_argument('--pattern', default='ramp', choices=['ramp', 'checker', 'noise'])
     args = ap.parse_args()
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -198,8 +223,10 @@ def main():
                 fset = 'full' if args.filters else args.filter_set
                 tag = '%s_%dx%d_%s%s' % (fmt, w, h, 'll' if lossless else 'q%d' % args.qp,
                                          ('_' + fset) if fset != 'none' else '')
+                if args.pattern != 'ramp':
+                    tag += '_' + args.pattern
                 ok = case(out_dir, args.cli, args.ffmpeg, fmt, w, h, args.frames, lossless,
-                          args.gop, args.tiles or None, fset, args.qp, tag)
+                          args.gop, args.tiles or None, fset, args.qp, tag, args.pattern)
                 total += 1
                 if not ok:
                     failed += 1

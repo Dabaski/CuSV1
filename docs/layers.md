@@ -8139,6 +8139,17 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   assertions; probe_8bit_chroma_rerank.py 10 old-vs-new cases all dec ==
   recon with 6 stream differences; HBD cases unchanged vs 6a6fd23;
   probe_ldp_hbd_chroma.py and probe_12bit_ldp.py ALL_OK.
+- Bounded size-matrix proof, part 3: searched low-delay P surface
+  (2026-12-31): tools/probe_size_matrix.py gained
+  `--pattern ramp|checker|noise` (default ramp byte-identical) and the
+  instrument re-baselined the searched low-delay P code over all 12
+  format/depth combinations with FFmpeg/libdav1d and libaom-av1: 20
+  64-multiple shapes up to 384x384 lossless/q100 full chain (480); --qp
+  50 and --qp 180 on 4 shapes (96 each); 8 frames gop 4 (96) and gop 3
+  (48); 4 frames gop 8 (48); multi-tile 2x2/3x2/4x4 (24 each); checker
+  and noise patterns (96 each) - 1,128 new cases, 0 failures, 543.1 s;
+  cumulative bounded matrix 14,808 cases, 0 failures. No encoder/CLI
+  code changed.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

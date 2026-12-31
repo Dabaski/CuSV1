@@ -53,7 +53,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 3, slice 1): the zero-MV LAST leaf for 4:4:4/4:2:2 low-delay P is replaced by a searched P leaf for 8-bit and HBD (10/12-bit). The l19 inter prediction adapter now predicts chroma at the format's real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1 unchanged), and both 4:4:4/4:2:2 emitters (encodeFrameInterZeroMvChromaQ / encodeFrameInterZeroMvChromaHbd10Q) take an optional searched ClBlk + prediction callback: they predict at the searched mode/MV on the real 4:4:4/4:2:2 planes and emit the searched inter leaf symbols (mode, MV, predmv, DRL) with the residual chain unchanged. The low-delay P driver runs the real 64x64 inter decision (decideInterBlock64) for 8-bit on the real luma tile plus a 4:2:0 chroma proxy downsampled from the real 4:4:4/4:2:2 chroma, and for HBD on an 8-bit downshifted luma + proxy decision, then emits the searched leaf with real-format prediction/residual; restoration pass-2 uses the stored searched decisions. NAMED DEVIATION: the decision's chroma geometry (and HBD's decision bit depth) remains a 4:2:0/8-bit proxy; prediction and residual coding use the real formats at the searched MV.
 2026-12-31 update (steering item 3, slice 2): the 10/12-bit 4:4:4/4:2:2 low-delay P decision now runs the real-plane HBD re-rank instead of keeping only the 8-bit-downshifted proxy decision. InterHbdRerankInput gains chroma444/chroma422; HBD prediction uses the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); prediction SSE covers every real chroma sample; lossy scoring transforms/quantizes/inverse-reconstructs and coefficient-rate-estimates each TX_32X32 chroma TU (four for 4:4:4, two for 4:2:2, one for 4:2:0); and the 10/12-bit 4:4:4/4:2:2 driver branch calls chooseInterHbdCandidate on the real uint16 planes after the proxy decision, replacing the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner. NAMED DEVIATION: the candidate set still comes from the 8-bit downshifted 4:2:0-proxy decision, and 8-bit 4:4:4/4:2:2 still uses the proxy decision without a real-plane re-rank.
 2026-12-31 update (steering item 3, slice 3): 8-bit 4:4:4/4:2:2 low-delay P now runs the real-plane 8-bit re-rank after the 4:2:0-proxy decision. InterRerankInput / InterRerankResult and chooseInterCandidate re-evaluate every simple single-reference trace candidate on the real 8-bit planes: prediction through the l19 adapter at the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); lossless qindex == 0 scores the real-plane prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32 token domain via quantizeFp64x64Token, TX_32X32 chroma DCT_DCT TUs: four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, via quantizeFp32x32; inverse transform on the prediction for the reconstruction SSE; txbEstimateCoeffBits coefficient bits; rate = fastLumaRate + coeff bits) with cost RDCOST(full_lambda_md[0], rate, dist). The 8-bit driver branch calls chooseInterCandidate on the real luma/chroma planes after decideInterBlock64 and replaces the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner (tileDecisions updated so restoration pass-2 uses it). NAMED DEVIATION: the candidate set still comes from the 4:2:0-proxy decision, and the lossless re-rank keeps the trace's totalRate (proxy chroma rate).
-2026-12-31 latest measured: full Release CTest 25/25 in 269.70 s; full Debug ASan CTest 25/25 in 1090.10 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 44/44 cases, 186,282 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 4, proof-matrix part 3): the bounded decoder-verified matrix is re-baselined on the searched low-delay P code and extended by 1,128 new cases: low-delay P over all 12 format/depth combinations at 20 64-multiple shapes up to 384x384 (lossless + q100, 4 frames gop 4, full chain, 480 cases), mid/high qp (`--qp 50` and `--qp 180`, 4 shapes, 96 cases each: 48 lossy at that qp plus 48 repeated lossless), 8-frame gop 4 (96) and gop 3 (48), 4-frame gop 8 (48), multi-tile `--tiles 2x2`/`3x2`/`4x4` (24 each), and checker / noise content patterns (96 each). All passed with 0 failures (decoded raw == encoder recon from FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy recon != source, matching byte length); cumulative bounded matrix 13,680 + 1,128 = 14,808 cases. `tools/probe_size_matrix.py` gains `--pattern ramp|checker|noise` (default `ramp` is byte-identical to the pattern earlier runs used; no encoder or CLI code changed in this slice).
+2026-12-31 latest measured: full Release CTest 25/25 in 269.70 s; full Debug ASan CTest 25/25 in 1090.10 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 44/44 cases, 186,282 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 14,808 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2312,3 +2313,56 @@ decision geometry remains open.
 - Evidence files: `build/n2_ref_probe/red_8bit_chroma_rerank_build.log`,
   `build/n2_ref_probe/l19_after_8bit_rerank.log`,
   `build/n2_ref_probe/probe_8bit_chroma_rerank.log`.
+
+### Bounded size-matrix proof, part 3: searched low-delay P surface (2026-12-31)
+
+The same committed instrument (`tools/probe_size_matrix.py`, extended with
+`--pattern`) was re-run on the current HEAD, which carries the searched
+4:4:4/4:2:2 low-delay P leaf and the real-plane 8-bit / HBD candidate re-rank
+(2026-12-31 slices). All cases below passed (0 failures; decoded raw == encoder
+recon from FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy
+recon != source, matching byte length):
+
+| Matrix | Formats | Shapes / frames / flags | Cases | Time |
+|---|---|---|---|---|
+| Low-delay P searched surface, lossless + q100 full chain, gop 4 | all 12 | 20 64-multiple shapes (64x64, 128x64, 64x128, 128x128, 192x64, 64x192, 192x128, 128x192, 192x192, 256x128, 128x256, 256x192, 192x256, 256x256, 320x192, 192x320, 320x256, 384x256, 256x384, 384x384), 4 frames | 480 | 259.0 s |
+| Low-delay P mid-qp full chain, gop 4, `--qp 50` | all 12 | 64x64, 128x128, 192x128, 256x256, 4 frames (48 lossy qp50 + 48 repeated lossless) | 96 | 37.8 s |
+| Low-delay P high-qp full chain, gop 4, `--qp 180` | all 12 | same 4 shapes, 4 frames (48 lossy qp180 + 48 repeated lossless) | 96 | 37.4 s |
+| Low-delay P, 8 frames gop 4, lossless + q100 full chain | all 12 | 64x64, 128x128, 192x128, 256x256 | 96 | 60.6 s |
+| Low-delay P, 8 frames gop 3, lossless + q100 full chain | all 12 | 64x64, 128x128 | 48 | 16.1 s |
+| Low-delay P, 4 frames gop 8, lossless + q100 full chain | all 12 | 128x128, 192x128 | 48 | 15.9 s |
+| Low-delay P multi-tile, 4 frames gop 4, lossless + q100 full chain, `--tiles 2x2` | all 12 | 128x128 | 24 | 7.6 s |
+| Low-delay P multi-tile, `--tiles 3x2` | all 12 | 192x128 | 24 | 8.4 s |
+| Low-delay P multi-tile, `--tiles 4x4` | all 12 | 256x256 | 24 | 17.0 s |
+| Low-delay P checker-pattern full chain, gop 4, lossless + q100 (`--pattern checker`) | all 12 | 64x64, 128x128, 192x128, 256x256, 4 frames | 96 | 38.9 s |
+| Low-delay P noise-pattern full chain, gop 4, lossless + q100 (`--pattern noise`) | all 12 | same 4 shapes, 4 frames | 96 | 43.5 s |
+| **Part 3 total** | | | **1,128** | **543.1 s** |
+
+Cumulative bounded matrix (part 1 + part 2 + part 3): **14,808 cases, 0 failures**.
+
+Notes and updated coverage boundaries:
+
+- This is the first matrix run on the searched low-delay P code: every
+  format/depth combination (4:2:0, monochrome, 4:4:4, 4:2:2 at 8, 10 and 12
+  bits) and every shape is decoded by both FFmpeg/libdav1d and libaom-av1 to
+  the exact encoder recon, lossless recon equals the source, lossy recon
+  differs from the source.
+- Content patterns: `ramp` (default, unchanged pattern), `checker` (moving
+  flat-tile checkerboard plus a linear ramp) and `noise` (deterministic
+  multiply-xor hash texture). The new `--pattern` option is the only change to
+  the committed instrument; the default `ramp` path produces the same bytes as
+  before the option existed (`size3_ramp_sanity.log`).
+- qp coverage for low-delay P is now qp 50, qp 100 and qp 180 plus lossless;
+  multi-tile P coverage is 2x2 (128x128), 3x2 (192x128) and 4x4 (256x256) over
+  all 12 formats; gop coverage is 3, 4 and 8.
+- Still open: exhaustive shape coverage for 264..4096 (P now samples up to
+  384x384; keyframes still sampled by the part-1 thin/4096-extent and
+  large-shape matrices), 4096x4096, single-filter matrices beyond 4 shapes,
+  frame counts beyond 8, and every content pattern for the keyframe matrices.
+- Evidence logs: `build/n2_ref_probe/size3_p_shapes.log`,
+  `build/n2_ref_probe/size3_p_q50.log`, `build/n2_ref_probe/size3_p_q180.log`,
+  `build/n2_ref_probe/size3_p8f_gop4.log`, `build/n2_ref_probe/size3_p8f_gop3.log`,
+  `build/n2_ref_probe/size3_p4f_gop8.log`, `build/n2_ref_probe/size3_p_tiles2x2.log`,
+  `build/n2_ref_probe/size3_p_tiles3x2.log`, `build/n2_ref_probe/size3_p_tiles4x4.log`,
+  `build/n2_ref_probe/size3_p_checker.log`, `build/n2_ref_probe/size3_p_noise.log`,
+  `build/n2_ref_probe/size3_ramp_sanity.log`.
