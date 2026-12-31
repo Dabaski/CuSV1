@@ -8163,6 +8163,27 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   assertions; full l19 46/46 cases, 186,338 assertions;
   probe_lossless_rerank.py 24 old-vs-new lossless cases all src == recon
   == decode with 1 stream difference (C422p12 tiny_move 64x64).
+- 8-bit low-delay P CDEF skip-grid and inter strength fix (2026-12-31):
+  applyCdefToRecon8 gained trailing isKeyFrame (default true) and
+  blockSkip; applyCdefToRecon10 gained trailing isKeyFrame. The
+  low-delay P driver passes its frame-type flag and, for the
+  8-bit path, a per-64x64 skip grid from the emitted tile
+  decisions so computeCdefList drops skipped blocks exactly as
+  decoders do; P frames take the reference inter CDEF formulas
+  (enc_cdef.c:835). Found by proof-matrix part 4 --qp 220: pre-fix
+  CDEF-only diffs 21,551 bytes on 420_8 192x128 and 31,705 on
+  mono_8 128x128; first at mono qp193; keyframes and 10-bit clean.
+  New l6 tests: P5 CDEF-1d (skipped 64x64 block unfiltered, kept
+  block filtered) and P5 CDEF-1e (8-bit inter pick (4,0) at q100;
+  10-bit inter pick (17,13) at q220). Focused 6 cases/39
+  assertions; full l6 576/576 cases, 1,499,070 assertions; full
+  l19 46/46, 186,338; CLI 74/74, 951,267. Bounded size-matrix
+  proof part 4: 1,392 new low-delay P cases, 0 failures
+  (exhaustive 64-multiple shapes 64..384 x 12 formats, 864;
+  single-filter P deblock/CDEF/restoration 96 each; qp 20 and qp
+  220 full chain 96 each; 16-frame gop 4 48), cumulative 16,200
+  cases. Full Release CTest 25/25 in 280.17 s; full Debug ASan
+  CTest 25/25 in 1091.18 s; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

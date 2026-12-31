@@ -36,16 +36,31 @@ int cdefDampingForQp(int qindex);
 // (cStride >= width, chroma subsampling 0/0 in the CDEF driver); trailing
 // chroma422 = true selects half-width/full-height 4:2:2 U/V planes (cStride
 // >= width/2, chroma subsampling 1/0 in the CDEF driver).
+//
+// isKeyFrame selects the strength formulas of svt_pick_cdef_from_qp
+// (enc_cdef.c:835): the keyframe path (default true) is the KEY_FRAME /
+// INTRA_ONLY branch; a low-delay P frame passes false for the inter branch.
+//
+// blockSkip, when non-null, is the per-64x64-block skip flag in tile order
+// (fbr * nhfb + fbc, 1 = every block in that 64x64 area was coded as skip).
+// AV1 CDEF excludes 8x8 units whose four mi cells are all skip
+// (computeCdefList / svt_sb_compute_cdef_list), so a skipped block must be
+// left unfiltered here as well: the frame header carries the skip bits the
+// decoder uses to build the same list. nullptr means every block is coded
+// (the forced keyframe tree default).
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                        int height, int yStride, int cStride, int qindex,
                        std::int32_t strengthOut[2], bool monochrome = false,
-                       bool chroma444 = false, bool chroma422 = false);
+                       bool chroma444 = false, bool chroma422 = false,
+                       bool isKeyFrame = true, const std::uint8_t* blockSkip = nullptr);
 
 // 10-bit twin of applyCdefToRecon8 (uint16_t planes, strides in samples).
+// The HBD low-delay P leaf emits every 64x64 block with skip=0, so there is no
+// skip grid here; isKeyFrame selects the strength formulas as above.
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome = false,
                         bool chroma444 = false, bool chroma422 = false,
-                        int bitDepth = 10);
+                        int bitDepth = 10, bool isKeyFrame = true);
 
 }  // namespace pipeline

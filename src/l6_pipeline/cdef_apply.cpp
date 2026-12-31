@@ -11,6 +11,7 @@
 
 #include <rc_arith.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -31,7 +32,8 @@ std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32
 
 bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
                        int yStride, int cStride, int qindex, std::int32_t strengthOut[2],
-                       bool monochrome, bool chroma444, bool chroma422) {
+                       bool monochrome, bool chroma444, bool chroma422, bool isKeyFrame,
+                       const std::uint8_t* blockSkip) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
@@ -40,12 +42,13 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     if (yStride < width || cStride < cw) return false;
 
     // The reference strength pick: the use_qp_strength path (enc_mode_config.c
-    // case 10). q = acQuantQtx(qindex, 0, 8); the key/intra branch.
+    // case 10). q = acQuantQtx(qindex, 0, 8); the branch follows frame_type
+    // (enc_cdef.c:835): KEY_FRAME/INTRA_ONLY -> intra formulas, P -> inter.
     l10_filters::cdef_driver::PickQpParams pq{};
     pq.baseQIdx = qindex;
     pq.bitDepth = 8;
-    pq.isKeyFrame = true;
-    pq.intraOnly = true;
+    pq.isKeyFrame = isKeyFrame;
+    pq.intraOnly = isKeyFrame;
     pq.isScreenContent = false;
     pq.acQuantQtx = &acQuantQtxImpl;
     std::int32_t predY = 0;
@@ -90,6 +93,21 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     for (std::size_t i = 0; i < miGrid.size(); ++i) {
         miGrid[i].bsize = bsize[i];
         miGrid[i].cdefStrength = 0;
+    }
+    if (blockSkip != nullptr) {
+        // A fully skipped 64x64 block is absent from the decoder's CDEF list;
+        // mark its 16x16 mi cells skip so computeCdefList drops its units.
+        constexpr int kMiTile = 16;
+        for (int fbr = 0; fbr < nvfb; ++fbr) {
+            for (int fbc = 0; fbc < nhfb; ++fbc) {
+                if (!blockSkip[static_cast<std::size_t>(fbr) * nhfb + fbc]) continue;
+                const int r1 = std::min(miRows, (fbr + 1) * kMiTile);
+                const int c1 = std::min(miCols, (fbc + 1) * kMiTile);
+                for (int mr = fbr * kMiTile; mr < r1; ++mr)
+                    for (int mc = fbc * kMiTile; mc < c1; ++mc)
+                        miGrid[static_cast<std::size_t>(mr) * miCols + mc].skip = true;
+            }
+        }
     }
 
     // Scratch at the oracle-tested fixture sizes (test_cdef_driver.cpp
@@ -162,7 +180,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome, bool chroma444,
-                        bool chroma422, int bitDepth) {
+                        bool chroma422, int bitDepth, bool isKeyFrame) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
@@ -173,8 +191,8 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
     l10_filters::cdef_driver::PickQpParams pq{};
     pq.baseQIdx = qindex;
     pq.bitDepth = bitDepth;
-    pq.isKeyFrame = true;
-    pq.intraOnly = true;
+    pq.isKeyFrame = isKeyFrame;
+    pq.intraOnly = isKeyFrame;
     pq.isScreenContent = false;
     pq.acQuantQtx = &acQuantQtxImpl;
     std::int32_t predY = 0;

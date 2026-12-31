@@ -2359,9 +2359,14 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             preFilteredY = fltY;
             preFilteredU = fltU;
             preFilteredV = fltV;
+            std::vector<std::uint8_t> cdefBlockSkip(static_cast<std::size_t>(tileCount), 0);
+            for (int t = 0; t < tileCount; ++t)
+                if (tileDecisions[static_cast<std::size_t>(t)].block_mi.skip)
+                    cdefBlockSkip[static_cast<std::size_t>(t)] = 1;
             if (!pipeline::applyCdefToRecon8(fltY.data(), fltU.data(), fltV.data(), W, H, W, cw,
                                               baseQIdx, frameCdefStrength, false,
-                                              enc->chroma444, enc->chroma422))
+                                              enc->chroma444, enc->chroma422, keyframe,
+                                              cdefBlockSkip.data()))
                 return 0;
         }
         for (int r = 0; r < H; ++r)
@@ -3698,7 +3703,7 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
             if (!pipeline::applyCdefToRecon10(reconY, mono ? nullptr : reconU,
                                               mono ? nullptr : reconV, W, H, W, cw, baseQIdx,
                                               strength, mono, enc->chroma444,
-                                              enc->chroma422, enc->bitDepth))
+                                              enc->chroma422, enc->bitDepth, keyframe))
                 return 0;
             frameCdefStrength[0] = strength[0];
             frameCdefStrength[1] = strength[1];

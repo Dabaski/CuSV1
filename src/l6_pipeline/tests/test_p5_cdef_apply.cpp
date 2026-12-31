@@ -105,3 +105,70 @@ TEST_CASE("P5 CDEF-1c: cdefDampingForQp matches CDEF_DAMPING_FROM_QP boundaries"
     CHECK_EQ(pipeline::cdefDampingForQp(192), 6);
     CHECK_EQ(pipeline::cdefDampingForQp(255), 6);
 }
+
+// P5 CDEF-1d: AV1 CDEF omits 8x8 units whose four mi cells are all skip
+// (computeCdefList / svt_sb_compute_cdef_list). A decoder therefore leaves a
+// skipped 64x64 block untouched, so the encoder-side apply must exclude it
+// too: blockSkip is the per-64x64-block skip flag in tile order.
+TEST_CASE("P5 CDEF-1d: applyCdefToRecon8 excludes skipped 64x64 blocks from the CDEF list") {
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> y, u, v;
+    fillRecon(w, h, &y, &u, &v);
+    const std::vector<std::uint8_t> y0 = y, u0 = u;
+    std::vector<std::uint8_t> blockSkip = {1, 0, 0, 0};
+    std::int32_t strength[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), w, h, w, w / 2, 100, strength,
+                                        false, false, false, true, blockSkip.data()));
+    std::size_t skippedY = 0, keptY = 0, skippedU = 0;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c)
+            if (y[(std::size_t)r * w + c] != y0[(std::size_t)r * w + c]) ++skippedY;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 64; c < 128; ++c)
+            if (y[(std::size_t)r * w + c] != y0[(std::size_t)r * w + c]) ++keptY;
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c)
+            if (u[(std::size_t)r * (w / 2) + c] != u0[(std::size_t)r * (w / 2) + c]) ++skippedU;
+    CHECK(skippedY == 0);
+    CHECK(keptY > 0);
+    CHECK(skippedU == 0);
+}
+
+// P5 CDEF-1e: the reference strength pick is frame-type dependent:
+// svt_pick_cdef_from_qp (enc_cdef.c:835) takes the intra formulas only for
+// KEY_FRAME / INTRA_ONLY_FRAME and the inter formulas for a P frame. At
+// qindex 100 the intra pick packs (y, uv) = (4, 4) while the inter pick packs
+// (4, 0) (chroma strength 0).
+TEST_CASE("P5 CDEF-1e: applyCdefToRecon8 uses the inter strength pick for P frames") {
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> y, u, v;
+    fillRecon(w, h, &y, &u, &v);
+    std::int32_t key[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), w, h, w, w / 2, 100, key));
+    CHECK_EQ(key[0], 4);
+    CHECK_EQ(key[1], 4);
+    std::vector<std::uint8_t> y2, u2, v2;
+    fillRecon(w, h, &y2, &u2, &v2);
+    std::int32_t p[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon8(y2.data(), u2.data(), v2.data(), w, h, w, w / 2, 100, p,
+                                        false, false, false, false));
+    CHECK_EQ(p[0], 4);
+    CHECK_EQ(p[1], 0);
+}
+
+TEST_CASE("P5 CDEF-1e: applyCdefToRecon10 picks inter strengths for P frames") {
+    const int w = 64, h = 64;
+    std::vector<std::uint16_t> y((std::size_t)w * h, 0), u(32 * 32, 0), v(32 * 32, 0);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            y[(std::size_t)r * w + c] =
+                static_cast<std::uint16_t>((c * 3 + r * 5 + ((r * 131 + c * 977 + 17) >> 8 & 7) + 64) & 1023);
+    std::int32_t key[2] = {-1, -1}, p[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon10(y.data(), u.data(), v.data(), w, h, w, w / 2, 220, key));
+    CHECK_EQ(key[0], 43);
+    CHECK_EQ(key[1], 7);
+    REQUIRE(pipeline::applyCdefToRecon10(y.data(), u.data(), v.data(), w, h, w, w / 2, 220, p,
+                                         false, false, false, 10, false));
+    CHECK_EQ(p[0], 17);
+    CHECK_EQ(p[1], 13);
+}

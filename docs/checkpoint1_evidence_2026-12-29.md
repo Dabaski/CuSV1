@@ -55,7 +55,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (steering item 3, slice 3): 8-bit 4:4:4/4:2:2 low-delay P now runs the real-plane 8-bit re-rank after the 4:2:0-proxy decision. InterRerankInput / InterRerankResult and chooseInterCandidate re-evaluate every simple single-reference trace candidate on the real 8-bit planes: prediction through the l19 adapter at the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); lossless qindex == 0 scores the real-plane prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32 token domain via quantizeFp64x64Token, TX_32X32 chroma DCT_DCT TUs: four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, via quantizeFp32x32; inverse transform on the prediction for the reconstruction SSE; txbEstimateCoeffBits coefficient bits; rate = fastLumaRate + coeff bits) with cost RDCOST(full_lambda_md[0], rate, dist). The 8-bit driver branch calls chooseInterCandidate on the real luma/chroma planes after decideInterBlock64 and replaces the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner (tileDecisions updated so restoration pass-2 uses it). NAMED DEVIATION: the candidate set still comes from the 4:2:0-proxy decision, and the lossless re-rank keeps the trace's totalRate (proxy chroma rate).
 2026-12-31 update (steering item 4, proof-matrix part 3): the bounded decoder-verified matrix is re-baselined on the searched low-delay P code and extended by 1,128 new cases: low-delay P over all 12 format/depth combinations at 20 64-multiple shapes up to 384x384 (lossless + q100, 4 frames gop 4, full chain, 480 cases), mid/high qp (`--qp 50` and `--qp 180`, 4 shapes, 96 cases each: 48 lossy at that qp plus 48 repeated lossless), 8-frame gop 4 (96) and gop 3 (48), 4-frame gop 8 (48), multi-tile `--tiles 2x2`/`3x2`/`4x4` (24 each), and checker / noise content patterns (96 each). All passed with 0 failures (decoded raw == encoder recon from FFmpeg/libdav1d and libaom-av1, lossless recon == source, lossy recon != source, matching byte length); cumulative bounded matrix 13,680 + 1,128 = 14,808 cases. `tools/probe_size_matrix.py` gains `--pattern ramp|checker|noise` (default `ramp` is byte-identical to the pattern earlier runs used; no encoder or CLI code changed in this slice).
 2026-12-31 update (steering item 3, slice 4): lossless qindex == 0 on 4:4:4/4:2:2 low-delay P no longer scores prediction SSE with the trace candidate's totalRate. Lossless recon is exact (candidate distortion 0), so chooseInterCandidate / chooseInterHbdCandidate now estimate the real-plane 4x4 WHT coefficient bits of every TU: the same levels the lossless inter TU emitter codes (fwht4x4, reference transpose, /4) on the real luma and chroma planes (4:4:4 64x64, 4:2:2 32x64; HBD 10/12-bit residual), estimated with txbEstimateCoeffBits over buildDefaultInterRateTables(qindex 0, allowHighPrecisionMv 1) at TX_4X4. Rate = fastLumaRate + WHT coefficient bits; cost = RDCOST(fullLambda, rate, 0). The trace candidate's totalRate is no longer read by the re-rank. NAMED DEVIATION remaining for item 3: the candidate set still comes from the 4:2:0-proxy decision.
-2026-12-31 latest measured: full Release CTest 25/25 in 259.86 s; full Debug ASan CTest 25/25 in 1079.64 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 46/46 cases, 186,338 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 14,808 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 4, proof-matrix part 4 + 8-bit low-delay P CDEF fidelity fix): the bounded decoder-verified matrix gains 1,392 low-delay P cases (details below): exhaustive 64-multiple shapes 64..384 (36 shapes) x all 12 formats x lossless/q100 4 frames gop 4 full chain (864), single-filter P matrices for deblock, CDEF and restoration on 4 shapes x all 12 formats (96 each), `--qp 20` and `--qp 220` full chain (96 each), and 16-frame gop 4 full chain on 2 shapes x 12 formats (48); 1,392 cases, 0 failures after the fix below, cumulative bounded matrix 14,808 + 1,392 = 16,200 cases. The `--qp 220` run exposed a real 8-bit low-delay P CDEF encoder bug: on a fully skipped 64x64 tile the encoder applied CDEF while the decoder excludes skipped blocks from its CDEF list (the frame header carries the skip bits). applyCdefToRecon8 now takes a per-64x64 `blockSkip` grid built from the driver's emitted tile decisions and marks those 16x16 mi cells skip, so computeCdefList drops the same units as the decoder; P frames also now take the reference inter strength formulas (svt_pick_cdef_from_qp, enc_cdef.c:835) instead of the keyframe branch: applyCdefToRecon8/applyCdefToRecon10 take a trailing isKeyFrame (default true for the keyframe callers) and the low-delay P driver passes its frame-type flag. Pre-fix: 5 of 96 `--qp 220` cases failed decoder equality (420_8 192x128, 420_8 256x256, mono_8 128x128, mono_8 192x128, mono_8 256x256); the CDEF-only mismatch was 21,551 bytes on 420_8 192x128 and 31,705 on mono_8 128x128, absent for keyframes and 10-bit, and first appeared at mono qp193 (2,912 bytes). Re-running the part-3 matrices (936 cases inside the existing baseline) on the fixed code also gave 0 failures. Full Release CTest 25/25 in 280.17 s; full Debug ASan CTest 25/25 in 1091.18 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+2026-12-31 latest measured: full Release CTest 25/25 in 280.17 s; full Debug ASan CTest 25/25 in 1091.18 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 46/46 cases, 186,338 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions; full l6 pipeline suite 576/576 cases, 1,499,070 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2430,3 +2431,140 @@ NAMED DEVIATION (remaining for item 3): the candidate set still comes from the
   `build/n2_ref_probe/l19_after_lossless_rate.log`,
   `build/n2_ref_probe/probe_lossless_rerank.log`,
   `build/n2_ref_probe/probes_after_lossless_rate.log`.
+
+
+## Bounded size-matrix proof, part 4: exhaustive low-delay P shapes, single P filters, qp extremes, 16-frame P; 8-bit low-delay P CDEF fidelity fix (2026-12-31)
+
+Part 4 of the bounded decoder-verified size matrix ran on the searched low-delay
+P code. Every case requires decoded raw == encoder recon from FFmpeg/libdav1d
+and libaom-av1, lossless recon == source, lossy recon != source and matching
+byte length:
+
+| Matrix | Formats | Shapes / frames / flags | Cases | Time |
+|---|---|---|---|---|
+| Low-delay P exhaustive 64-multiple shapes 64..384 (36 shapes, 6x6 grid), lossless + q100 full chain, gop 4 | all 12 | 36 shapes, 4 frames | 864 | 553.1 s |
+| Low-delay P single filter `--filter-set deblock`, gop 4 | all 12 | 64x64, 128x128, 192x128, 256x256, 4 frames | 96 | 30.5 s |
+| Low-delay P single filter `--filter-set cdef`, gop 4 | all 12 | same 4 shapes, 4 frames | 96 | 31.0 s |
+| Low-delay P single filter `--filter-set restoration`, gop 4 | all 12 | same 4 shapes, 4 frames | 96 | 39.5 s |
+| Low-delay P `--qp 20` full chain, gop 4 | all 12 | same 4 shapes, 4 frames (48 lossy qp20 + 48 repeated lossless) | 96 | 39.9 s |
+| Low-delay P `--qp 220` full chain, gop 4 | all 12 | same 4 shapes, 4 frames (48 lossy qp220 + 48 repeated lossless) | 96 | 39.6 s |
+| Low-delay P 16 frames gop 4, lossless + q100 full chain | all 12 | 64x64, 128x128 | 48 | 26.9 s |
+| **Part 4 total** | | | **1,392** | **760.5 s** |
+
+Cumulative bounded matrix (part 1 + part 2 + part 3 + part 4): **16,200 cases,
+0 failures**. The part-3 matrices (936 cases inside the existing baseline) were
+re-run after the CDEF fix and also passed with 0 failures
+(`build/n2_ref_probe/size3_all_fix.log`).
+
+### The bug the `--qp 220` matrix found
+
+The first part-4 run failed 5 of the 96 `--qp 220` cases: `420_8_192x128`,
+`420_8_256x256`, `mono_8_128x128`, `mono_8_192x128` and `mono_8_256x256`
+(`size4_p_q220_before_fix.log`; encoder, decoder and libaom all exit 0, decoded
+raw == encoder recon false, both decoders agreed with each other). Isolation
+(`q220_diag.log`, `q220_sweep.log`, `q220_locate2.log`):
+
+- Only 8-bit low-delay P with `--cdef` diverged; `--deblock` alone,
+  `--restoration` alone and no filters matched. 10-bit (HBD) matched at qp220.
+- 420_8 192x128 qp220 `--cdef`: 21,551 diff bytes in frames 1-3 (Y/U/V);
+  mono_8 128x128 qp220 `--cdef`: 31,705 in frames 1-3 (Y); 10-bit 192x128
+  qp220 `--cdef`: 0.
+- qindex sweep: 420_8 192x128 `--cdef` matched at qp 20/100/150/180/190/191/
+  192/193/200 and diverged at qp 220 (21,551) and qp 255 (81,088); mono_8
+  128x128 matched through qp 192 and diverged at qp 193 (2,912), qp 220
+  (31,705) and qp 255; single-frame keyframes matched at qp 180/192/220/255.
+- The diverging region was always whole 64x64 blocks (about 3,000 of 4,096
+  luma pixels per block), e.g. 420_8 128x128 qp220 frame 2 fb(0,0) Y 3,144 /
+  U 638 / V 649; mono_8 qp193 frame 3 fb(0,0) Y 2,912.
+
+A temporary env-gated dump of the pre-CDEF and post-CDEF recon
+(`q220_dbg_prepost.log`) pinned the cause: in 420_8 128x128 qp220 frame 2
+fb(0,0), decoder output == pre-CDEF recon exactly (0 differing bytes) while
+post-CDEF recon differed from the decoder in those 3,144 bytes. The decoder
+had not filtered that 64x64 block at all.
+
+Root cause: AV1 CDEF omits 8x8 units whose four mi cells are all `skip`
+(`computeCdefList` / `svt_sb_compute_cdef_list`). At high qindex a low-delay P
+tile can be coded as a whole-block skip (the tile data carries `skip=1`), so
+decoders leave it untouched; the encoder glue built its CDEF mi-grid with
+`skip = false` everywhere and filtered the skipped block anyway. A second
+fidelity gap in the same glue: the P-frame strength pick was hardcoded to the
+keyframe/intra branch of `svt_pick_cdef_from_qp` (enc_cdef.c:835); the
+reference uses the inter formulas for a P frame.
+
+Fix:
+
+- `src/l6_pipeline/cdef_apply.h/.cpp`: `applyCdefToRecon8` gains trailing
+  `bool isKeyFrame = true` and `const std::uint8_t* blockSkip = nullptr`;
+  `applyCdefToRecon10` gains trailing `bool isKeyFrame = true`. The strength
+  pick sets `pq.isKeyFrame = isKeyFrame; pq.intraOnly = isKeyFrame`, so
+  keyframe callers keep the intra formulas and low-delay P passes `false` for
+  the reference inter formulas. When `blockSkip` is non-null, a set flag
+  marks the 16x16 mi cells of that 64x64 block as skip so `computeCdefList`
+  drops its units exactly as the decoder does (and neighbouring blocks do not
+  treat the skipped block as a filtered halo).
+- `src/l19_encoder/forced_inter_driver.cpp`: the 8-bit multi-tile low-delay P
+  path builds `cdefBlockSkip` from the emitted tile decisions
+  (`tileDecisions[t].block_mi.skip`) and passes `keyframe` plus that grid to
+  `applyCdefToRecon8`; the 10-bit path passes `keyframe` to
+  `applyCdefToRecon10` (the HBD leaf emits every 64x64 block with skip=0, so
+  the all-not-skip grid is correct there).
+- `src/l6_pipeline/tests/test_p5_cdef_apply.cpp`: three new tests:
+  "P5 CDEF-1d: applyCdefToRecon8 excludes skipped 64x64 blocks from the CDEF
+  list" (top-left 64x64 flagged skip stays byte-identical in Y and its 32x32
+  chroma block stays byte-identical; the kept block is filtered), and the two
+  "P5 CDEF-1e" tests: `applyCdefToRecon8` at q100 returns the inter pack
+  (y, uv) = (4, 0) for a P frame versus the keyframe (4, 4), and
+  `applyCdefToRecon10` at q220 returns inter (17, 13) for a P frame versus
+  keyframe (43, 7).
+
+- RED: the new tests failed to compile on the pre-implementation signature:
+  `test_p5_cdef_apply.cpp(120,5): error C2660:
+  'pipeline::applyCdefToRecon8': function does not take 14 arguments` and
+  `test_p5_cdef_apply.cpp(153,5): error C2660: ... does not take 13 arguments`
+  (`build/n2_ref_probe/red_cdef_skip_build.log`). The behavioral RED is the
+  pre-fix matrix failure above.
+- GREEN:
+  - Focused l6 CDEF-apply tests: 6 cases / 39 assertions
+    (`green_cdef_skip_l6.log`); full l6 suite 576/576 cases, 1,499,070
+    assertions (`l6_after_cdef_fix.log`); full l19 46/46 cases, 186,338
+    assertions (`l19_after_cdef_fix.log`); full CLI 74/74 cases, 951,267
+    assertions (`cli_after_cdef_fix.log`).
+  - `size4_p_q220` rerun: 96 cases, 0 failures (`size4_q220_fix.log`);
+    `q220_sweep_after_fix.py`: 30 cases, 0 failures (`q220_sweep_after_fix.log`)
+    - 420_8 192x128 `--cdef` at qp 20/100/150/180/192/193/200/220/255, mono_8
+    128x128 `--cdef` at qp 180/191/192/193/220/255, single-frame keyframes at
+    qp 180/192/220 (420_8) and 220/255 (mono_8), 8-bit 4:4:4/4:2:2 64x64
+    `--cdef` and 128x128 full chain at qp 220, and 10-bit 4:4:4/4:2:2 64x64
+    `--cdef` and 128x128 full chain at qp 220, all enc=0 dec=0 diff=0.
+  - Part-4 full rerun: 1,392 cases, 0 failures (`size4_all_fix.log`); part-3
+    rerun: 936 cases, 0 failures (`size3_all_fix.log`).
+  - `probes_after_cdef_fix.log`: `probe_8bit_chroma_rerank.py` 10 cases ALL_OK
+    (10 stream differences vs the pre-fix CLI, up from 6: the P-frame inter
+    strength pick changes the CDEF strengths in the filtered cases);
+    `probe_hbd_chroma_rerank.py` 8 cases ALL_OK (3 stream differences vs the
+    pre-fix CLI, up from 0, same reason); `probe_ldp_hbd_chroma.py` ALL_OK;
+    `probe_12bit_ldp.py` ALL_OK; `probe_lossless_rerank.py` 24 cases ALL_OK
+    (1 stream difference, unchanged).
+  - Full Release CTest 25/25 in 280.17 s (`ctest_release_cdef_fix.log`); full
+    Debug ASan CTest 25/25 in 1091.18 s (`ctest_asan_cdef_fix.log`); GATE
+    unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0 (`fate_cdef_fix.log`).
+- Evidence files: `build/n2_ref_probe/red_cdef_skip_build.log`,
+  `build/n2_ref_probe/size4_p_q220_before_fix.log`,
+  `build/n2_ref_probe/q220_diag.log`, `build/n2_ref_probe/q220_sweep.log`,
+  `build/n2_ref_probe/q220_locate2.log`,
+  `build/n2_ref_probe/q220_dbg_prepost.log`,
+  `build/n2_ref_probe/q220_sweep_after_fix.log`,
+  `build/n2_ref_probe/size4_q220_fix.log`, `build/n2_ref_probe/size4_all_fix.log`,
+  `build/n2_ref_probe/size3_all_fix.log`.
+
+Updated coverage boundaries: low-delay P shapes are now exhaustive for every
+64-multiple shape 64..384 (36 shapes); single-filter P matrices cover 4 shapes
+and all 12 formats; qp coverage is now qp 20/50/100/180/220 in the matrix (qp
+255 covered by the sweep on 420_8 192x128 and mono_8 128x128); frame counts go
+up to 16 for low-delay P. Still open: exhaustive shape coverage beyond 384 for
+P and beyond the part-1/2 keyframe bounds, 4096x4096, every content pattern for
+the keyframe matrices, and the HBD full-RD decision/proxy-candidate-set gaps
+listed above.

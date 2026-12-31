@@ -175,6 +175,7 @@ this inventory:
 - fdct32N2 stage-2 loop-schedule parity: fixed in this work session
   (uncommitted working-tree change, verified against compiled vendor; see
   `docs/project_status.md`).
+- Low-delay P CDEF fidelity (2026-12-31): the 8-bit low-delay P path now excludes skipped 64x64 blocks from its CDEF list (per-64x64 skip grid from the emitted tile decisions) and P frames use the reference inter CDEF strength formulas (svt_pick_cdef_from_qp, enc_cdef.c:835). Before the fix, fully skipped tiles were filtered by the encoder while decoders skipped them, failing decoder equality at high qindex (mono qp193+, 420_8 qp220+); the same strength-pick gap was present on 10-bit P frames and is fixed by the trailing isKeyFrame on applyCdefToRecon10.
 
 ## Known open behavior limits still relevant to checkpoint 4
 
