@@ -3395,3 +3395,95 @@ TEST_CASE("P4-12n: HBD low-delay P carries frame-level GM at the global MV") {
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12o: with the P4-12m ref-MV stack fill in place, TRANSLATION GM is no
+// longer limited to the power-of-two tile grids. The earlier 192x128/128x256/
+// 64x128/320x192/384x256 mismatches came from NEARESTMV candidates whose
+// encoder MV was (0,0) while the decoder filled the empty slot with the
+// global MV. 192x128 (3x2 tiles) translated noise must now carry the model
+// and choose at the global MV, for 8-bit 4:2:0, 10-bit 4:2:0 and 8-bit 4:4:4.
+TEST_CASE("P4-12o: translation GM on non-power-of-two tile grids (192x128, 3x2)") {
+    const int W = 192, H = 128;
+    for (int kind = 0; kind < 3; ++kind) {
+        const bool hbd = (kind == 1);
+        const bool is444 = (kind == 2);
+        const int cw = is444 ? W : W / 2;
+        const int ch = is444 ? H : H / 2;
+        const int sh = hbd ? 2 : 0;
+        std::vector<std::uint16_t> f0Y((std::size_t)W * H), f1Y((std::size_t)W * H);
+        std::vector<std::uint16_t> f0U((std::size_t)cw * ch), f1U((std::size_t)cw * ch);
+        std::vector<std::uint16_t> f0V((std::size_t)cw * ch), f1V((std::size_t)cw * ch);
+        std::uint32_t s = 314159u + (std::uint32_t)kind * 17u;
+        for (int i = 0; i < W * H; ++i) {
+            s = s * 1664525u + 1013904223u;
+            f0Y[(std::size_t)i] = (std::uint16_t)(hbd ? (s >> 22) : ((s >> 24) << sh));
+        }
+        for (int i = 0; i < cw * ch; ++i) {
+            s = s * 1664525u + 1013904223u;
+            f0U[(std::size_t)i] = (std::uint16_t)(hbd ? (s >> 22) : ((s >> 24) << sh));
+            s = s * 1664525u + 1013904223u;
+            f0V[(std::size_t)i] = (std::uint16_t)(hbd ? (s >> 22) : ((s >> 24) << sh));
+        }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int sx = (x + 4 < W) ? x + 4 : W - 1;
+                const int sy = (y + 2 < H) ? y + 2 : H - 1;
+                f1Y[(std::size_t)y * W + x] = f0Y[(std::size_t)sy * W + sx];
+            }
+        const int cdx = is444 ? 4 : 2;
+        const int cdy = is444 ? 2 : 1;
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                const int sx = (x + cdx < cw) ? x + cdx : cw - 1;
+                const int sy = (y + cdy < ch) ? y + cdy : ch - 1;
+                f1U[(std::size_t)y * cw + x] = f0U[(std::size_t)sy * cw + sx];
+                f1V[(std::size_t)y * cw + x] = f0V[(std::size_t)sy * cw + sx];
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, hbd, false, false, is444, false, 10);
+        CAPTURE(kind);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        if (!hbd) {
+            pixels::Plane p0Y(W, H, 8), p0U(cw, ch, 8), p0V(cw, ch, 8);
+            pixels::Plane p1Y(W, H, 8), p1U(cw, ch, 8), p1V(cw, ch, 8);
+            pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    p0Y.at(x, y) = (std::uint8_t)f0Y[(std::size_t)y * W + x];
+                    p1Y.at(x, y) = (std::uint8_t)f1Y[(std::size_t)y * W + x];
+                }
+            for (int y = 0; y < ch; ++y)
+                for (int x = 0; x < cw; ++x) {
+                    p0U.at(x, y) = (std::uint8_t)f0U[(std::size_t)y * cw + x];
+                    p1U.at(x, y) = (std::uint8_t)f1U[(std::size_t)y * cw + x];
+                    p0V.at(x, y) = (std::uint8_t)f0V[(std::size_t)y * cw + x];
+                    p1V.at(x, y) = (std::uint8_t)f1V[(std::size_t)y * cw + x];
+                }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, p0Y, p0U, p0V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU,
+                        &rV, &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, p1Y, p1U, p1V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU,
+                        &rV, &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        } else {
+            std::vector<std::uint16_t> rY((std::size_t)W * H, 0), rU((std::size_t)cw * ch, 0),
+                rV((std::size_t)cw * ch, 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, f0Y.data(), f0U.data(), f0V.data(), dst.data(),
+                        (std::uint32_t)dst.size(), rY.data(), rU.data(), rV.data(), &d0, 100,
+                        33847u, 30.0, W, H, 0) > 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, f1Y.data(), f1U.data(), f1V.data(), dst.data(),
+                        (std::uint32_t)dst.size(), rY.data(), rU.data(), rV.data(), &d1, 100,
+                        33847u, 30.0, W, H, 0) > 0);
+        }
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 1);  // TRANSLATION
+        CHECK((d1.mode == 15 || d1.mode == 13));  // GLOBALMV or NEARESTMV
+        CHECK(d1.mvX == 32);
+        CHECK(d1.mvY == 16);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

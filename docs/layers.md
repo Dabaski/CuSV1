@@ -8668,6 +8668,35 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   matrix reruns 0 failures in isolated output dirs. Full Release
   CTest 25/25 in 282.00 s; full Debug ASan CTest 25/25 in
   1127.85 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- TRANSLATION GM on every low-delay P tile grid (P4-12o) (2026-12-31):
+  the gmGridVerified restriction is removed in lowDelayPEncodeMultiTile
+  (8-bit) and lowDelayPEncodeFrame10 (HBD); the earlier out-of-scope
+  grid mismatches were the P4-12m ref-MV stack bug. RED on a0b701a:
+  l19 P4-12o (192x128 3x2; 8-bit 4:2:0, 10-bit 4:2:0, 8-bit 4:4:4)
+  gmApplied 0 vs 1, gmWmtype 0 vs 1, mode not 15/13;
+  mvY 18 vs 16 (kind 0), 14 vs 16 (kinds 1/2); 24 assertions, 12 failed. GREEN: focused 7 cases/99
+  assertions; full l19 64/64, 186,745; l6 579/579, 1,499,098; l15
+  312/312, 31,611; CLI 79/79, 958,189; probe_ldp_gm.py 14 cases
+  ALL_OK (192x128 10,536 -> 9,792 B, 128x256 14,119 -> 13,091 B,
+  64x128 3,617 -> 3,376 B, 320x192 26,319 -> 24,284 B, 384x256
+  42,031 -> 38,924 B); probe_ldp_gm_444.py 22 cases ALL_OK (4:4:4
+  192x128 142,773 -> 47,416 B, 128x256 170,361 -> 63,183 B, 64x128
+  35,010 -> 15,863 B, restoration 192x128 142,864 -> 47,496 B; 4:2:2
+  192x128 92,649 -> 32,005 B, 128x256 108,798 -> 42,689 B, 64x128
+  22,536 -> 10,761 B, restoration 192x128 92,747 -> 32,079 B);
+  probe_ldp_gm_hbd.py 30 cases ALL_OK (10-bit 4:2:0 192x128 67,609 ->
+  24,440 B, 128x256 80,182 -> 32,536 B, 64x128 16,294 -> 8,204 B,
+  restoration 192x128 67,721 -> 24,522 B; 10-bit 4:4:4 192x128
+  143,430 -> 47,681 B, 128x256 171,314 -> 63,462 B, restoration
+  192x128 143,552 -> 47,799 B; 10-bit 4:2:2 192x128 93,052 ->
+  32,210 B, 128x256 110,408 -> 42,902 B, restoration 192x128 93,203
+  -> 32,313 B); probe_ldp_gm_rest.py 5 cases ALL_OK (192x128
+  10,709 -> 9,963 B); fixed-qp probes ALL_OK; part-3 (936 cases,
+  507.5 s) and part-4 (1,392 cases, 758.8 s) matrix reruns 0
+  failures in isolated output dirs. Full Release CTest 25/25 in
+  282.00 s; full Debug ASan CTest 25/25 in 1131.93 s; GATE
+  unchanged; FATE PASS 32 / FAIL 0. ROTZOOM/AFFINE remain identity
+  (need the frame block origin and full-frame warp window).
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

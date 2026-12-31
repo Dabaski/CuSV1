@@ -2079,20 +2079,18 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     // decoders on 34,259 bytes). Nontranslational models are rejected here
     // and the frame keeps the identity GM until the tile decisions carry the
     // frame block origin (next slice).
-    // Verified grids (P4-12k): 2x2, 4x4, 4x2 and 2x1 tiles (128x128, 256x256,
-    // 256x128, 128x64). Other grids keep the identity model: the translation
-    // probe measured GLOBALMV tile-prediction mismatches on 192x128 (3x2),
-    // 128x256 (2x4), 64x128 (1x2), 320x192 (5x3) and 384x256 (6x4); they stay
-    // byte-identical to the pre-GM streams until the tile-position mismatch is
-    // diagnosed.
-    const bool gmGridVerified = (sbCols == 2 && sbRows == 2) || (sbCols == 4 && sbRows == 4) ||
-                                (sbCols == 4 && sbRows == 2) || (sbCols == 2 && sbRows == 1);
+    // P4-12o: with the P4-12m ref-MV stack fill (empty nearest/near slots take
+    // the global MV, matching the decoder) the earlier out-of-scope grid
+    // mismatches (192x128 3x2, 128x256 2x4, 64x128 1x2, 320x192 5x3, 384x256
+    // 6x4) are gone: every 64x64 tile grid is eligible for the TRANSLATION
+    // model. ROTZOOM/AFFINE still keep the identity model until the tile
+    // decisions carry the frame block origin and a full-frame warp window.
     // P4-12m: the 8-bit 4:4:4/4:2:2 searched leaf carries the same frame-level
     // TRANSLATION model on the verified grids. Its per-tile proxy decision and
     // real-plane re-rank use the preset, and the ref-MV stack fills empty
     // slots with the global MV (gridAmvp), so NEARESTMV/GLOBALMV decisions
     // match the decoder's MV derivation.
-    if (!keyframe && gmGridVerified) {
+    if (!keyframe) {
         std::int64_t totalSad = 0;
         for (int r = 0; r < H; ++r)
             for (int c = 0; c < W; ++c) {
@@ -3250,14 +3248,13 @@ std::uint32_t lowDelayPEncodeFrame10(
     // the previous source, TRANSLATION models only. The per-tile proxy
     // decisions get the fixed model as a preset and the frame header carries
     // the same model for LAST_FRAME. Named deviation: the ME-SAD level gate
-    // uses the zero-motion frame SAD proxy like the 8-bit path; other grids and
-    // ROTZOOM/AFFINE keep the identity model.
-    const bool gmGridVerified = (sbCols == 2 && sbRows == 2) || (sbCols == 4 && sbRows == 4) ||
-                                (sbCols == 4 && sbRows == 2) || (sbCols == 2 && sbRows == 1);
+    // uses the zero-motion frame SAD proxy like the 8-bit path. P4-12o: every
+    // tile grid is eligible for the TRANSLATION model; ROTZOOM/AFFINE keep the
+    // identity model until the tile decisions carry the frame block origin.
     int gmWmtype = 0;
     int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
     pixels::Plane src8Full(W, H, kF1Border);
-    if (gmGridVerified) {
+    {
         const int sh8 = enc->bitDepth - 8;
         for (int r = 0; r < H; ++r)
             for (int c = 0; c < W; ++c)
@@ -4293,7 +4290,7 @@ nullptr : reconU, mono ?
 nullptr : reconV, enc);
     // P4-12n: keep the downshifted source for the next frame's GM estimation
     // and this frame's applied model as the next frame's reference-picture GM.
-    if (gmGridVerified) enc->prevSrcY = src8Full;
+    enc->prevSrcY = src8Full;
     enc->prevGmWmtype = gmWmtype;
     for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
     enc->frameIndex++;
