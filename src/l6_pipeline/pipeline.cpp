@@ -5104,7 +5104,8 @@ static bool encodeHbd10InterLeaf(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst) {
+    const KeyframeRestorationState* rst, int bitDepth) {
+    const int bd = bitDepth;
     if (srcY == nullptr || refY == nullptr || reconY == nullptr ||
         interPredictionFn == nullptr || searchedDecision == nullptr || w == nullptr ||
         fc == nullptr) {
@@ -5154,8 +5155,8 @@ static bool encodeHbd10InterLeaf(
     carrier.coded_area_sb = 64;
     carrier.coded_area_sb_uv = 16;
     carrier.is_16bit = 1;
-    carrier.bit_depth = 10;
-    carrier.encoder_bit_depth = 10;
+    carrier.bit_depth = static_cast<std::uint8_t>(bd);
+    carrier.encoder_bit_depth = static_cast<std::uint8_t>(bd);
     carrier.has_uv = monochrome ?
 0 : 1;
     carrier.sb_size = 64;
@@ -5200,7 +5201,7 @@ static bool encodeHbd10InterLeaf(
             for (int tx = 0; tx < 64; tx += 4)
                 emitHbdLosslessInter4x4TU(srcY, 64, reconY, 64, tx, ty, ty / 4, tx / 4,
                                            entropy::BLOCK_64X64, entropy::COMPONENT_LUMA,
-                                           naY, 16, 16, w, fc, scan4);
+                                           naY, 16, 16, w, fc, scan4, bd);
         if (!monochrome) {
             for (int comp = 0; comp < 2; ++comp) {
                 const std::uint16_t* csrc = comp ?
@@ -5214,7 +5215,7 @@ naV : naU;
                         emitHbdLosslessInter4x4TU(csrc, 32, crecon, 32, tx, ty, ty / 4,
                                                    tx / 4, entropy::BLOCK_32X32,
                                                    entropy::COMPONENT_CHROMA, cna, 8, 8, w, fc,
-                                                   scan4);
+                                                   scan4, bd);
             }
         }
         entropy::odEcStopEncode(w);
@@ -5224,7 +5225,7 @@ naV : naU;
     writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
 
     transforms::QuantTables qt;
-    transforms::buildQuantTablesBd(qindex, 10, qt);
+    transforms::buildQuantTablesBd(qindex, bd, qt);
     std::int16_t scan32[1024];
     transforms::defaultScan32x32(scan32);
 
@@ -5237,7 +5238,7 @@ naV : naU;
     tp.txType = transforms::TxType::DCT_DCT;
     tp.txSize = transforms::TxSize::TX_64X64;
     tp.lossless = 0;
-    tp.bd = 10;
+    tp.bd = bd;
     tp.isHbd = 1;
     tp.eob = 0;
     std::int32_t coeff64[4096] = {0};
@@ -5256,7 +5257,7 @@ naV : naU;
     for (int r = 0; r < 32; ++r)
         for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
     transforms::invTxfm2dAddHb64x64(dq64, blkOut, 64, blkOut, 64,
-                                     transforms::TxType::DCT_DCT, 10);
+                                     transforms::TxType::DCT_DCT, bd);
     std::memcpy(reconY, blkOut, sizeof(blkOut));
 
     if (!monochrome) {
@@ -5276,7 +5277,7 @@ naV : naU;
             ctp.txType = transforms::TxType::DCT_DCT;
             ctp.txSize = transforms::TxSize::TX_32X32;
             ctp.lossless = 0;
-            ctp.bd = 10;
+            ctp.bd = bd;
             ctp.isHbd = 1;
             ctp.eob = 0;
             std::int32_t ccoeff[1024] = {0}, cqc[1024] = {0}, cdq[1024] = {0};
@@ -5290,7 +5291,7 @@ naV : naU;
             std::uint16_t cblk[1024];
             std::memcpy(cblk, crecon, sizeof(cblk));
             transforms::invTxfm2dAddHb32x32(cdq, cblk, 32, cblk, 32,
-                                            transforms::TxType::DCT_DCT, 10);
+                                            transforms::TxType::DCT_DCT, bd);
             std::memcpy(crecon, cblk, sizeof(cblk));
         }
     }
@@ -5602,11 +5603,11 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst) {
+    const KeyframeRestorationState* rst, int bitDepth) {
     (void)encodeHbd10InterLeaf(srcY, srcU, srcV, refY, refStrideY, refU, refStrideU,
                                 refV, refStrideV, reconY, reconU, reconV, qindex, w, fc,
                                 naY, naU, naV, interPredictionFn, searchedDecision,
-                                keepCdfState, monochrome, rst);
+                                keepCdfState, monochrome, rst, bitDepth);
 }
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,

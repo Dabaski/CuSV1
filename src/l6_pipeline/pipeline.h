@@ -477,7 +477,7 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst = nullptr);
+    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10);
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,

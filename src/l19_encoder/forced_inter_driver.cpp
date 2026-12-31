@@ -3123,8 +3123,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
                 pixels::Plane ref8Y(64, 64, 8), ref8U(32, 32, 8), ref8V(32, 32, 8);
-                auto fill8 = [](const std::uint16_t* src, int srcStride, int w, int h,
-                                 pixels::Plane* dst) {
+                auto fill8 = [enc](const std::uint16_t* src, int srcStride, int w, int h,
+                                   pixels::Plane* dst) {
                     for (int y = -8; y < h + 8; ++y) {
                         int sy = y;
                         if (sy < 0) sy = 0;
@@ -3136,7 +3136,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             dst->at(x, y) = src == nullptr
                                 ?
 0
-                                : static_cast<std::uint8_t>(src[sy * srcStride + sx] >> 2);
+                                : static_cast<std::uint8_t>(src[sy * srcStride + sx] >> (enc->bitDepth - 8));
                         }
                     }
                 };
@@ -3242,7 +3242,7 @@ nullptr : srcVT, refYc,
 nullptr : recUT,
                     mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                    &interPredictAdapter, &blk, true, mono);
+                    &interPredictAdapter, &blk, true, mono, nullptr, enc->bitDepth);
                 }
             }
             if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -3565,7 +3565,8 @@ nullptr : srcVT, refYc,
 nullptr : recUT, mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile,
                         &naY, &naU, &naV, &interPredictAdapter,
-                        &tileDecisions[(std::size_t)tileIndex], true, mono, &rstTile);
+                        &tileDecisions[(std::size_t)tileIndex], true, mono, &rstTile,
+                        enc->bitDepth);
                     }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -3601,9 +3602,11 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
 1 : 0;
     sc.chroma444 = enc->chroma444 ? 1 : 0;
     sc.chroma422 = enc->chroma422 ? 1 : 0;
-    // 8/10-bit 4:4:4 uses HIGH profile; 12-bit 4:4:4 and every 4:2:2 use
-    // PROFESSIONAL profile (the only profile admitting 12-bit).
-    sc.profile = (enc->chroma444 && enc->bitDepth != 12) ? 1 : ((enc->chroma444 || enc->chroma422) ? 2 : 0);
+    // 8/10-bit 4:4:4 uses HIGH profile; every 12-bit format and every 4:2:2
+    // use PROFESSIONAL profile (the only profile admitting 12-bit).
+    sc.profile = (enc->bitDepth == 12)
+                     ? 2
+                     : (enc->chroma444 ? 1 : (enc->chroma422 ? 2 : 0));
     sc.frameRate = frameRate;
     sc.enableRestoration = 0;
     if (enc->restoration) sc.enableRestoration = 1;

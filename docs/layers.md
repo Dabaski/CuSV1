@@ -7984,6 +7984,21 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   recon. FFmpeg acceptance includes `y420p12_64x64_lossless.obu`,
   `y420p12_64x64_q100.obu` and `y420p12_full_64x64_q100.obu`. Full CLI
   72/72 cases, 951,119 assertions.
+- 12-bit 4:2:0 low-delay P (2026-12-30): `encodeHbd10InterLeaf` and
+  `encodeFrameInterHbd10Q` take a trailing `bitDepth` (default 10) used
+  for `carrier.bit_depth`/`carrier.encoder_bit_depth`, quant tables, HBD
+  TX_64X64/TX_32X32 transforms and lossless inter WHT. The 4:2:0 branch
+  of `lowDelayPEncodeFrame10` shifts decision planes by
+  `>> (enc->bitDepth - 8)` and passes `enc->bitDepth` to the HBD inter
+  leaf; the low-delay P driver StreamConfig uses PROFESSIONAL profile
+  for 12-bit 4:2:0 (MAIN profile made frame assembly fail with
+  rc=-4). P keeps the named 8-bit-downshifted decision. External probe
+  over 7 cases (4:2:0; 4f/6f/8f gop 4/3; 64x64/128x128/192x128 3x2;
+  lossless and q100 full chain): enc=0 dec=0 aom=0, lossless recon ==
+  source, lossy recon != source, FFmpeg/libdav1d and libaom-av1 decode
+  raw equal to encoder recon. FFmpeg acceptance includes
+  `ldp420p12_lossless_4f.obu` and `ldp420p12_lossy_full_4f.obu`. Full
+  CLI 73/73 cases, 951,158 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

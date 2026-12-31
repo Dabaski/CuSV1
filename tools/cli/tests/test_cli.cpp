@@ -4121,13 +4121,91 @@ TEST_CASE("Checkpoint 1: 12-bit 4:2:0 keyframes") {
     check("420p12 72x64 q100", 72, 64, 1, false, nullptr, false);
     check("420p12 128x128 2f q100 full", 128, 128, 2, false, nullptr, true);
     check("420p12 176x144 q100 full", 176, 144, 1, false, nullptr, true);
-    {
-        // 12-bit 4:2:0 low-delay P is not wired yet.
-        writeFile(in.string(), make420(64, 64, 2, nullptr));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--gop", "4"}),
-                 4);
-    }
+    // 12-bit 4:2:0 low-delay P is covered by the next test case.
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
+// Checkpoint 1: 12-bit 4:2:0 low-delay P (HBD 4:2:0 leaf with the
+// 8-bit-downshifted P decision, deblock/CDEF/restoration chain on 64x64 tile
+// grids, single and multi-tile).
+TEST_CASE("Checkpoint 1: 12-bit 4:2:0 low-delay P") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "ldp12_420.y4m";
+    const std::filesystem::path out = dir / "ldp12_420.obu";
+    const std::filesystem::path rec = dir / "ldp12_420.raw";
+    auto build = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        const int cw = w / 2, ch = h / 2;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y, u, v;
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    appendLe16(&y, static_cast<std::uint16_t>(
+                                       (c * 7 + r * 11 + f * 13 + 64) & 4095));
+            for (int r = 0; r < ch; ++r)
+                for (int c = 0; c < cw; ++c) {
+                    const std::uint16_t uv =
+                        static_cast<std::uint16_t>((c * 13 + r * 5 + f * 7 + 200) & 4095);
+                    appendLe16(&u, uv);
+                    appendLe16(&v, static_cast<std::uint16_t>(4095 - uv));
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C420p12",
+                          ys, us, vs);
+    };
+    auto check = [&](const char* what, int w, int h, int n, bool lossless,
+                     const char* gop, const char* tiles, bool filters) {
+        CAPTURE(what);
+        std::vector<std::uint8_t> raw;
+        writeFile(in.string(), build(w, h, n, &raw));
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o",
+                                         out.string(), "--gop", gop, "--recon",
+                                         rec.string()};
+        if (lossless) {
+            args.push_back("--lossless");
+        } else {
+            args.push_back("--qp");
+            args.push_back("100");
+        }
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        if (filters) {
+            args.push_back("--deblock");
+            args.push_back("--cdef");
+            args.push_back("--restoration");
+        }
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        if (lossless) {
+            CHECK(got == raw);
+        } else {
+            CHECK(got != raw);
+        }
+    };
+    check("420p12 64x64 4f gop4 ll", 64, 64, 4, true, "4", nullptr, false);
+    check("420p12 128x128 4f gop4 ll", 128, 128, 4, true, "4", nullptr, false);
+    check("420p12 64x64 4f gop4 q100", 64, 64, 4, false, "4", nullptr, false);
+    check("420p12 128x128 4f gop4 full", 128, 128, 4, false, "4", nullptr, true);
+    check("420p12 192x128 4f gop4 3x2 full", 192, 128, 4, false, "4", "3x2", true);
+    check("420p12 64x64 6f gop3 full", 64, 64, 6, false, "3", nullptr, true);
     std::filesystem::remove(in);
     std::filesystem::remove(out);
     std::filesystem::remove(rec);

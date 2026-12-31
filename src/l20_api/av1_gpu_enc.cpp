@@ -1607,7 +1607,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     const bool hbd10 = cfg->bit_depth >= 10;
     const bool hbd12 = cfg->bit_depth == 12;
     const bool chroma444 = cfg->chroma == AV1_GPU_CHROMA_444;
-    const bool is422 = cfg->chroma == AV1_GPU_CHROMA_422;
     if (cfg->bit_depth != 8 && cfg->bit_depth != 10 && cfg->bit_depth != 12) {
         createError() = "bit_depth must be 8, 10 or 12";
         return nullptr;
@@ -1615,11 +1614,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (hbd12) {
         if (cfg->chroma == AV1_GPU_CHROMA_MONO) {
             createError() = "12-bit monochrome is not wired yet (12-bit 4:2:0/4:2:2/4:4:4 only)";
-            return nullptr;
-        }
-        if (!chroma444 && !is422 && cfg->gop_size > 1) {
-            createError() =
-                "12-bit 4:2:0 low-delay P is not wired yet (12-bit 4:2:0 keyframes only)";
             return nullptr;
         }
     }
