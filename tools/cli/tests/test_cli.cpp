@@ -3613,11 +3613,12 @@ TEST_CASE("Checkpoint 1: 8x8 partial-edge keyframe leaves (lossless and lossy)")
     std::filesystem::remove(rec);
 }
 
-// Checkpoint 1: 8-bit lossless low-delay P for 4:4:4 and 4:2:2. P frames use
-// zero-MV LAST prediction with 4x4 WHT residual TUs over luma and full-size
-// chroma; keyframes at GOP boundaries use the lossless keyframe tree walk.
-// Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain refused.
-TEST_CASE("Checkpoint 1: 8-bit lossless low-delay P 4:4:4 and 4:2:2") {
+// Checkpoint 1: 8-bit low-delay P for 4:4:4 and 4:2:2. P frames use zero-MV
+// LAST prediction; lossless uses 4x4 WHT residual TUs, lossy uses TX_64X64
+// luma and TX_32X32 chroma TUs with the full filter chain. Keyframes at GOP
+// boundaries use the keyframe tree walk. 10-bit 4:4:4/4:2:2 low-delay P
+// remains refused.
+TEST_CASE("Checkpoint 1: 8-bit low-delay P 4:4:4 and 4:2:2") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in = dir / "ldp_ll_chroma.y4m";
     const std::filesystem::path out = dir / "ldp_ll_chroma.obu";
@@ -3718,6 +3719,34 @@ TEST_CASE("Checkpoint 1: 8-bit lossless low-delay P 4:4:4 and 4:2:2") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw);
     };
+    auto checkLossy = [&](const char* what, const std::vector<std::uint8_t>& y4m,
+                          const std::vector<std::uint8_t>& raw, const char* gop,
+                          const char* tiles, bool filters) {
+        CAPTURE(what);
+        writeFile(in.string(), y4m);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o",
+                                         out.string(), "--qp", "100", "--gop", gop};
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        if (filters) {
+            args.push_back("--deblock");
+            args.push_back("--cdef");
+            args.push_back("--restoration");
+        }
+        args.push_back("--recon");
+        args.push_back(rec.string());
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        CHECK(got != raw);
+    };
     {
         std::vector<std::uint8_t> raw;
         check("444 64x64 4f gop4", make444(64, 64, 4, &raw), raw, "4", nullptr);
@@ -3739,16 +3768,37 @@ TEST_CASE("Checkpoint 1: 8-bit lossless low-delay P 4:4:4 and 4:2:2") {
         check("422 64x64 6f gop3", make422(64, 64, 6, &raw), raw, "3", nullptr);
     }
     {
-        // Refusals: lossy 4:4:4/4:2:2 and 10-bit 4:4:4/4:2:2 low-delay P are
-        // not wired yet.
-        writeFile(in.string(), make444(64, 64, 4, nullptr));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--gop", "4"}),
-                 4);
-        writeFile(in.string(), make422(64, 64, 4, nullptr));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--gop", "4"}),
-                 4);
+        // 8-bit 4:4:4 lossy low-delay P (zero-MV, TX_64X64/TX_32X32 residual).
+        std::vector<std::uint8_t> raw;
+        checkLossy("444 8b q100 64x64 4f gop4", make444(64, 64, 4, &raw), raw, "4",
+                   nullptr, false);
+        raw.clear();
+        checkLossy("444 8b q100 128x128 4f gop4 full", make444(128, 128, 4, &raw), raw,
+                   "4", nullptr, true);
+        raw.clear();
+        checkLossy("444 8b q100 192x128 4f gop4 3x2 full", make444(192, 128, 4, &raw),
+                   raw, "4", "3x2", true);
+        raw.clear();
+        checkLossy("444 8b q100 64x64 6f gop3 full", make444(64, 64, 6, &raw), raw, "3",
+                   nullptr, true);
+    }
+    {
+        // 8-bit 4:2:2 lossy low-delay P (zero-MV, TX_64X64/TX_32X32 residual).
+        std::vector<std::uint8_t> raw;
+        checkLossy("422 8b q100 64x64 4f gop4", make422(64, 64, 4, &raw), raw, "4",
+                   nullptr, false);
+        raw.clear();
+        checkLossy("422 8b q100 128x128 4f gop4 full", make422(128, 128, 4, &raw), raw,
+                   "4", nullptr, true);
+        raw.clear();
+        checkLossy("422 8b q100 192x128 4f gop4 3x2 full", make422(192, 128, 4, &raw),
+                   raw, "4", "3x2", true);
+        raw.clear();
+        checkLossy("422 8b q100 64x64 6f gop3 full", make422(64, 64, 6, &raw), raw, "3",
+                   nullptr, true);
+    }
+    {
+        // Refusals: 10-bit 4:4:4/4:2:2 low-delay P are not wired yet.
         writeFile(in.string(), hbdY4m444p10(64, 64, 4));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
@@ -4926,18 +4976,23 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     REQUIRE(got.size() == raw128.size());
     CHECK(got != raw128);
 // 8-bit lossless 4:4:4 low-delay P is wired (zero-MV, WHT4x4): two frames
-// (keyframe + P) reconstruct the source exactly. Lossy 4:4:4 low-delay P is
-// still refused.
+    // (keyframe + P) reconstruct the source exactly. Lossy 4:4:4 low-delay P is
+    // wired too: its recon differs from the source.
 std::filesystem::remove(out);
 REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
                    "--gop", "4", "--recon", rec.string()}),
            0);
 CHECK(std::filesystem::exists(out));
-REQUIRE(readFile(rec.string(), &got));
-CHECK(got == raw128);
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
-                "--gop", "4"}),
-        4);
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == raw128);
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--gop", "4", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
     // Multi-tile 4:4:4 keyframes (2x1 on 128x128): lossless recon equals the
     // source; lossy recon differs from it.
     std::filesystem::remove(out);
@@ -5632,11 +5687,16 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
     REQUIRE(got.size() == rawPe.size());
     CHECK(got != rawPe);
 }
-// Refusal: 4:2:2 lossy low-delay P is not wired. 72x64 covers the 8x8 edge
-// leaves at both bit depths.
-CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--qp", "100",
-                 "--gop", "4"}),
-             4);
+    // 8-bit lossy 4:2:2 low-delay P is wired (2 frames): recon differs from
+    // the source. 72x64 covers the 8x8 edge leaves at both bit depths.
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                       "--gop", "4", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == raw128.size());
+    CHECK(got != raw128);
     {
         // 72x64 needs 8x8 leaves at the right edge; lossless 4:2:2 covers them.
         const std::filesystem::path inBad = dir / "y422_72x64.y4m";

@@ -1635,13 +1635,14 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (chroma444) {
         // Checkpoint 1: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
         // on the generic grid, single-tile and multi-tile, with deblock, CDEF
-        // and restoration wired on lossy frames. 8-bit lossless low-delay P is
-        // wired (zero-MV LAST prediction + WHT4x4 residual); lossy and 10-bit
-        // 4:4:4 low-delay P are later slices.
-        if (cfg->gop_size > 1 && !(cfg->qp == 0 && cfg->bit_depth == 8)) {
+        // and restoration wired on lossy frames. 8-bit 4:4:4 low-delay P is
+        // wired (zero-MV LAST prediction: lossless WHT4x4 or lossy TX_64X64 /
+        // TX_32X32 residual, full filter chain); 10-bit 4:4:4 low-delay P is a
+        // later slice.
+        if (cfg->gop_size > 1 && cfg->bit_depth != 8) {
             createError() =
-                "4:4:4 low-delay P is wired only for 8-bit lossless (zero-MV); "
-                "lossy 4:4:4 and 10-bit 4:4:4 low-delay P are later slices";
+                "4:4:4 low-delay P is wired only for 8-bit (zero-MV); "
+                "10-bit 4:4:4 low-delay P is a later slice";
             return nullptr;
         }
     }
@@ -1651,13 +1652,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // subsampling 1/0): 64-multiple leaves use a 32x64 chroma block coded
         // as two TX_32X32 TUs, 16x16 leaves use TX_8X16 chroma and 8x8 leaves
         // use TX_4X8 chroma. Deblock, CDEF and restoration are wired on lossy
-        // frames. 8-bit lossless low-delay P is wired (zero-MV LAST prediction
-        // + WHT4x4 residual); lossy and 10-bit 4:2:2 low-delay P are later
-        // slices.
-        if (cfg->gop_size > 1 && !(cfg->qp == 0 && cfg->bit_depth == 8)) {
+        // frames. 8-bit 4:2:2 low-delay P is wired (zero-MV LAST prediction:
+        // lossless WHT4x4 or lossy TX_64X64 / TX_32X32 residual, full filter
+        // chain); 10-bit 4:2:2 low-delay P is a later slice.
+        if (cfg->gop_size > 1 && cfg->bit_depth != 8) {
             createError() =
-                "4:2:2 low-delay P is wired only for 8-bit lossless (zero-MV); "
-                "lossy 4:2:2 and 10-bit 4:2:2 low-delay P are later slices";
+                "4:2:2 low-delay P is wired only for 8-bit (zero-MV); "
+                "10-bit 4:2:2 low-delay P is a later slice";
             return nullptr;
         }
     }

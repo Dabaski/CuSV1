@@ -7867,6 +7867,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   gop4): FFmpeg/libdav1d and libaom-av1 decode raw equal to recon/source.
   FFmpeg acceptance includes `ldp444_lossless_4f.obu` and
   `ldp422_lossless_4f.obu`. Full CLI 69/69 cases, 950,604 assertions.
+- 8-bit lossy low-delay P for 4:4:4 and 4:2:2 (2026-12-30):
+  `encodeFrameInterZeroMvChromaQ` extends the zero-MV leaf to lossy: after
+  the searched/forced leaf plan it writes the TX_MODE_SELECT tx-size symbol,
+  then TX_64X64 DCT_DCT luma on the compacted 32x32 token domain and
+  TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64
+  4:2:2 plane). Keyframes and restoration pass-2 emission call
+  encodeFrameKeyframeGridQ with chroma flags/rstTile; deblock/CDEF chroma
+  flags, restoration subsampling and P-frame deblock decisions follow the
+  chroma format; chroma coefficient buffers are 4096 entries per plane.
+  Fixed in-slice: the missing tx-size symbol (first probe decoded
+  prediction-only) and the too-small 4:4:4 keyframe chroma buffers (heap
+  corruption). External probe over 12 cases (4:4:4/4:2:2, 8-bit; 64x64 4f
+  plain/full, 128x128 4f full, 192x128 4f 3x2 full, 64x64 6f gop3 full,
+  128x128 8f gop4 full): FFmpeg/libdav1d and libaom-av1 decode raw equal to
+  encoder recon. The lossless chroma probe (10 cases) was re-run ALL_OK.
+  FFmpeg acceptance includes `ldp444_lossy_full_4f.obu` and
+  `ldp422_lossy_full_4f.obu`. Full CLI 69/69 cases, 950,670 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -25,9 +25,9 @@
  *     HIGH profile, subsampling 0/0, C444/C444p10 y4m input; deblock, CDEF and
  *     restoration are wired for lossy 4:4:4 keyframes on the generic grid and
  *     on 64-multiple dimensions.
- *     8-bit lossless low-delay P is wired for 4:4:4 (zero-MV LAST prediction,
- *     forced inter leaf symbols, WHT4x4 residual, 64x64 multi-tile grids);
- *     lossy 4:4:4 and 10-bit 4:4:4 low-delay P are not wired yet.
+ *     8-bit low-delay P is wired for 4:4:4 (zero-MV LAST prediction; lossless
+ *     WHT4x4 or lossy TX_64X64/TX_32X32 residual with the full filter chain,
+ *     64x64 multi-tile grids); 10-bit 4:4:4 low-delay P is not wired yet.
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless and lossy keyframes on the generic keyframe grid,
  *     single-tile and multi-tile (single-frame and all-intra multi-frame).
@@ -38,10 +38,10 @@
  *     a 4x8 chroma block coded as one TX_4X8 TU per plane. Deblock, CDEF and
  *     restoration are wired for lossy 4:2:2 on both the 64-multiple and
  *     partial-edge grids. PROFESSIONAL profile, subsampling 1/0, C422/C422p10
- *     y4m input. 8-bit lossless low-delay P is wired for 4:2:2 (zero-MV LAST
- *     prediction, forced inter leaf symbols, WHT4x4 residual, 64x64
- *     multi-tile grids); lossy 4:2:2 and 10-bit 4:2:2 low-delay P are not
- *     wired yet.
+ *     y4m input. 8-bit low-delay P is wired for 4:2:2 (zero-MV LAST
+ *     prediction; lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual with
+ *     the full filter chain, 64x64 multi-tile grids); 10-bit 4:2:2 low-delay
+ *     P is not wired yet.
  *   - Checkpoint 1 partial-edge in-loop filters: CDEF builds the forced
  *     keyframe-tree mi-grid (64x64 roots plus 16x16 and 8x8 leaves) and clamps filter
  *     blocks at the frame edge; restoration uses ceil unit counts and a
@@ -80,9 +80,10 @@
  *     (multi-frame: one TU per sent frame, AGAIN until the flush marker, EOF).
  *     F1 surface: 4:2:0 or monochrome, 8-bit, qp 0..255 (q0 = lossless), any
  *     positive fps, level 0..63, power-of-two grids of 64x64 tiles up to 128
- *     tiles, SPS max within the single-tile limits. 8-bit lossless P frames
- *     are also wired for 4:4:4 and 4:2:2 (zero-MV LAST prediction with 4x4
- *     WHT residual TUs); lossy and 10-bit 4:4:4/4:2:2 low-delay P are refused.
+ *     tiles, SPS max within the single-tile limits. 8-bit 4:4:4/4:2:2 P frames
+ *     are also wired (zero-MV LAST prediction; lossless WHT4x4 or lossy
+ *     TX_64X64/TX_32X32 residual with the full filter chain); 10-bit
+ *     4:4:4/4:2:2 low-delay P are refused.
  *   - P4-4 additive (tile_cols_log2/tile_rows_log2 at the tail): uniform
  *     multi-tile keyframe encoding (reference get_tile_limits / setTileInfo /
  *     write_tile_info / tile group layout). 0/0 keeps the single-tile path

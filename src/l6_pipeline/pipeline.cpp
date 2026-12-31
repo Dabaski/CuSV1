@@ -5299,7 +5299,7 @@ naV : naU;
     return true;
 }
 
-void encodeFrameInterLosslessChromaQ(
+void encodeFrameInterZeroMvChromaQ(
     const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
     const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
     pixels::Plane& reconY, pixels::Plane& reconU, pixels::Plane& reconV,
@@ -5307,8 +5307,9 @@ void encodeFrameInterLosslessChromaQ(
     std::uint16_t* eobsY, std::uint16_t* eobsU, std::uint16_t* eobsV,
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
-    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422) {
-    if (qindex != 0 || w == nullptr || fc == nullptr) return;
+    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
+    const KeyframeRestorationState* rst) {
+    if (w == nullptr || fc == nullptr) return;
     if (srcY.width() != 64 || srcY.height() != 64) return;
     const int cw = chroma444 ? 64 : 32;
     const int ch = (chroma444 || chroma422) ? 64 : 32;
@@ -5330,7 +5331,7 @@ void encodeFrameInterLosslessChromaQ(
     w->allow_update_cdf = 1;
     w->pos = 0;
     // Zero-MV single-reference LAST prediction: the reference tile is copied
-    // into the reconstruction planes; the WHT residual then adds the source.
+    // into the reconstruction planes; the residual then adds the source.
     for (int y = 0; y < 64; ++y)
         for (int x = 0; x < 64; ++x) reconY.at(x, y) = refY.at(x, y);
     for (int y = 0; y < ch; ++y)
@@ -5338,26 +5339,106 @@ void encodeFrameInterLosslessChromaQ(
             reconU.at(x, y) = refU.at(x, y);
             reconV.at(x, y) = refV.at(x, y);
         }
-    writeForcedInterLeafSymbols(w, fc);
-    std::int16_t scan4[16];
+    if (rst != nullptr) {
+        emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
+                                  static_cast<int>(entropy::BLOCK_64X64),
+                                  static_cast<int>(entropy::BLOCK_64X64), w);
+    }
+    // The searched/forced leaf writers carry the same [partition NONE][skip=0]
+    // [is_inter=1][single ref LAST][NEARESTMV] block; use the searched form
+    // with the zero-MV carrier so the bitstream matches the low-delay P path's
+    // TX_MODE_SELECT leaf plan.
+    writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+    if (qindex != 0)
+        writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
+    std::int16_t lscan[1024], scan4[16];
+    transforms::defaultScan32x32(lscan);
     transforms::defaultScan4x4(scan4);
-    for (int ty = 0; ty < 64; ty += 4)
-        for (int tx = 0; tx < 64; tx += 4)
-            emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
-                                   entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
-                                   16, 16, w, fc, qindex, scan4);
-    const entropy::BlockSize cbs =
-        chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
-    const int planeMiCols = cw / 4, planeMiRows = ch / 4;
-    for (int comp = 0; comp < 2; ++comp) {
-        const pixels::Plane& csrc = comp ? srcV : srcU;
-        pixels::Plane& crecon = comp ? reconV : reconU;
-        entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
-        for (int ty = 0; ty < ch; ty += 4)
-            for (int tx = 0; tx < cw; tx += 4)
-                emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4, cbs,
-                                       entropy::COMPONENT_CHROMA, cna, planeMiCols,
-                                       planeMiRows, w, fc, qindex, scan4);
+    if (qindex == 0) {
+        for (int ty = 0; ty < 64; ty += 4)
+            for (int tx = 0; tx < 64; tx += 4)
+                emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
+                                       entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
+                                       16, 16, w, fc, qindex, scan4);
+        const entropy::BlockSize cbs =
+            chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
+        const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? srcV : srcU;
+            pixels::Plane& crecon = comp ? reconV : reconU;
+            entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+            for (int ty = 0; ty < ch; ty += 4)
+                for (int tx = 0; tx < cw; tx += 4)
+                    emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4, cbs,
+                                           entropy::COMPONENT_CHROMA, cna, planeMiCols,
+                                           planeMiRows, w, fc, qindex, scan4);
+        }
+    } else {
+        transforms::QuantTables qt;
+        transforms::buildQuantTables(qindex, qt);
+        // Luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain.
+        std::int16_t lres[4096] = {0};
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                lres[y * 64 + x] =
+                    static_cast<std::int16_t>(srcY.at(x, y) - reconY.at(x, y));
+        std::int32_t cb[4096] = {0}, cbTok[1024] = {0};
+        transforms::fwdTxfm2d64x64(lres, cb, 64, transforms::TxType::DCT_DCT);
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
+        std::int32_t qcTok[1024] = {0}, dqTok[1024] = {0};
+        std::uint16_t eobTok = 0;
+        transforms::quantizeFp64x64Token(cbTok, qt, lscan, qcTok, dqTok, &eobTok);
+        entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
+                                  entropy::BLOCK_64X64, eobTok, 0, 0, 1,
+                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                  entropy::DCT_DCT, qindex, 0, 16, 16);
+        std::int32_t dq64[4096] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+        std::uint8_t lblk[4096] = {0};
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) lblk[y * 64 + x] = reconY.at(x, y);
+        transforms::invTxfm2dAdd64x64(dq64, lblk, 64, transforms::TxType::DCT_DCT);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) reconY.at(x, y) = lblk[y * 64 + x];
+        // Chroma: TX_32X32 DCT_DCT TUs (four per 64x64 4:4:4 plane, two per
+        // 32x64 4:2:2 plane). The zero-MV prediction is already in recon; the
+        // residual is transformed directly with no intra DC prediction.
+        const entropy::BlockSize cbs =
+            chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
+        const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? srcV : srcU;
+            pixels::Plane& crecon = comp ? reconV : reconU;
+            entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+            for (int ty = 0; ty < ch; ty += 32)
+                for (int tx = 0; tx < cw; tx += 32) {
+                    std::int16_t cres[1024] = {0};
+                    for (int y = 0; y < 32; ++y)
+                        for (int x = 0; x < 32; ++x)
+                            cres[y * 32 + x] = static_cast<std::int16_t>(
+                                csrc.at(tx + x, ty + y) - crecon.at(tx + x, ty + y));
+                    std::int32_t cCb[1024] = {0}, cQc[1024] = {0}, cDq[1024] = {0};
+                    std::uint16_t cEob = 0;
+                    transforms::fwdTxfm2d32x32(cres, cCb, 32, transforms::TxType::DCT_DCT);
+                    transforms::quantizeFp32x32(cCb, qt, lscan, cQc, cDq, &cEob);
+                    entropy::writeBlockCoeffs(w, fc, cna, cQc, lscan, entropy::TX_32X32,
+                                              cbs, cEob, ty / 4, tx / 4, 1,
+                                              entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                              entropy::DCT_DCT, qindex, 0, planeMiCols,
+                                              planeMiRows);
+                    std::uint8_t cblk[1024] = {0};
+                    for (int y = 0; y < 32; ++y)
+                        for (int x = 0; x < 32; ++x)
+                            cblk[y * 32 + x] = crecon.at(tx + x, ty + y);
+                    transforms::invTxfm2dAdd32x32(cDq, cblk, 32,
+                                                  transforms::TxType::DCT_DCT);
+                    for (int y = 0; y < 32; ++y)
+                        for (int x = 0; x < 32; ++x)
+                            crecon.at(tx + x, ty + y) = cblk[y * 32 + x];
+                }
+        }
     }
     entropy::odEcStopEncode(w);
     interCdfEndCarryFrame();

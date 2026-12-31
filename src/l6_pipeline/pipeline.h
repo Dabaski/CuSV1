@@ -503,15 +503,19 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const KeyframeRestorationState* rst = nullptr,
                        bool monochrome = false);
 
-// Checkpoint 1: 8-bit lossless low-delay P tile for 4:4:4 / 4:2:2. The
-// predictor is a zero-MV single-reference LAST copy (luma 64x64; chroma
-// 64x64 for 4:4:4 or 32x64 for 4:2:2), followed by the forced inter leaf
-// symbols and ONLY_4X4 WHT residual TUs (luma BLOCK_64X64; chroma
-// BLOCK_64X64 or BLOCK_32X64). The caller restores the carried inter CDFs and
-// passes the tile's carried luma CDF; this function begins and ends the inter
-// CDF frame around the tile. qindex must be 0 (lossless); returns without
-// writing for other qindex or plane-shape mismatches.
-void encodeFrameInterLosslessChromaQ(
+// Checkpoint 1: 8-bit low-delay P tile for 4:4:4 / 4:2:2. The predictor is a
+// zero-MV single-reference LAST copy (luma 64x64; chroma 64x64 for 4:4:4 or
+// 32x64 for 4:2:2), followed by the inter leaf plan (LAST, NEARESTMV, zero MV)
+// and residual
+// coding. qindex 0: ONLY_4X4 WHT TUs (luma BLOCK_64X64; chroma BLOCK_64X64 or
+// BLOCK_32X64). qindex != 0: luma TX_64X64 DCT_DCT and chroma TX_32X32 DCT_DCT
+// TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane). The optional
+// rst state emits the tile's keyframe restoration block before the partition
+// symbol for the restoration pass-2 emission. The caller restores the carried
+// inter CDFs and passes the tile's carried luma CDF; this function begins and
+// ends the inter CDF frame around the tile. Returns without writing on
+// plane-shape mismatches.
+void encodeFrameInterZeroMvChromaQ(
     const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
     const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
     pixels::Plane& reconY, pixels::Plane& reconU, pixels::Plane& reconV,
@@ -519,7 +523,8 @@ void encodeFrameInterLosslessChromaQ(
     std::uint16_t* eobsY, std::uint16_t* eobsU, std::uint16_t* eobsV,
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
-    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422);
+    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
+    const KeyframeRestorationState* rst = nullptr);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

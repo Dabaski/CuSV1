@@ -44,7 +44,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: lossless keyframes now cover every width/height multiple of 8 up to 4096. An incomplete 16x16 node splits into 8x8 leaves (width/height residues 8 or 24 mod 64, and small grids such as 24x24); 8x8 lossless leaves are wired for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and multi-tile, with lossless CFL allowed only for a 4x4 chroma block (the 4:2:0 8x8 luma leaf). Lossy keyframes still require complete 16x16 leaves and refuse geometries needing 8x8 leaves. FFmpeg/libdav1d and libaom-av1 decode every probed lossless stream to the exact encoder recon/source.
 2026-12-30 update: lossy keyframes now also cover the 8x8 partial-edge leaves. 8x8 luma is TX_8X8 DCT_DCT; 8x8 chroma is TX_4X4 (4:2:0), TX_8X8 (4:4:4) or TX_4X8 (4:2:2). Transforms gain defaultScan4x8 and quantizeFp4x8; HBD 4:2:0 4x4 chroma uses the N2 4x4 core with the live bit depth. keyframeTreeMiBsize/keyframeTreeWalk emit BLOCK_8X8 for the 8x8 leaves, so deblock, CDEF and restoration run on the full chain. FFmpeg/libdav1d and libaom-av1 decode every probed lossy stream to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 8-bit lossless low-delay P is now wired for 4:4:4 (C444) and 4:2:2 (C422). P frames use zero-MV single-reference LAST prediction (luma 64x64; chroma 64x64 for 4:4:4 or 32x64 for 4:2:2) with forced inter leaf symbols and ONLY_4X4 WHT residual TUs; keyframes at GOP boundaries use the lossless keyframe tree walk per 64x64 tile; carried CDFs and 64x64 multi-tile grids are supported. FFmpeg/libdav1d and libaom-av1 decode to the exact source. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain open, as do the full HBD decision.
-2026-12-30 latest measured: full Release CTest 25/25 in 250.75 s; full Debug ASan CTest 25/25 in 971.82 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,604 assertions.
+2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 244.35 s; full Debug ASan CTest 25/25 in 980.40 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,670 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -413,8 +414,10 @@ This record lists the measured state at HEAD
    chain wired (8x8 lossy-leaf slice, 2026-12-30); 8-bit lossless low-delay P
    covers 4:4:4 and 4:2:2 with zero-MV LAST prediction, forced inter leaf
    symbols and 4x4 WHT residual TUs, single/multi-tile with carried CDFs (low-delay
-   lossless chroma slice, 2026-12-30); lossy 4:4:4/4:2:2 low-delay P, 10-bit
-   4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
+   lossless chroma slice, 2026-12-30); 8-bit lossy 4:4:4/4:2:2 low-delay P uses the
+   same zero-MV prediction with TX_64X64 luma / TX_32X32 chroma TUs and the full loop-
+   filter chain (low-delay lossy chroma slice, 2026-12-30); 10-bit 4:4:4/4:2:2
+   low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1300,3 +1303,68 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_ldp_ll_chroma.log`
   - `build/n2_ref_probe/ctest_asan_ldp_ll_chroma.log`
   - `build/n2_ref_probe/fate_ldp_ll_chroma.log`
+
+### 8-bit lossy low-delay P for 4:4:4 and 4:2:2
+
+- Create: 8-bit 4:4:4 and 4:2:2 low-delay P (gop_size > 1) is admitted for
+  both lossless and lossy; 10-bit 4:4:4/4:2:2 low-delay P remains refused.
+- `encodeFrameInterZeroMvChromaQ` (renamed/extended from the lossless-only
+  helper): zero-MV single-reference LAST prediction, searched/forced leaf
+  plan, and for qindex != 0 a TX_MODE_SELECT tx-size symbol followed by:
+  - luma TX_64X64 DCT_DCT on the compacted 32x32 token domain (fwd64, top-left
+    compaction, quantizeFp64x64Token, invTxfm2dAdd64x64);
+  - chroma TX_32X32 DCT_DCT TUs (four per 64x64 4:4:4 plane, two per 32x64
+    4:2:2 plane) coded with BLOCK_64X64 / BLOCK_32X64 and the matching plane
+    mi dimensions; the zero-MV prediction is already in recon so no intra DC
+    prediction is applied.
+- Low-delay helper: keyframes at GOP boundaries for 4:4:4/4:2:2 (including
+  the restoration pass-2 re-encode) call encodeFrameKeyframeGridQ with the
+  chroma flags and rstTile; P frames call the zero-MV encoder with rstTile on
+  the restoration pass. Deblock/CDEF calls pass chroma444/chroma422, the
+  restoration drive and frameCm subsampling follow the chroma format, and
+  P-frame deblock block decisions are filled with LAST/NEARESTMV/skip=0/
+  tx_depth=0. Chroma coefficient buffers are 4096 entries per plane so a
+  4:4:4 leaf's four 1024-entry TU slots fit.
+- Bug found and fixed during the first external probe (all lossy cases
+  decoded as prediction-only): the P-frame leaf needs the TX_MODE_SELECT
+  tx-size symbol (`writeSearchedInterLeafTxSize(w, BLOCK_64X64, 0, 0, 16,
+  16)`) before the coefficient chains. Without it the decoder consumed the
+  first coefficient bits as the tx-size symbol and read eob=0; adding it makes
+  FFmpeg/libdav1d and libaom-av1 decode exact recon. The leaf symbol writer is
+  `writeSearchedInterLeafSymbols(w, fc, 13, 0,0,0,0,0,1,0)` (NEARESTMV,
+  zero MV, predmv 0, drl 0, allow_high_precision_mv 1, skip 0).
+- A first crash (0xC0000409 heap corruption) was the 1024-entry chroma
+  coefficient vector in lowDelayPEncodeMultiTile being too small for a 4:4:4
+  keyframe leaf (four 1024-entry TUs per plane); the buffers are now 4096.
+- RED evidence (`build/n2_ref_probe/red_ldp_lossy_chroma.log`, captured against
+  the pre-implementation tree by saving/reverting/reapplying
+  `impl_ldp_lossy_chroma.patch`):
+  - the extended test failed at `tools/cli/tests/test_cli.cpp:3742` with
+    `REQUIRE_EQ(4, 0)` and CLI error `4:4:4 low-delay P is wired only for
+    8-bit lossless (zero-MV); lossy 4:4:4 and 10-bit 4:4:4 low-delay P are
+    later slices`.
+- Stale tests updated: 8-bit 4:4:4 and 4:2:2 lossy `--gop 4` refusal checks
+  became positive 2-frame recon checks (`recon != source`).
+- GREEN measured:
+  - Focused CLI test: 1 case / 126 assertions.
+  - Full `av1_cli_tests`: 69/69 cases, 950,670 assertions.
+  - External probe `build/n2_ref_probe/probe_ldp_lossy_chroma.py` over 12 cases
+    (4:4:4 and 4:2:2, 8-bit; 64x64 4f gop4 plain and full-chain, 128x128 4f
+    gop4 full, 192x128 4f gop4 3x2 full, 64x64 6f gop3 full, 128x128 8f gop4
+    full): enc=0 dec=0 aom=0 on every case and FFmpeg/libdav1d and libaom-av1
+    decode raw equal to encoder recon. The lossless chroma probe (10 cases) was
+    re-run and stays ALL_OK with the updated symbol writer.
+  - FFmpeg acceptance adds `ldp444_lossy_full_4f.obu` and
+    `ldp422_lossy_full_4f.obu`.
+  - Full Release CTest 25/25 in 244.35 s; full Debug ASan CTest 25/25 in
+    980.40 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_ldp_lossy_chroma.log`
+  - `build/n2_ref_probe/impl_ldp_lossy_chroma.patch`
+  - `build/n2_ref_probe/probe_ldp_lossy_chroma.py`
+  - `build/n2_ref_probe/probe_ldp_lossy_chroma.log`
+  - `build/n2_ref_probe/probe_ldp_ll_chroma_recheck.log`
+  - `build/n2_ref_probe/cli_after_ldp_lossy_chroma.log`
+  - `build/n2_ref_probe/ctest_release_ldp_lossy_chroma.log`
+  - `build/n2_ref_probe/ctest_asan_ldp_lossy_chroma.log`
+  - `build/n2_ref_probe/fate_ldp_lossy_chroma.log`

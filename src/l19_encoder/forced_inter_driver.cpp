@@ -2035,7 +2035,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     const entropy::RestorationUnitInfo* entUnitPtrs[3] = {nullptr, nullptr, nullptr};
     std::vector<std::vector<std::uint8_t>> tileData;
     tileData.reserve(static_cast<std::size_t>(tileCount));
-    std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(1024, 0), coeffsV(1024, 0);
+    std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(4096, 0), coeffsV(4096, 0);
     std::uint16_t eobsY[64] = {0}, eobsU[64] = {0}, eobsV[64] = {0};
     int tileIndex = 0;
     for (int ty = 0; ty < sbRows; ++ty) {
@@ -2070,7 +2070,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         &naWU, &naWV, 1, baseQIdx == 0 ?
 1
                                                                     : 0);
-                } else if (baseQIdx == 0) {
+                } else if (baseQIdx == 0 || enc->chroma444 || enc->chroma422) {
                     entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
                     std::memset(&naWY, 0xFF, sizeof(naWY));
                     std::memset(&naWU, 0xFF, sizeof(naWU));
@@ -2078,7 +2078,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     pipeline::encodeFrameKeyframeGridQ(
                         srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(), coeffsU.data(),
                         coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &wTile, &fcTile, &naWY,
-                        &naWU, &naWV, 0, 1, nullptr, enc->chroma444 ? 1 : 0,
+                        &naWU, &naWV, 0, baseQIdx == 0 ? 1 : 0, nullptr,
+                        enc->chroma444 ? 1 : 0,
                         enc->chroma422 ? 1 : 0);
                 } else {
                     entropy::DcSignLevelCoeffNa naY, naU, naV;
@@ -2123,12 +2124,24 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 std::memset(&naY, 0xFF, sizeof(naY));
                 std::memset(&naU, 0xFF, sizeof(naU));
                 std::memset(&naV, 0xFF, sizeof(naV));
-                if (baseQIdx == 0 && (enc->chroma444 || enc->chroma422)) {
-                    pipeline::encodeFrameInterLosslessChromaQ(
+                if (enc->chroma444 || enc->chroma422) {
+                    pipeline::encodeFrameInterZeroMvChromaQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                         enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
+                    auto& mi = tileDecisions[(std::size_t)tileIndex].block_mi;
+                    mi.mode = static_cast<l16_rdo::PredictionMode>(13);  // NEARESTMV
+                    mi.ref_frame[0] = 1;  // LAST_FRAME
+                    mi.tx_depth = 0;
+                    mi.skip = 0;
+                    if (tileIndex == 0 && result != nullptr) {
+                        result->mode = mi.mode;
+                        result->mvX = 0;
+                        result->mvY = 0;
+                        result->skip = 0;
+                        result->txDepth = 0;
+                    }
                 } else {
                 pipeline::InterDecisionInput in{};
                 in.srcY = &srcYT.at(0, 0);
@@ -2214,7 +2227,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             }
             if (!pipeline::applyDeblockToRecon8(fltY.data(), fltU.data(), fltV.data(), W, H, W,
                                                  cw, baseQIdx, frameDeblockLevels, nullptr,
-                                                 deblockBlocksPtr, sbCols, sbRows))
+                                                 deblockBlocksPtr, sbCols, sbRows,
+                                                 enc->chroma444 ? 1 : 0,
+                                                 enc->chroma422 ? 1 : 0))
                 return 0;
         }
         if (enc->cdef) {
@@ -2222,7 +2237,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             preFilteredU = fltU;
             preFilteredV = fltV;
             if (!pipeline::applyCdefToRecon8(fltY.data(), fltU.data(), fltV.data(), W, H, W, cw,
-                                              baseQIdx, frameCdefStrength))
+                                              baseQIdx, frameCdefStrength, false,
+                                              enc->chroma444, enc->chroma422))
                 return 0;
         }
         for (int r = 0; r < H; ++r)
@@ -2266,7 +2282,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
         if (!l10_filters::restoration_pick::restorationDriveFrame(
                 recF.data(), recUF.data(), recVF.data(), srcF.data(), srcUF.data(),
                 srcVF.data(), W, cw, cw, W, H, &restPc, restype, frameRsi, unitInfos.data(),
-                restPreY, restPreU, restPreV, enc->monochrome)) {
+                restPreY, restPreU, restPreV, enc->monochrome,
+                enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0)) {
             return 0;
         }
         for (int p = 0; p < 3; ++p) {
@@ -2301,8 +2318,8 @@ entUnits[p].data()
         frameCm.frameHeight = static_cast<std::uint16_t>(H);
         frameCm.superresUpscaledWidth = static_cast<std::uint16_t>(W);
         frameCm.superresDenominator = 0;
-        frameCm.subsamplingX = 1;
-        frameCm.subsamplingY = 1;
+        frameCm.subsamplingX = enc->chroma444 ? 0 : 1;
+        frameCm.subsamplingY = (enc->chroma444 || enc->chroma422) ? 0 : 1;
         frameCm.bitDepth = 8;
         frameCm.useHighbd = 0;
 
@@ -2310,15 +2327,19 @@ entUnits[p].data()
             for (int tx = 0; tx < sbCols; ++tx) {
                 const int t = ty * sbCols + tx;
                 const int px = tx * 64, py = ty * 64;
-                pixels::Plane srcYT(64, 64, 8), srcUT(32, 32, 8), srcVT(32, 32, 8);
-                pixels::Plane recYT(64, 64, 8), recUT(32, 32, 8), recVT(32, 32, 8);
+                const int tcw = enc->chroma444 ? 64 : 32;
+                const int tch = (enc->chroma444 || enc->chroma422) ? 64 : 32;
+                const int cx0 = enc->chroma444 ? px : px / 2;
+                const int cy0 = (enc->chroma444 || enc->chroma422) ? py : py / 2;
+                pixels::Plane srcYT(64, 64, 8), srcUT(tcw, tch, 8), srcVT(tcw, tch, 8);
+                pixels::Plane recYT(64, 64, 8), recUT(tcw, tch, 8), recVT(tcw, tch, 8);
                 for (int r = 0; r < 64; ++r)
                     for (int c = 0; c < 64; ++c)
                         srcYT.at(c, r) = srcY.at(px + c, py + r);
-                for (int r = 0; r < 32; ++r)
-                    for (int c = 0; c < 32; ++c) {
-                        srcUT.at(c, r) = srcU.at(px / 2 + c, py / 2 + r);
-                        srcVT.at(c, r) = srcV.at(px / 2 + c, py / 2 + r);
+                for (int r = 0; r < tch; ++r)
+                    for (int c = 0; c < tcw; ++c) {
+                        srcUT.at(c, r) = srcU.at(cx0 + c, cy0 + r);
+                        srcVT.at(c, r) = srcV.at(cx0 + c, cy0 + r);
                     }
                 entropy::AomWriter wTile{};
                 wTile.ec.buf = enc->tileBuf.data();
@@ -2345,6 +2366,17 @@ entUnits[p].data()
                             srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(),
                             coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx,
                             &wTile, &fcTile, &naWY, &naWU, &naWV, 1, kfLossless, &rstTile);
+                    } else if (enc->chroma444 || enc->chroma422) {
+                        entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
+                        std::memset(&naWY, 0xFF, sizeof(naWY));
+                        std::memset(&naWU, 0xFF, sizeof(naWU));
+                        std::memset(&naWV, 0xFF, sizeof(naWV));
+                        pipeline::encodeFrameKeyframeGridQ(
+                            srcYT, srcUT, srcVT, recYT, recUT, recVT, coeffsY.data(),
+                            coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx,
+                            &wTile, &fcTile, &naWY, &naWU, &naWV, 0,
+                            baseQIdx == 0 ? 1 : 0, &rstTile, enc->chroma444 ? 1 : 0,
+                            enc->chroma422 ? 1 : 0);
                     } else {
                         entropy::DcSignLevelCoeffNa naY, naU, naV;
                         std::memset(&naY, 0xFF, sizeof(naY));
@@ -2358,8 +2390,8 @@ entUnits[p].data()
                             &rstTile);
                     }
                 } else {
-                    pixels::Plane refYT(64, 64, kF1Border), refUT(32, 32, kF1Border),
-                        refVT(32, 32, kF1Border);
+                    pixels::Plane refYT(64, 64, kF1Border), refUT(tcw, tch, kF1Border),
+                        refVT(tcw, tch, kF1Border);
                     for (int yy = -kF1Border; yy < 64 + kF1Border; ++yy) {
                         int fy = py + yy;
                         if (fy < 0) fy = 0;
@@ -2371,19 +2403,30 @@ entUnits[p].data()
                             refYT.at(xx, yy) = enc->prevY.at(fx, fy);
                         }
                     }
-                    for (int yy = -kF1Border; yy < 32 + kF1Border; ++yy) {
-                        int fy = py / 2 + yy;
+                    for (int yy = -kF1Border; yy < tch + kF1Border; ++yy) {
+                        int fy = cy0 + yy;
                         if (fy < 0) fy = 0;
-                        if (fy >= H / 2) fy = H / 2 - 1;
-                        for (int xx = -kF1Border; xx < 32 + kF1Border; ++xx) {
-                            int fx = px / 2 + xx;
+                        if (fy >= ch) fy = ch - 1;
+                        for (int xx = -kF1Border; xx < tcw + kF1Border; ++xx) {
+                            int fx = cx0 + xx;
                             if (fx < 0) fx = 0;
-                            if (fx >= W / 2) fx = W / 2 - 1;
+                            if (fx >= cw) fx = cw - 1;
                             refUT.at(xx, yy) = enc->prevU.at(fx, fy);
                             refVT.at(xx, yy) = enc->prevV.at(fx, fy);
                         }
                     }
                     pipeline::interCdfRestore(baseInter);
+                    entropy::DcSignLevelCoeffNa naY, naU, naV;
+                    std::memset(&naY, 0xFF, sizeof(naY));
+                    std::memset(&naU, 0xFF, sizeof(naU));
+                    std::memset(&naV, 0xFF, sizeof(naV));
+                    if (enc->chroma444 || enc->chroma422) {
+                        pipeline::encodeFrameInterZeroMvChromaQ(
+                            srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
+                            coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU,
+                            eobsV, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
+                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile);
+                    } else {
                     pipeline::InterDecisionInput in{};
                     in.srcY = &srcYT.at(0, 0);
                     in.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
@@ -2405,16 +2448,13 @@ entUnits[p].data()
                     pipeline::InterDecisionTrace tr2{};
                     std::vector<pipeline::InterCarriedState> carried2(1);
                     (void)pipeline::decideInterBlock64(in, &blk2, &tr2, carried2.data());
-                    entropy::DcSignLevelCoeffNa naY, naU, naV;
-                    std::memset(&naY, 0xFF, sizeof(naY));
-                    std::memset(&naU, 0xFF, sizeof(naU));
-                    std::memset(&naV, 0xFF, sizeof(naV));
                     pipeline::encodeFrameInterQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64,
                         &blk2, nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true,
                         &rstTile, enc->monochrome);
+                    }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
                 tileData[(std::size_t)t].assign(enc->tileBuf.begin(),
