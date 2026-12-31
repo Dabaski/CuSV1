@@ -8012,6 +8012,20 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `ymono12_64x64_lossless.obu`, `ymono12_full_64x64_q100.obu`,
   `ldpmono12_lossless_4f.obu` and `ldpmono12_lossy_full_4f.obu`. Full CLI
   74/74 cases, 951,267 assertions.
+- Bounded every-size / multi-frame decoder-verified matrix (2026-12-30):
+  `tools/probe_size_matrix.py` (committed) encodes with av1_gpu_cli and
+  decodes with FFmpeg/libdav1d and libaom-av1, requiring decoded raw ==
+  encoder recon (lossless recon == source, lossy recon != source).
+  8,544 cases, 0 failures, 1,323.3 s: keyframes for every (w,h)
+  multiple of 8 in 8..128 (256 shapes) x all 12 420/mono/444/422 x
+  8/10/12-bit combinations x lossless/q100 (6,144); all-intra 2-frame
+  for every 16-multiple shape up to 128 (1,536); low-delay P 4f gop4 full
+  chain for 14 64-multiple shapes (336); multi-tile 2x2 (168) and 3x2
+  (72); thin/4096-extent shapes 8x8..4096x16 (168); large shapes
+  64x4096, 4096x64, 1024x64, 64x1024, 1024x576, 1280x720 (120).
+  Coverage boundaries: keyframe matrices unfiltered; shapes above 128
+  sampled; 4096x4096 not run; exhaustive 129..4096/filter/frame proof
+  remains open.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
