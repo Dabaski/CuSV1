@@ -8240,6 +8240,32 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   matrix reruns 0 failures in isolated output dirs. Full Release
   CTest 25/25 in 277.71 s; full Debug ASan CTest 25/25 in
   1071.77 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- HBD low-delay P decision slice 3: lossy re-rank rate aligned to
+  reference svt_aom_full_cost (2026-12-31): coded-residual rate =
+  fastLumaRate + fastChromaRate + coefficient bits +
+  getTxSizeBits (new hbdTxSizeBits with the 64x64 decision cell's
+  zero neighbor TX context and TX_MODE_SELECT) + skipFacBits[0][0];
+  zero-coefficient arm rate = fastLumaRate + fastChromaRate +
+  skipFacBits[0][1] and skip=1; skipSearch skip option rate =
+  fastLumaRate + fastChromaRate + skipFacBits[0][1] (no TX-size
+  bits for an inter skip), chosen only when strictly cheaper
+  (reference <). InterHbdRerankResult gains candHbdCoeffBits;
+  evaluateHbdLossy reports blockHasCoeff (any eob > 0 across luma
+  and chroma). Lossless qindex == 0 keeps the real-plane WHT
+  coefficient-bit model. Tests: zero-coefficient fullCost skip
+  arm; lossy rate follows the reference fullCost components
+  (oracle getTxSizeBits + skipFacBits, fastChromaRate inclusion,
+  strict-< skip on a coded high-frequency residual). RED: C2039
+  candHbdCoeffBits (1370, 1477, 1480), red_hbd_cost_build.log.
+  GREEN: focused 5 cases/124 assertions; full l19 49/49 cases,
+  186,410 assertions; l6 577/577, 1,499,074; CLI 74/74, 951,267;
+  probe_hbd_cost.py 68 cases ALL_OK (7 twelve-bit streams changed
+  where cost components flip marginal decisions; all 10-bit,
+  8-bit, 4:4:4/4:2:2 controls and lossless byte-identical); 11
+  probes ALL_OK; part-3 (936 cases, 490.4 s) and part-4 (1,392
+  cases, 730.5 s) matrix reruns 0 failures in isolated output
+  dirs. Full Release CTest 25/25 in 264.25 s; full Debug ASan
+  CTest 25/25 in 1067.32 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

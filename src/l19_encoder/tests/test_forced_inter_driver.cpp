@@ -1304,13 +1304,12 @@ TEST_CASE("HBD re-rank: lossy scoring uses HBD reconstruction distortion and coe
     }
 }
 
-// Steering item 1, slice 1: the HBD re-rank also decides `skip` on the real
-// high-bit-depth planes. When the HBD correction cost (coefficient bits
-// weighted by full_lambda_md[1]) exceeds the prediction distortion, the block
-// is coded skip: reconstruction = prediction, distortion = prediction SSE and
-// rate = fastLumaRate (no coefficient bits). Without skipSearch the old
-// residual-only contract is kept (candHbdSkip == 0).
-TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the prediction distortion") {
+// Steering item 1, slice 1/3: when every HBD TU end-of-blocks to zero,
+// svt_aom_full_cost takes its no-coefficient arm (skipFacBits[0][1], no
+// coefficient or TX-size bits) and the leaf emits skip=1: reconstruction =
+// prediction, distortion = prediction SSE. This holds with skipSearch off or
+// on (there is no residual to code).
+TEST_CASE("HBD re-rank: zero-coefficient residual is coded as skip with the fullCost no-coeff rate") {
     for (int bd : {10, 12}) {
         const int factor = 1 << (bd - 10);
         const std::uint16_t base = (std::uint16_t)(200 * factor);
@@ -1320,9 +1319,7 @@ TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the 
         for (int i = 0; i < 64 * 64; ++i) {
             const int x = i % 64, y = i / 64;
             refY[i] = base;
-            // High-frequency residual: at qindex 220 the HBD residual quantizes
-            // away, so the prediction distortion is left uncorrected and the
-            // skip option wins on the HBD RD cost.
+            // High-frequency residual at qindex 220: every TU quantizes to eob 0.
             srcY[i] = (std::uint16_t)(base + (((x + y) & 1) ? delta : -delta));
         }
         for (int i = 0; i < 32 * 32; ++i) {
@@ -1338,6 +1335,8 @@ TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the 
         const std::uint16_t* refYc = padY.data() + (std::size_t)16 * strideY + 16;
         const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
         const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+        std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+        pipeline::buildDefaultInterRateTables(tables.get(), 220, 1);
         pipeline::InterDecisionTrace tr{};
         tr.numCands = 1;
         tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
@@ -1361,26 +1360,150 @@ TEST_CASE("HBD re-rank: skip option wins when the HBD residual cost exceeds the 
         in.allowHighPrecisionMv = 1;
         in.interPredictionFn = &l19_encoder::interPredictAdapter;
         const std::uint64_t predSse = (std::uint64_t)4096 * delta * delta;
+        for (int skipSearch : {0, 1}) {
+            in.skipSearch = skipSearch;
+            pipeline::InterHbdRerankResult rr{};
+            CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rr) == 0u);
+            CAPTURE(bd);
+            CAPTURE(skipSearch);
+            CHECK(rr.candHbdSkip[0] == 1u);
+            CHECK(rr.candHbdCoeffBits[0] == 0u);
+            CHECK(rr.candHbdSse[0] == predSse);
+            CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate +
+                                           (std::uint64_t)tables->me.skipFacBits[0][1]);
+            CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                                          (std::int64_t)rr.candHbdRate[0],
+                                                          (std::int64_t)rr.candHbdSse[0]));
+            CHECK(rr.chosenCost == rr.candCost[0]);
+        }
+    }
+}
 
-        // Residual-only baseline: skipSearch off keeps the old contract.
-        pipeline::InterHbdRerankResult rrRes{};
-        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rrRes) == 0u);
-        CHECK(rrRes.candHbdSkip[0] == 0u);
-        CHECK(rrRes.candHbdRate[0] >= tr.cands[0].fastLumaRate);
+// Steering item 1, slice 3: the lossy HBD rate follows svt_aom_full_cost
+// (rd_cost.c:1349-1470): modeRate = fastLumaRate + fastChromaRate +
+// coeffBits + nonSkipTxSizeBits + skipFacBits[0][0] for a coded residual,
+// where nonSkipTxSizeBits is getTxSizeBits for the chosen TX depth with the
+// 64x64 decision cell's zero neighbor TX context and skipFacBits comes from
+// the same default inter rate tables the search uses.
+TEST_CASE("HBD re-rank: lossy rate follows the reference fullCost components") {
+    for (int bd : {10, 12}) {
+        const int factor = 1 << (bd - 10);
+        const std::uint16_t base = (std::uint16_t)(400 * factor);
+        const int delta = 150 * factor;
+        std::vector<std::uint16_t> srcY(64 * 64), refY(64 * 64);
+        std::vector<std::uint16_t> srcU(32 * 32), refU(32 * 32), srcV(32 * 32), refV(32 * 32);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const int x = i % 64, y = i / 64;
+            refY[i] = base;
+            srcY[i] = (std::uint16_t)(base + (((x + y) & 1) ? delta : -delta));
+        }
+        for (int i = 0; i < 32 * 32; ++i) {
+            refU[i] = base;
+            srcU[i] = base;
+            refV[i] = base;
+            srcV[i] = base;
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint16_t> padY = makePaddedRef(refY, 64, 64, 16, &strideY);
+        const std::vector<std::uint16_t> padU = makePaddedRef(refU, 32, 32, 16, &strideC);
+        const std::vector<std::uint16_t> padV = makePaddedRef(refV, 32, 32, 16, &strideC);
+        const std::uint16_t* refYc = padY.data() + (std::size_t)16 * strideY + 16;
+        const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
+        const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+        std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+        pipeline::buildDefaultInterRateTables(tables.get(), 10, 1);
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterHbdRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = 32;
+        in.srcV = srcV.data();
+        in.srcStrideV = 32;
+        in.refY = refYc;
+        in.refStrideY = strideY;
+        in.refU = refUc;
+        in.refStrideU = strideC;
+        in.refV = refVc;
+        in.refStrideV = strideC;
+        in.fullLambdaHbd = kHbdTestLambda;
+        in.bitDepth = bd;
+        in.monochrome = false;
+        in.qindex = 10;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
 
-        // With the HBD skip search the low-distortion prediction is skip.
-        in.skipSearch = 1;
+        // Oracle for getTxSizeBits depth 0 with the 64x64 leaf's zero TX context
+        // (configureFullRd: miRow=miCol=0, up/left unavailable, edges 0).
+        std::uint8_t above[16] = {0}, left[16] = {0};
+        const std::uint8_t zero[16] = {0};
+        l16_rdo::FullCostCtx fc{};
+        fc.me = &tables->me;
+        fc.txMode = l16_rdo::kTxModeSelect;
+        fc.skipCoeffCtx = 0;
+        fc.skipModeCtx = 0;
+        fc.tuneSsimLevel = 0;
+        fc.shutFastRate = 0;
+        fc.blkSkipDecision = 1;
+        fc.bsize = static_cast<std::int32_t>(entropy::BLOCK_64X64);
+        fc.bwidth = 64;
+        fc.bheight = 64;
+        fc.blkOrgX = 0;
+        fc.blkOrgY = 0;
+        fc.upAvailable = 0;
+        fc.leftAvailable = 0;
+        fc.aboveBsize = 0;
+        fc.leftBsize = 0;
+        fc.aboveInter = 0;
+        fc.leftInter = 0;
+        fc.mbToRightEdge = 0;
+        fc.mbToBottomEdge = 0;
+        fc.txfmAbovePtr = zero;
+        fc.txfmLeftPtr = zero;
+        fc.aboveTxfmCtx = above;
+        fc.leftTxfmCtx = left;
+        l16_rdo::FullCostCand cand{};
+        cand.refFrame[0] = 1;  // LAST_FRAME
+        cand.useIntrabc = 0;
+        const std::uint64_t txSizeBits = l16_rdo::getTxSizeBits(fc, cand, 0, true);
+        const std::uint64_t skipFacCoded = (std::uint64_t)tables->me.skipFacBits[0][0];
+
         pipeline::InterHbdRerankResult rr{};
         CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rr) == 0u);
         CAPTURE(bd);
-        CHECK(rr.candHbdSkip[0] == 1u);
-        CHECK(rr.candHbdSse[0] == predSse);
-        CHECK(rr.candHbdRate[0] == tr.cands[0].fastLumaRate);
-        CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
-                                                      (std::int64_t)rr.candHbdRate[0],
-                                                      (std::int64_t)rr.candHbdSse[0]));
-        CHECK(rr.candCost[0] <= rrRes.candCost[0]);
-        CHECK(rr.chosenCost == rr.candCost[0]);
+        CHECK(rr.candHbdSkip[0] == 0u);
+        CHECK(rr.candHbdCoeffBits[0] > 0u);
+        CHECK(rr.candHbdSse[0] < (std::uint64_t)4096 * delta * delta);
+        CHECK(txSizeBits > 0u);
+        CHECK(rr.candHbdRate[0] ==
+              tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate + rr.candHbdCoeffBits[0] +
+                  txSizeBits + skipFacCoded);
+
+        // fastChromaRate is part of the fullCost mode rate.
+        tr.cands[0].fastChromaRate = 37;
+        pipeline::InterHbdRerankResult rrC{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rrC) == 0u);
+        CHECK(rrC.candHbdRate[0] == rr.candHbdRate[0] + 37u);
+
+        // With skipSearch on, a coded high-frequency residual whose TX_64X64
+        // reconstruction saves less distortion than its coefficient bits cost
+        // is coded as skip (strict-< reference fullCost skip decision): rate is
+        // fastLumaRate + fastChromaRate + skipFacBits[0][1] (inter skip has no
+        // TX-size symbol bits) and reconstruction stays the prediction.
+        tr.cands[0].fastChromaRate = 0;
+        in.skipSearch = 1;
+        pipeline::InterHbdRerankResult rrS{};
+        CHECK(pipeline::chooseInterHbdCandidate(tr, in, &rrS) == 0u);
+        CAPTURE(bd);
+        CHECK(rrS.candHbdSkip[0] == 1u);
+        CHECK(rrS.candHbdCoeffBits[0] == 0u);
+        const std::uint64_t predSse = (std::uint64_t)4096 * delta * delta;
+        CHECK(rrS.candHbdSse[0] == predSse);
+        CHECK(rrS.candHbdRate[0] == tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate +
+                                     (std::uint64_t)tables->me.skipFacBits[0][1]);
+        CHECK(rrS.candCost[0] < rr.candCost[0]);
     }
 }
 

@@ -343,6 +343,7 @@ struct InterHbdRerankResult {
     std::uint64_t candCost[kInterDecisionMaxCands];
     std::uint64_t candHbdSse[kInterDecisionMaxCands];   // distortion used in the cost
     std::uint64_t candHbdRate[kInterDecisionMaxCands];  // rate used in the cost (fac bits)
+    std::uint64_t candHbdCoeffBits[kInterDecisionMaxCands];  // coefficient bits in that rate
     std::uint8_t candHbdSkip[kInterDecisionMaxCands];   // 1 = skip option chosen for the candidate
     std::uint8_t candHbdTxDepth[kInterDecisionMaxCands];  // luma TX depth of the cost (0 or 1)
     std::uint32_t evaluated;
@@ -351,14 +352,22 @@ struct InterHbdRerankResult {
 // Re-evaluate trace.cands[0..numCands) on the high-bit-depth planes. Single
 // reference, simple-translation, non-interintra candidates are evaluated; the
 // others (compound, warped, OBMC, inter-intra) are left at kMaxCost and cannot
-// win. For lossy qindex > 0 with in.skipSearch set, each candidate also
-// evaluates the skip option (reconstruction = prediction, distortion =
-// prediction SSE, rate = fastLumaRate) and candHbdSkip records whether it beat
-// the coded-residual RDCOST. With in.txSearch set, each candidate also
+// win. For lossy qindex > 0 the cost follows svt_aom_full_cost
+// (rd_cost.c:1349-1470): modeRate = fastLumaRate + fastChromaRate + the
+// coefficient bits + getTxSizeBits for the chosen depth + skipFacBits[0][0]
+// for a coded residual, or the no-coefficient arm fastChromaRate +
+// skipFacBits[0][1] when every TU eobs to zero (then the leaf emits skip=1).
+// With in.skipSearch set, a coded residual also compares the skip option
+// (reconstruction = prediction, distortion = prediction SSE, rate =
+// fastLumaRate + fastChromaRate + skipFacBits[0][1]; inter skip has no TX-size
+// symbol bits) and skips only when its RDCOST is strictly smaller;
+// candHbdSkip records the choice. With in.txSearch set, each candidate also
 // evaluates TX depth 1 (four TX_32X32 luma TUs) against depth 0 (one
-// TX_64X64) at HBD and candHbdTxDepth records the cheaper depth. Returns the
-// chosen index, or kInterDecisionMaxCands when nothing could be evaluated
-// (the caller then keeps its 8-bit decision).
+// TX_64X64) at HBD (each depth's rate includes its own TX-size bits) and
+// candHbdTxDepth records the cheaper depth. Lossless qindex == 0 keeps the
+// real-plane WHT coefficient-bit model. Returns the chosen index, or
+// kInterDecisionMaxCands when nothing could be evaluated (the caller then
+// keeps its 8-bit decision).
 std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                       const InterHbdRerankInput& in,
                                       InterHbdRerankResult* out = nullptr);
