@@ -25,6 +25,8 @@
 #include <inter_decision.h>
 #include <pixels.h>
 #include <forced_inter_driver.h>
+#include <transform.h>
+#include <transform_hbd.h>
 #include "inter_prediction_adapter.h"
 
 namespace {
@@ -1026,4 +1028,142 @@ TEST_CASE("interDecisionLambdas: the high-bit-depth decision lambda is full_lamb
     CHECK(l0 == 33847u);
     CHECK(l1 == kHbdTestLambda);
     pipeline::interDecisionLambdas(0, nullptr, nullptr);  // null outputs are allowed
+}
+
+// Steering item 1, slice 2: for lossy qindex the HBD re-rank scores each
+// candidate on the real high-bit-depth fixed-emission chain the HBD inter leaf
+// uses: HBD forward transform (TX_64X64 luma in the 32x32 token domain,
+// TX_32X32 chroma), quantizeFpHb with buildQuantTablesBd(qindex, bitDepth),
+// inverse transform on the prediction, and the txbEstimateCoeffBits coefficient
+// rate estimate. The distortion is the resulting reconstruction SSE, and the
+// rate is fastLumaRate + luma/chroma coefficient bits. Lossless qindex == 0
+// keeps the slice-1 prediction-SSE re-rank.
+TEST_CASE("HBD re-rank: lossy scoring uses HBD reconstruction distortion and coefficient bits") {
+    for (int bd : {10, 12}) {
+        const int factor = 1 << (bd - 10);
+        const std::uint16_t base = (std::uint16_t)(200 * factor);
+        const int aY = 700 * factor, aU = 600 * factor, aV = 500 * factor;
+        std::vector<std::uint16_t> srcY(64 * 64), refY(64 * 64);
+        std::vector<std::uint16_t> srcU(32 * 32), refU(32 * 32), srcV(32 * 32), refV(32 * 32);
+        for (int i = 0; i < 64 * 64; ++i) {
+            refY[i] = base;
+            srcY[i] = (std::uint16_t)(base + aY);
+        }
+        for (int i = 0; i < 32 * 32; ++i) {
+            refU[i] = base;
+            srcU[i] = (std::uint16_t)(base + aU);
+            refV[i] = base;
+            srcV[i] = (std::uint16_t)(base + aV);
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint16_t> padY = makePaddedRef(refY, 64, 64, 16, &strideY);
+        const std::vector<std::uint16_t> padU = makePaddedRef(refU, 32, 32, 16, &strideC);
+        const std::vector<std::uint16_t> padV = makePaddedRef(refV, 32, 32, 16, &strideC);
+        const std::uint16_t* refYc = padY.data() + (std::size_t)16 * strideY + 16;
+        const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
+        const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+
+        // Independent oracle of the fixed lossy HBD emission chain on the flat
+        // residual (the zero-MV prediction is the reference copy).
+        transforms::QuantTables qt{};
+        transforms::buildQuantTablesBd(100, bd, qt);
+        std::int16_t scan32[1024];
+        transforms::defaultScan32x32(scan32);
+
+        std::int16_t lres[4096];
+        for (int i = 0; i < 4096; ++i) lres[i] = (std::int16_t)((int)srcY[i] - (int)base);
+        transforms::TxfmParamHb tp{};
+        tp.txType = transforms::TxType::DCT_DCT;
+        tp.txSize = transforms::TxSize::TX_64X64;
+        tp.lossless = 0;
+        tp.bd = bd;
+        tp.isHbd = 1;
+        tp.eob = 0;
+        std::int32_t coeff64[4096] = {0};
+        transforms::highbdFwdTxfmHb(lres, coeff64, 64, tp);
+        std::int32_t coeffTok[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) coeffTok[r * 32 + c] = coeff64[r * 64 + c];
+        std::uint16_t eob = 0;
+        transforms::quantizeFpHb(coeffTok, qt, scan32, 1024, 2, qc, dq, &eob);
+        std::uint16_t recY[4096];
+        for (int i = 0; i < 4096; ++i) recY[i] = base;
+        if (eob > 0) {
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
+            transforms::invTxfm2dAddHb64x64(dq64, recY, 64, recY, 64,
+                                            transforms::TxType::DCT_DCT, bd);
+        }
+        std::uint64_t oracleSse = 0;
+        for (int i = 0; i < 4096; ++i) {
+            const int d = (int)recY[i] - (int)srcY[i];
+            oracleSse += (std::uint64_t)(d * d);
+        }
+        const std::vector<std::uint16_t>* chromaSrc[2] = {&srcU, &srcV};
+        for (int plane = 0; plane < 2; ++plane) {
+            const std::vector<std::uint16_t>& srcC = *chromaSrc[plane];
+            std::int16_t cres[1024];
+            for (int i = 0; i < 1024; ++i) cres[i] = (std::int16_t)((int)srcC[i] - (int)base);
+            transforms::TxfmParamHb ctp{};
+            ctp.txType = transforms::TxType::DCT_DCT;
+            ctp.txSize = transforms::TxSize::TX_32X32;
+            ctp.lossless = 0;
+            ctp.bd = bd;
+            ctp.isHbd = 1;
+            ctp.eob = 0;
+            std::int32_t ccoeff[1024] = {0}, cqc[1024] = {0}, cdq[1024] = {0};
+            transforms::highbdFwdTxfmHb(cres, ccoeff, 32, ctp);
+            std::uint16_t ceob = 0;
+            transforms::quantizeFpHb(ccoeff, qt, scan32, 1024, 1, cqc, cdq, &ceob);
+            std::uint16_t rec[1024];
+            for (int i = 0; i < 1024; ++i) rec[i] = base;
+            if (ceob > 0)
+                transforms::invTxfm2dAddHb32x32(cdq, rec, 32, rec, 32,
+                                                transforms::TxType::DCT_DCT, bd);
+            for (int i = 0; i < 1024; ++i) {
+                const int d = (int)rec[i] - (int)srcC[i];
+                oracleSse += (std::uint64_t)(d * d);
+            }
+        }
+
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterHbdRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = 32;
+        in.srcV = srcV.data();
+        in.srcStrideV = 32;
+        in.refY = refYc;
+        in.refStrideY = strideY;
+        in.refU = refUc;
+        in.refStrideU = strideC;
+        in.refV = refVc;
+        in.refStrideV = strideC;
+        in.fullLambdaHbd = kHbdTestLambda;
+        in.bitDepth = bd;
+        in.monochrome = false;
+        in.qindex = 100;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        pipeline::InterHbdRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+        CAPTURE(bd);
+        REQUIRE(chosen == 0u);
+        CHECK(rr.evaluated == 1u);
+        CHECK(rr.candHbdSse[0] == oracleSse);
+        const std::uint64_t predSse = (std::uint64_t)4096 * aY * aY +
+                                      (std::uint64_t)1024 * aU * aU +
+                                      (std::uint64_t)1024 * aV * aV;
+        CHECK(oracleSse > 0u);
+        CHECK(oracleSse < predSse);
+        CHECK(rr.candHbdRate[0] > tr.cands[0].fastLumaRate);
+        CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                                      (std::int64_t)rr.candHbdRate[0],
+                                                      (std::int64_t)rr.candHbdSse[0]));
+        CHECK(rr.chosenCost == rr.candCost[0]);
+    }
 }

@@ -3256,6 +3256,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     hrIn.fullLambdaHbd = hbdLambda1;
                     hrIn.bitDepth = enc->bitDepth;
                     hrIn.monochrome = mono;
+                    hrIn.qindex = baseQIdx;
+                    hrIn.allowHighPrecisionMv = 1;
                     hrIn.interPredictionFn = &interPredictAdapter;
                     pipeline::InterHbdRerankResult hr{};
                     const std::uint32_t hbdChosen =

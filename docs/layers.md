@@ -8068,6 +8068,24 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   assertions; `probe_hbd_rerank_diff.py` 12 old-vs-new cases with 8 stream
   differences and dec == recon; 10/12-bit 4:2:0 and mono filter/restoration
   probes ALL_OK.
+- High-bit-depth low-delay P decision, slice 2 (2026-12-31): for lossy
+  qindex > 0, `chooseInterHbdCandidate` scores each injected candidate on
+  the real fixed-emission HBD chain (`evaluateHbdLossy`):
+  `highbdFwdTxfmHb` (TX_64X64 DCT_DCT luma compacted to the 32x32 token
+  domain, TX_32X32 chroma), `quantizeFpHb` with
+  `buildQuantTablesBd(qindex, bitDepth)`, inverse transform on the
+  prediction for the reconstruction SSE over luma and both chroma planes,
+  and `txbEstimateCoeffBits` over the default inter rate tables; cost =
+  `RDCOST(full_lambda_md[1], fastLumaRate + coeffBits, reconSse)`.
+  `InterHbdRerankInput` gains `qindex` and `allowHighPrecisionMv`,
+  `InterHbdRerankResult` gains `candHbdRate`; lossless qindex == 0 keeps
+  slice-1 prediction-SSE scoring with the 8-bit full-RD total rate.
+  NAMED DEVIATION remaining: candidate set/ME/injection and the
+  trace-producing 8-bit full-RD stage remain 8-bit; the HBD scoring uses
+  the fixed emission TX (no MDS1..MDS3 TX-mode search). Focused l19 tests
+  5 cases/38 assertions; full l19 38/38 cases, 145,252 assertions;
+  slice-1-vs-slice-2 probe 12 cases all dec == recon with 6 stream
+  differences; qp50/100/200 10/12-bit 4:2:0 and mono probes dec == recon.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -282,12 +282,17 @@ struct InterCarriedState {
 // source, the high-bit-depth lambda and highbd distortion). This re-rank is
 // that decision half for the leaf: every injected candidate is re-predicted on
 // the real high-bit-depth reference planes through the landed inter prediction
-// wall (cl::InterPredictionFn, l19 l19_encoder::interPredictAdapter), its
-// distortion is measured on the real uint16 source planes (luma + 4:2:0 chroma
-// when !monochrome), and it is scored as RDCOST(full_lambda_md[1], totalRate,
-// hbdSse) with the candidate's full-RD total rate (the 8-bit full-loop rate
-// is the rate proxy until the full-RD stage itself runs on HBD planes; named
-// deviation). The strict-< argmin in injection order is the decision.
+// wall (cl::InterPredictionFn, l19 l19_encoder::interPredictAdapter). For lossy
+// qindex > 0 the distortion and rate are measured on the real high-bit-depth
+// fixed-emission chain the HBD inter leaf writes: HBD forward transform
+// (TX_64X64 luma in the 32x32 token domain, TX_32X32 chroma), quantizeFpHb
+// with buildQuantTablesBd(qindex, bitDepth), inverse transform on the
+// prediction (reconstruction SSE over luma + chroma when !monochrome), and the
+// txbEstimateCoeffBits coefficient-bit estimate over the default inter rate
+// tables (rate = fastLumaRate + luma/chroma coefficient bits). Lossless
+// qindex == 0 keeps the slice-1 prediction-SSE scoring with the 8-bit full-RD
+// total rate. The candidate cost is RDCOST(full_lambda_md[1], rate, dist);
+// strict-< argmin in injection order is the decision.
 struct InterHbdRerankInput {
     const std::uint16_t* srcY;   // 64x64 luma source, stride srcStrideY
     std::uint32_t srcStrideY;
@@ -306,6 +311,11 @@ struct InterHbdRerankInput {
     std::uint32_t fullLambdaHbd;  // av1LambdaAssignMd full_lambda_md[1]
     int bitDepth;                 // 10 or 12
     bool monochrome;
+    // Lossy/lossless selector and rate-table selector. qindex == 0 is the
+    // lossless path (prediction-SSE scoring); qindex > 0 uses the HBD
+    // transform + quantize + coefficient-bit scoring above.
+    std::int32_t qindex;
+    std::uint8_t allowHighPrecisionMv;  // 1 for the low-delay P cell
     cl::InterPredictionFn interPredictionFn;
 };
 
@@ -313,7 +323,8 @@ struct InterHbdRerankResult {
     std::uint32_t chosenIndex;       // kInterDecisionMaxCands when none evaluated
     std::uint64_t chosenCost;
     std::uint64_t candCost[kInterDecisionMaxCands];
-    std::uint64_t candHbdSse[kInterDecisionMaxCands];
+    std::uint64_t candHbdSse[kInterDecisionMaxCands];   // distortion used in the cost
+    std::uint64_t candHbdRate[kInterDecisionMaxCands];  // rate used in the cost (fac bits)
     std::uint32_t evaluated;
 };
 

@@ -49,7 +49,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0 keyframes are now wired as well (C420p12 input, PROFESSIONAL profile for every 12-bit format): lossless and lossy, single-frame and all-intra multi-frame, single/multi-tile on the generic grid with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P is now wired as well: encodeHbd10InterLeaf and encodeFrameInterHbd10Q take a trailing bitDepth (default 10) used for the inter prediction carrier bit depth, the quant tables, the HBD forward/inverse transforms and the lossless WHT; the 4:2:0 branch of lowDelayPEncodeFrame10 shifts 16-bit planes to 8-bit decision planes by >> (bitDepth - 8) and passes enc->bitDepth to the HBD inter leaf; the low-delay P driver StreamConfig selects PROFESSIONAL profile for 12-bit 4:2:0 (with profile 0 frame assembly failed with rc=-4). 12-bit 4:2:0 P keeps the named 8-bit-downshifted P decision. 12-bit monochrome is now wired as well: Cmono12 input, PROFESSIONAL profile, keyframes and low-delay P through the HBD 4:2:0/mono walker and leaf with monochrome plane count and the deblock/CDEF/restoration chain. The create bit-depth check is tightened to exactly 8, 10 or 12 (hbd10 = bit_depth >= 10 had admitted 11/13-bit, caught by the stale ABI bad-config test). FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain, 4:2:0 keyframes and low-delay P, monochrome keyframes and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
 2026-12-30 update: the 10-bit and 12-bit restoration search now runs on the real bit-depth planes. The pinned reference's normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the port now wires the highbd branches the earlier slices had left unwired: getPixelProjError dispatches to highbdPixelProjError, searchWienerSeg computes highbd Wiener statistics (computeStatsHighbd with the live bit-depth divider), searchSgrprojSeg offsets uint16 planes in element units, the drive threads a highbd SSE walker (driveSsePartHighbd) and the highbd convolve wall into trial filtering, and restorationDriveFrameHighbd runs a full highbd search (restorationSearchFrameHbd) instead of downshifting to an 8-bit drive. The named 8-bit-downshifted restoration-search limitation is removed for 10/12-bit; the 8-bit drive is unchanged.
 2026-12-31 update: low-delay P on 4:2:0/mono (10-bit and 12-bit) now re-ranks the injected inter candidates on the real high-bit-depth planes: chooseInterHbdCandidate re-predicts each simple single-reference candidate through the HBD prediction wall on real uint16 source/reference planes, measures luma+chroma HBD SSE and selects with RDCOST(full_lambda_md[1], 8-bit full-RD total rate, hbdSse); the winner drives the HBD inter leaf. The full-RD stage and the ME/injection front-end remain 8-bit (named deviation; the full HBD full-RD decision remains open). FFmpeg/libdav1d and libaom-av1 decode every probed 10/12-bit 4:2:0/mono P stream to the exact encoder recon; old-vs-new streams differ on 10-bit checker and all 12-bit cases.
-2026-12-31 latest measured: full Release CTest 25/25 in 265.25 s; full Debug ASan CTest 25/25 in 1071.18 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 37/37 cases, 145,236 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-31 update (slice 2): for lossy low-delay P (qindex > 0) on 4:2:0/mono, chooseInterHbdCandidate now scores each candidate on the real high-bit-depth fixed-emission chain: HBD forward transform (TX_64X64 luma in the 32x32 token domain, TX_32X32 chroma), quantizeFpHb with buildQuantTablesBd(qindex, bitDepth), inverse transform on the prediction (reconstruction SSE over luma and chroma), and the txbEstimateCoeffBits coefficient-bit estimate over the default inter rate tables (rate = fastLumaRate + luma/chroma coefficient bits), with cost RDCOST(full_lambda_md[1], rate, reconSse). Lossless qindex == 0 keeps the slice-1 prediction-SSE scoring and the 8-bit full-RD total rate. The candidate set and its trace still come from the 8-bit ME/injection/full-RD front-end, and the HBD scoring uses the fixed emission TX (no TX-mode search; named deviation). All probed 10/12-bit 4:2:0/mono lossy P streams decode to the exact encoder recon; slice-1-vs-slice-2 streams differ on 10-bit 128x128 checker full-chain and all five probed 12-bit cases.
+2026-12-31 latest measured: full Release CTest 25/25 in 267.77 s; full Debug ASan CTest 25/25 in 1071.02 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 38/38 cases, 145,252 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2027,3 +2028,81 @@ stage on uint16 planes remains open.
   `build/n2_ref_probe/l19_after_hbd_rerank.log`,
   `build/n2_ref_probe/probe_hbd_rerank_diff.log`,
   `build/n2_ref_probe/probe_hbd_batch_after_rerank.log`.
+
+## High-bit-depth low-delay P decision, slice 2: lossy HBD reconstruction distortion and coefficient-bit scoring (2026-12-31)
+
+Slice 1 scored the HBD re-rank on prediction SSE with the candidate's 8-bit
+full-RD total rate as the rate proxy. This slice replaces both terms for lossy
+`qindex > 0` with the real high-bit-depth fixed-emission chain the HBD inter
+leaf writes (`encodeHbd10InterLeaf`):
+
+- `evaluateHbdLossy` (`src/l6_pipeline/inter_decision.cpp`): per candidate, on
+  the real uint16 prediction/source planes: HBD forward transform
+  `highbdFwdTxfmHb` (TX_64X64 DCT_DCT luma compacted to the 32x32 token domain;
+  TX_32X32 DCT_DCT chroma), `quantizeFpHb` with `buildQuantTablesBd(qindex,
+  bitDepth)` and the default 32x32 scan, inverse transform on the prediction
+  (`invTxfm2dAddHb64x64` / `invTxfm2dAddHb32x32`) for the reconstruction SSE
+  over luma and both chroma planes, and the `txbEstimateCoeffBits`
+  coefficient-bit estimate over the default inter rate tables
+  (`buildDefaultInterRateTables(qindex, allowHighPrecisionMv)`). Candidate cost
+  = `RDCOST(full_lambda_md[1], fastLumaRate + coeffBits, reconSse)`. The
+  intermediate buffers live in a heap `HbdLossyScratch` (~60 KB off-stack).
+- `InterHbdRerankInput` gains `qindex` and `allowHighPrecisionMv`;
+  `InterHbdRerankResult` gains `candHbdRate`. `qindex == 0` (lossless) keeps
+  the slice-1 prediction-SSE scoring with the 8-bit full-RD total rate (the
+  emitter writes lossless 4x4 WHT TUs there; named deviation).
+- `lowDelayPEncodeFrame10` passes `baseQIdx` and `allowHighPrecisionMv = 1` to
+  the re-rank.
+- New test "HBD re-rank: lossy scoring uses HBD reconstruction distortion and
+  coefficient bits" (10-bit and 12-bit): an independent oracle of the fixed
+  emission chain on a flat residual (transform, quantizeFpHb, inverse) pins
+  `candHbdSse` to the reconstruction SSE, checks it is far below the prediction
+  SSE, checks the rate exceeds the header fast rate, and checks the cost
+  composition and chosen cost.
+
+NAMED DEVIATION (remaining): the candidate set, ME and injection are still the
+8-bit front-end; the 8-bit full-RD stage still runs to build the trace and the
+candidate set (its total rate is only used for lossless); the HBD scoring
+evaluates the fixed emission TX (TX_64X64 DCT_DCT luma + TX_32X32 DCT_DCT
+chroma, skip = 0) rather than the reference's MDS1..MDS3 HBD TX-mode search;
+lossless `qindex == 0` keeps prediction-SSE scoring.
+
+- RED: new test failed to compile on the pre-implementation tree:
+  `test_forced_inter_driver.cpp(1149,12): error C2039: 'qindex': is not a
+  member of 'pipeline::InterHbdRerankInput'` and the same for
+  `allowHighPrecisionMv` and `candHbdRate`. Log:
+  `build/n2_ref_probe/red_hbd_rerank_rate_build.log`.
+- GREEN:
+  - Focused l19 tests: 5 cases / 38 assertions; full l19 suite 38/38 cases,
+    145,252 assertions (`build/n2_ref_probe/l19_after_hbd_rerank_rate.log`).
+  - `probe_hbd_rerank_diff.py` slice 1 vs slice 2: 12 cases (10/12-bit 4:2:0
+    and monochrome, 64x64/128x128, 4/8 frames, plain and full filter chain);
+    all decode exactly to their own encoder recon with FFmpeg/libdav1d; 6 cases
+    differ old-vs-new (`ldp10_420_128_4f_checker_full` and all five 12-bit
+    cases). Log: `build/n2_ref_probe/probe_hbd_rerank_diff_slice2.log`.
+  - qp50/qp100/qp200 probes for 10/12-bit 4:2:0 and monochrome low-delay P
+    (deblock/CDEF/restoration at qp200) all decode exactly to encoder recon:
+    `build/n2_ref_probe/probe_hbd_rerank_qindex.log`.
+  - Re-run HBD probes ALL_OK: `probe_hbd_ldp_filters.py`,
+    `probe_12bit_420_ldp.py`, `probe_mono12.py`, `probe_ldp_hbd_chroma.py`,
+    `probe_12bit_420.py`, `probe_hbd_rest.py`, `probe_hbd_rest_long.py`,
+    `probe_hbd_mono_mt.py` and the 10-bit low-delay P probes
+    (`build/n2_ref_probe/probe_hbd_batch_after_rerank_rate.log`).
+  - Full Release CTest 25/25 in 267.77 s; full Debug ASan CTest 25/25 in
+    1071.02 s; GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_hbd_rerank_rate_build.log`,
+  `build/n2_ref_probe/l19_after_hbd_rerank_rate.log`,
+  `build/n2_ref_probe/probe_hbd_rerank_diff_slice2.log`,
+  `build/n2_ref_probe/probe_hbd_rerank_qindex.log`,
+  `build/n2_ref_probe/probe_hbd_batch_after_rerank_rate.log`.
+- Stack fix found during the gate run: with the lossy scoring scratch and
+  candidate prediction planes on the stack, the in-process CLI test
+  `CDEF-4d R4b-2: CLI --restoration changes the stream + recon; refusals`
+  crashed with a 1 MB stack overflow on its 10-bit low-delay P multi-tile
+  restoration encode (the standalone CLI exited 0; the test harness stack
+  is deeper). Moving the prediction planes, the 32x32 scan and the lossy
+  scoring chain into the heap `HbdRerankScratch` (~75 KB) fixed the crash;
+  the focused and full l19 suites, GATE and FATE were re-run on the fixed
+  code and the full CTest gates below are from the fixed code.
