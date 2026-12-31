@@ -1629,6 +1629,63 @@ TEST_CASE("HBD 4:4:4/4:2:2 low-delay P: zero-residual P frame is coded as skip")
     }
 }
 
+// Steering item 3: the 8-bit 4:4:4/4:2:2 low-delay P leaf uses the skip
+// decision from chooseInterCandidate. A P frame identical to its reference has
+// zero residual (every TU eobs to zero), so the fullCost no-coefficient arm
+// selects skip=1 and the emitter codes the block as skip (recon stays the
+// prediction); F1FrameDecision reports the signalled skip flag.
+TEST_CASE("8-bit 4:4:4/4:2:2 low-delay P: zero-residual P frame is coded as skip") {
+    for (int f422 : {0, 1}) {
+        const int w = 64, h = 64;
+        const int cw = f422 ? 32 : 64, ch = 64;
+        const std::uint8_t value = 128;
+        pixels::Plane srcY(w, h, 8), srcU(cw, ch, 8), srcV(cw, ch, 8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY.at(x, y) = value;
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU.at(x, y) = value;
+                srcV.at(x, y) = value;
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, w, h, false, false, false, false, f422 ? false : true, f422 ? true : false, 8);
+        CAPTURE(f422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20);
+        pixels::Plane recY(w, h, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d0{};
+        const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY, srcU, srcV, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY, &recU,
+            &recV, &d0, 100, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu0 > 0u);
+        // P-frame source = frame-0 recon: the reference is identical, so the
+        // whole 64x64 block has zero residual.
+        pixels::Plane srcY2(w, h, 8), srcU2(cw, ch, 8), srcV2(cw, ch, 8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) srcY2.at(x, y) = recY.at(x, y);
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                srcU2.at(x, y) = recU.at(x, y);
+                srcV2.at(x, y) = recV.at(x, y);
+            }
+        l19_encoder::F1FrameDecision d1{};
+        const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame(
+            enc, srcY2, srcU2, srcV2, dst.data(), static_cast<std::uint32_t>(dst.size()), &recY,
+            &recU, &recV, &d1, 100, 33847u, 30.0, w, h, 0);
+        REQUIRE(tu1 > 0u);
+        CHECK(d1.skip == 1u);
+        bool reconOk = true;
+        for (int y = 0; y < h && reconOk; ++y)
+            for (int x = 0; x < w; ++x)
+                if (recY.at(x, y) != srcY2.at(x, y)) {
+                    reconOk = false;
+                    break;
+                }
+        CHECK(reconOk);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
 // Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
 // must predict luma and both chroma planes at the searched MV with the real
 // chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where
@@ -2218,6 +2275,192 @@ TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 lossy chroma reconstruction uses every TX_
               (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
                                     (std::int64_t)rr.candRate[0],
                                     (std::int64_t)rr.candSse[0]));
+    }
+}
+
+// Steering item 3: the 8-bit 4:4:4/4:2:2 lossy re-rank rate follows
+// svt_aom_full_cost (rd_cost.c:1349-1470): coded residual rate = fastLumaRate +
+// fastChromaRate + coefficient bits + getTxSizeBits(0) at the 64x64 cell's zero
+// TX context + skipFacBits[0][0]; the skipSearch option uses fastChromaRate +
+// skipFacBits[0][1] (inter skip has no TX-size bits) and wins only when
+// strictly cheaper. A zero-coefficient residual always takes the no-coeff arm.
+TEST_CASE("8-bit re-rank: lossy rate follows the reference fullCost components") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32, ch = 64;
+        const int base = 100, delta = 70;
+        std::vector<std::uint8_t> srcY(64 * 64), refYv(64 * 64);
+        std::vector<std::uint8_t> srcU(cw * ch), refUv(cw * ch), srcV(cw * ch), refVv(cw * ch);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const int x = i % 64, y = i / 64;
+            refYv[i] = static_cast<std::uint8_t>(base);
+            srcY[i] = static_cast<std::uint8_t>(base + (((x + y) & 1) ? delta : -delta));
+        }
+        for (int i = 0; i < cw * ch; ++i) {
+            refUv[i] = static_cast<std::uint8_t>(base);
+            srcU[i] = static_cast<std::uint8_t>(base);
+            refVv[i] = static_cast<std::uint8_t>(base);
+            srcV[i] = static_cast<std::uint8_t>(base);
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refUv, cw, ch, 16, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refVv, cw, ch, 16, &strideC);
+        std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+        pipeline::buildDefaultInterRateTables(tables.get(), 10, 1);
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = static_cast<std::uint32_t>(cw);
+        in.srcV = srcV.data();
+        in.srcStrideV = static_cast<std::uint32_t>(cw);
+        in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 10;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+
+        std::uint8_t above[16] = {0}, left[16] = {0};
+        const std::uint8_t zero[16] = {0};
+        l16_rdo::FullCostCtx fc{};
+        fc.me = &tables->me;
+        fc.txMode = l16_rdo::kTxModeSelect;
+        fc.skipCoeffCtx = 0;
+        fc.skipModeCtx = 0;
+        fc.tuneSsimLevel = 0;
+        fc.shutFastRate = 0;
+        fc.blkSkipDecision = 1;
+        fc.bsize = static_cast<std::int32_t>(entropy::BLOCK_64X64);
+        fc.bwidth = 64;
+        fc.bheight = 64;
+        fc.blkOrgX = 0;
+        fc.blkOrgY = 0;
+        fc.upAvailable = 0;
+        fc.leftAvailable = 0;
+        fc.aboveBsize = 0;
+        fc.leftBsize = 0;
+        fc.aboveInter = 0;
+        fc.leftInter = 0;
+        fc.mbToRightEdge = 0;
+        fc.mbToBottomEdge = 0;
+        fc.txfmAbovePtr = zero;
+        fc.txfmLeftPtr = zero;
+        fc.aboveTxfmCtx = above;
+        fc.leftTxfmCtx = left;
+        l16_rdo::FullCostCand cand{};
+        cand.refFrame[0] = 1;  // LAST_FRAME
+        cand.useIntrabc = 0;
+        const std::uint64_t txSizeBits = l16_rdo::getTxSizeBits(fc, cand, 0, true);
+        const std::uint64_t skipFacCoded = (std::uint64_t)tables->me.skipFacBits[0][0];
+
+        pipeline::InterRerankResult rr{};
+        CHECK(pipeline::chooseInterCandidate(tr, in, &rr) == 0u);
+        CAPTURE(chroma444);
+        CHECK(rr.candSkip[0] == 0u);
+        CHECK(rr.candCoeffBits[0] > 0u);
+        const std::uint64_t predSse = (std::uint64_t)4096 * delta * delta;
+        CHECK(rr.candSse[0] < predSse);
+        CHECK(txSizeBits > 0u);
+        CHECK(rr.candRate[0] == tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate +
+                                   rr.candCoeffBits[0] + txSizeBits + skipFacCoded);
+        CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                                      (std::int64_t)rr.candRate[0],
+                                                      (std::int64_t)rr.candSse[0]));
+
+        // fastChromaRate is part of the fullCost mode rate.
+        tr.cands[0].fastChromaRate = 37;
+        pipeline::InterRerankResult rrC{};
+        CHECK(pipeline::chooseInterCandidate(tr, in, &rrC) == 0u);
+        CHECK(rrC.candRate[0] == rr.candRate[0] + 37u);
+
+        // With skipSearch on, the strong checkerboard residual (depth-0
+        // TX_64X64 cannot represent its Nyquist energy while its coefficient
+        // bits are expensive) is coded as skip with the fullCost skip rate.
+        tr.cands[0].fastChromaRate = 0;
+        in.skipSearch = 1;
+        pipeline::InterRerankResult rrS{};
+        CHECK(pipeline::chooseInterCandidate(tr, in, &rrS) == 0u);
+        CHECK(rrS.candSkip[0] == 1u);
+        CHECK(rrS.candCoeffBits[0] == 0u);
+        CHECK(rrS.candSse[0] == predSse);
+        CHECK(rrS.candRate[0] == tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate +
+                                     (std::uint64_t)tables->me.skipFacBits[0][1]);
+        CHECK(rrS.candCost[0] < rr.candCost[0]);
+    }
+}
+
+TEST_CASE("8-bit re-rank: zero-coefficient residual is coded as skip with the fullCost no-coeff rate") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32, ch = 64;
+        const int base = 100, delta = 3;
+        std::vector<std::uint8_t> srcY(64 * 64), refYv(64 * 64);
+        std::vector<std::uint8_t> srcU(cw * ch), refUv(cw * ch), srcV(cw * ch), refVv(cw * ch);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const int x = i % 64, y = i / 64;
+            refYv[i] = static_cast<std::uint8_t>(base);
+            srcY[i] = static_cast<std::uint8_t>(base + (((x + y) & 1) ? delta : -delta));
+        }
+        for (int i = 0; i < cw * ch; ++i) {
+            refUv[i] = static_cast<std::uint8_t>(base);
+            srcU[i] = static_cast<std::uint8_t>(base);
+            refVv[i] = static_cast<std::uint8_t>(base);
+            srcV[i] = static_cast<std::uint8_t>(base);
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refUv, cw, ch, 16, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refVv, cw, ch, 16, &strideC);
+        std::unique_ptr<pipeline::InterRateTables> tables(new pipeline::InterRateTables());
+        pipeline::buildDefaultInterRateTables(tables.get(), 220, 1);
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = static_cast<std::uint32_t>(cw);
+        in.srcV = srcV.data();
+        in.srcStrideV = static_cast<std::uint32_t>(cw);
+        in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 220;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        const std::uint64_t predSse = (std::uint64_t)4096 * delta * delta;
+        for (int skipSearch : {0, 1}) {
+            in.skipSearch = skipSearch;
+            pipeline::InterRerankResult rr{};
+            CHECK(pipeline::chooseInterCandidate(tr, in, &rr) == 0u);
+            CAPTURE(chroma444);
+            CAPTURE(skipSearch);
+            CHECK(rr.candSkip[0] == 1u);
+            CHECK(rr.candCoeffBits[0] == 0u);
+            CHECK(rr.candSse[0] == predSse);
+            CHECK(rr.candRate[0] == tr.cands[0].fastLumaRate + tr.cands[0].fastChromaRate +
+                                         (std::uint64_t)tables->me.skipFacBits[0][1]);
+            CHECK(rr.candCost[0] == (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                                          (std::int64_t)rr.candRate[0],
+                                                          (std::int64_t)rr.candSse[0]));
+            CHECK(rr.chosenCost == rr.candCost[0]);
+        }
     }
 }
 

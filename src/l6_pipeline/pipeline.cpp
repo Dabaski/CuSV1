@@ -5449,6 +5449,10 @@ void encodeFrameInterZeroMvChromaQ(
     w->allow_update_cdf = 1;
     w->pos = 0;
     const bool searched = searchedDecision != nullptr && interPredictionFn != nullptr;
+    // Steering item 3: the 8-bit 4:4:4/4:2:2 leaf honors the skip decision
+    // (chooseInterCandidate with skipSearch); lossless qindex == 0 always
+    // codes the 4x4 WHT residual chain with skip=0.
+    const bool skip = qindex != 0 && searched && searchedDecision->block_mi.skip != 0;
     if (searched) {
         if (!predictInterSearchedChroma(
                 *searchedDecision, interPredictionFn, &refY.at(0, 0),
@@ -5485,12 +5489,12 @@ void encodeFrameInterZeroMvChromaQ(
             searchedDecision->block_mi.mv[0][0], searchedDecision->block_mi.mv[0][1],
             static_cast<std::int32_t>(searchedDecision->predmv[0].x),
             static_cast<std::int32_t>(searchedDecision->predmv[0].y),
-            searchedDecision->drl_index, 1, 0);
+            searchedDecision->drl_index, 1, skip ? 1 : 0);
     } else {
         writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
     }
     if (qindex != 0)
-        writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
+        writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, skip ? 1 : 0, 16, 16);
     std::int16_t lscan[1024], scan4[16];
     transforms::defaultScan32x32(lscan);
     transforms::defaultScan4x4(scan4);
@@ -5513,7 +5517,7 @@ void encodeFrameInterZeroMvChromaQ(
                                            entropy::COMPONENT_CHROMA, cna, planeMiCols,
                                            planeMiRows, w, fc, qindex, scan4);
         }
-    } else {
+    } else if (!skip) {
         transforms::QuantTables qt;
         transforms::buildQuantTables(qindex, qt);
         // Luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain.

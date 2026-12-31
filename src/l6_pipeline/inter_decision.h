@@ -406,6 +406,13 @@ struct InterRerankInput {
     std::int32_t qindex;
     std::uint8_t allowHighPrecisionMv;  // 1 for the low-delay P cell
     cl::InterPredictionFn interPredictionFn;
+    // Steering item 3: when set, lossy scoring compares the coded residual
+    // against the skip option (reconstruction = prediction, distortion =
+    // prediction SSE, rate = fastLumaRate + fastChromaRate + skipFacBits[0][1];
+    // inter skip has no TX-size symbol bits) and chooses skip only when its
+    // RDCOST is strictly smaller. The 8-bit 4:4:4/4:2:2 low-delay P leaf sets
+    // this; its emitter codes skip=1 blocks.
+    int skipSearch;
 };
 
 struct InterRerankResult {
@@ -414,14 +421,23 @@ struct InterRerankResult {
     std::uint64_t candCost[kInterDecisionMaxCands];
     std::uint64_t candSse[kInterDecisionMaxCands];   // distortion used in the cost
     std::uint64_t candRate[kInterDecisionMaxCands];  // rate used in the cost
+    std::uint64_t candCoeffBits[kInterDecisionMaxCands];  // coefficient bits in that rate
+    std::uint8_t candSkip[kInterDecisionMaxCands];        // 1 = skip option chosen
     std::uint32_t evaluated;
 };
 
 // Re-evaluate trace.cands[0..numCands) on the real 8-bit planes. Single
 // reference, simple-translation, non-interintra candidates are evaluated; the
 // others (compound, warped, OBMC, inter-intra) are left at the max sentinel
-// and cannot win. Returns the chosen index, or kInterDecisionMaxCands when
-// nothing could be evaluated (the caller then keeps its proxy decision).
+// and cannot win. For lossy qindex > 0 the cost follows svt_aom_full_cost
+// (rd_cost.c:1349-1470): coded residual rate = fastLumaRate + fastChromaRate +
+// coefficient bits + getTxSizeBits(0) at the 64x64 cell's zero TX context +
+// skipFacBits[0][0]; a zero-coefficient block takes the no-coeff arm
+// (fastLumaRate + fastChromaRate + skipFacBits[0][1]) and the emitter codes
+// skip=1; with in.skipSearch the skip option uses the skip rate and wins only
+// when strictly cheaper. Lossless qindex == 0 keeps the real-plane WHT
+// coefficient-bit model. Returns the chosen index, or kInterDecisionMaxCands
+// when nothing could be evaluated (the caller then keeps its proxy decision).
 std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
                                    const InterRerankInput& in,
                                    InterRerankResult* out = nullptr);

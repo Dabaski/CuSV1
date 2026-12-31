@@ -2187,6 +2187,10 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     pipeline::InterDecisionTrace tr{};
                     std::vector<pipeline::InterCarriedState> carried(1);
                     (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                    // Normalize the proxy's skip/tx_depth; the HBD-style 8-bit
+                    // skip decision below sets blk.block_mi.skip (tx_depth stays 0).
+                    blk.block_mi.skip = 0;
+                    blk.block_mi.tx_depth = 0;
                     // Real 8-bit re-rank (steering item 3): the proxy decision
                     // supplies the candidate trace; every simple single-reference
                     // candidate is re-evaluated on the real 4:4:4/4:2:2 planes
@@ -2218,6 +2222,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         rrIn.qindex = baseQIdx;
                         rrIn.allowHighPrecisionMv = 1;
                         rrIn.interPredictionFn = &interPredictAdapter;
+                        rrIn.skipSearch = 1;
                         pipeline::InterRerankResult rr{};
                         const std::uint32_t chosen8 =
                             pipeline::chooseInterCandidate(tr, rrIn, &rr);
@@ -2240,12 +2245,12 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                             blk.predmv[0].as_int = static_cast<std::uint32_t>(wc.predMv[0]);
                             blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
                             blk.drl_index = wc.drlIndex;
+                            blk.block_mi.skip = rr.candSkip[chosen8];
                             rerankChosenIndex = chosen8;
                             rerankChosenCost = rr.chosenCost;
                             rerankChosenDist = rr.candSse[chosen8];
                         }
                     }
-                    blk.block_mi.skip = 0;
                     blk.block_mi.tx_depth = 0;
                     pipeline::encodeFrameInterZeroMvChromaQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
@@ -2262,7 +2267,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         result->mode = blk.block_mi.mode;
                         result->mvX = blk.block_mi.mv[0][0];
                         result->mvY = blk.block_mi.mv[0][1];
-                        result->skip = 0;
+                        result->skip = blk.block_mi.skip;
                         result->txDepth = 0;
                     }
                 } else {

@@ -8290,6 +8290,39 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   753.9 s) matrix reruns 0 failures in isolated output dirs. Full
   Release CTest 25/25 in 267.56 s; full Debug ASan CTest 25/25 in
   1076.46 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- 8-bit 4:4:4/4:2:2 low-delay P fullCost-aligned re-rank, skip
+  decision and skip-aware leaf (steering item 3, slice 5)
+  (2026-12-31): InterRerankInput gains skipSearch;
+  InterRerankResult gains candCoeffBits and candSkip; evaluateLossy8
+  reports blockHasCoeff. cellTxSizeBits (renamed from hbdTxSizeBits,
+  shared by both re-ranks) supplies getTxSizeBits for the 64x64
+  cell's zero TX context. chooseInterCandidate (lossy qindex > 0):
+  coded residual rate = fastLumaRate + fastChromaRate + coeffBits +
+  cellTxSizeBits(0,true) + skipFacBits[0][0]; zero-coeff arm skip=1
+  with fastLumaRate + fastChromaRate + skipFacBits[0][1];
+  skipSearch skip option uses that skip rate with strict <. The
+  driver's 8-bit 4:4:4/4:2:2 branch normalizes proxy skip/tx_depth,
+  sets rrIn.skipSearch=1, copies rr.candSkip to blk.block_mi.skip
+  and F1FrameDecision.skip; encodeFrameInterZeroMvChromaQ honors
+  skip (skip flag + TX_MODE_SELECT tx-size with skip context,
+  luma TX_64X64 + chroma TX_32X32 residual chains skipped when
+  skip=1 so recon stays the prediction; lossless keeps WHT chain
+  with skip=0). 8-bit deblock/CDEF skip grids already follow
+  tileDecisions. Tests: zero-residual P frame coded as skip (64x64
+  4:4:4/4:2:2 8-bit); lossy rate follows fullCost components;
+  zero-coefficient residual fullCost no-coeff arm. RED: behavioral
+  CHECK(d1.skip==1u) 0==1 (red_8bit_skip_444.log); C2039
+  candSkip/candCoeffBits/skipSearch (red_8bit_cost_build.log). GREEN:
+  focused 5 cases/98 assertions; full l19 53/53 cases, 186,498
+  assertions; l6 577/577, 1,499,074; CLI 74/74, 951,267;
+  probe_8bit_cost.py 38 cases ALL_OK (17 eight-bit 4:4:4/4:2:2
+  streams changed and shrank, e.g. 444_8 ramp q180 6,060 -> 1,523
+  bytes, 422_8 checker 128x128 q100 12,739 -> 4,126; HBD, 8-bit
+  4:2:0/mono and lossless controls byte-identical); 14 probes
+  ALL_OK; part-3 (936 cases, 490.6 s) and part-4 (1,392 cases,
+  732.0 s) matrix reruns 0 failures in isolated output dirs. Full
+  Release CTest 25/25 in 267.94 s; full Debug ASan CTest 25/25 in
+  1078.77 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
