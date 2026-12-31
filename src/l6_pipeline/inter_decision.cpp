@@ -3053,16 +3053,15 @@ namespace {
 bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput& in,
                           std::uint16_t* predY, std::uint16_t* predU, std::uint16_t* predV,
                           std::uint64_t* sseOut) {
-    cl::ClPcs pcs{};
-    pcs.aligned_width = 64;
-    pcs.aligned_height = 64;
-    pcs.sb_size = 64;
+    const int cw = in.chroma444 ? 64 : 32;
+    const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
+    const bool hasUv = !in.monochrome;
     cl::ClEdCtx ed{};
     ed.bsize = entropy::BLOCK_64X64;
     ed.bwidth = 64;
     ed.bheight = 64;
-    ed.bwidth_uv = 32;
-    ed.bheight_uv = 32;
+    ed.bwidth_uv = static_cast<std::uint16_t>(cw);
+    ed.bheight_uv = static_cast<std::uint16_t>(ch);
     ed.sq_size = 64;
     ed.blk_org_x = 0;
     ed.blk_org_y = 0;
@@ -3080,55 +3079,47 @@ bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput&
     blk.block_mi.skip = 0;
     blk.block_mi.tx_depth = 0;
 
-    cl::InterCodingLoopCarrier carrier{};
-    carrier.pcs = &pcs;
-    carrier.ed = &ed;
-    carrier.blk = &blk;
-    carrier.bsize = entropy::BLOCK_64X64;
-    carrier.blk_org_x = 0;
-    carrier.blk_org_y = 0;
-    carrier.bwidth = 64;
-    carrier.bheight = 64;
-    carrier.bwidth_uv = 32;
-    carrier.bheight_uv = 32;
-    carrier.shape = 0;
-    carrier.txb_itr = 0;
-    carrier.coded_area_sb = 64;
-    carrier.coded_area_sb_uv = 16;
-    carrier.is_16bit = 1;
-    carrier.bit_depth = (std::uint8_t)in.bitDepth;
-    carrier.encoder_bit_depth = (std::uint8_t)in.bitDepth;
-    carrier.has_uv = in.monochrome ? 0 : 1;
-    carrier.sb_size = 64;
-    carrier.ref_pic_l0 = reinterpret_cast<const std::uint8_t*>(in.refY);
-    carrier.ref_l0_stride = in.refStrideY;
-    carrier.ref_pic_l1 = nullptr;
-    carrier.ref_l1_stride = 0;
-    carrier.ref_pic_u1 = nullptr;
-    carrier.ref_u1_stride = 0;
-    carrier.ref_pic_v1 = nullptr;
-    carrier.ref_v1_stride = 0;
-    carrier.ref_pic_u = reinterpret_cast<const std::uint8_t*>(in.refU);
-    carrier.ref_u_stride = in.refStrideU;
-    carrier.ref_pic_v = reinterpret_cast<const std::uint8_t*>(in.refV);
-    carrier.ref_v_stride = in.refStrideV;
-    carrier.recon_y = reinterpret_cast<std::uint8_t*>(predY);
-    carrier.recon_y_stride = 64;
-    carrier.recon_u = reinterpret_cast<std::uint8_t*>(predU);
-    carrier.recon_u_stride = 32;
-    carrier.recon_v = reinterpret_cast<std::uint8_t*>(predV);
-    carrier.recon_v_stride = 32;
-    carrier.interPredictionFn = in.interPredictionFn;
+    // Real-subampling prediction through the wall: 4:2:0 (1,1), 4:2:2 (1,0) and
+    // 4:4:4 (0,0). The destination planes are block-local uint16 buffers with
+    // element strides 64 / cw.
     cl::InterPredictionArgs ia{};
-    cl::buildInterPredictionArgs(carrier, ia);
+    ia.blk = &blk;
+    ia.bsize = entropy::BLOCK_64X64;
+    ia.shape = 0;
+    ia.blk_org_x = 0;
+    ia.blk_org_y = 0;
+    ia.component_mask = hasUv ? cl::kPictureBufferDescFullMask : cl::kPictureBufferDescLumaMask;
+    ia.encoder_bit_depth = static_cast<std::uint8_t>(in.bitDepth);
+    ia.is_16bit = 1;
+    ia.ref_pic_l0 = reinterpret_cast<const std::uint8_t*>(in.refY);
+    ia.ref_l0_stride = in.refStrideY;
+    ia.ref_pic_l1 = nullptr;
+    ia.ref_l1_stride = 0;
+    ia.ref_pic_u = reinterpret_cast<const std::uint8_t*>(in.refU);
+    ia.ref_u_stride = in.refStrideU;
+    ia.ref_pic_v = reinterpret_cast<const std::uint8_t*>(in.refV);
+    ia.ref_v_stride = in.refStrideV;
+    ia.ref_pic_u1 = nullptr;
+    ia.ref_u1_stride = 0;
+    ia.ref_pic_v1 = nullptr;
+    ia.ref_v1_stride = 0;
+    ia.frame_width = 64;
+    ia.frame_height = 64;
+    ia.super_block_size = 64;
+    ia.mb_to_left_edge = 0;
+    ia.mb_to_right_edge = 0;
+    ia.mb_to_top_edge = 0;
+    ia.mb_to_bottom_edge = 0;
+    ia.subsampling_x = static_cast<std::uint8_t>(in.chroma444 ? 0 : 1);
+    ia.subsampling_y = static_cast<std::uint8_t>((in.chroma444 || in.chroma422) ? 0 : 1);
     in.interPredictionFn(ed, ia, nullptr, nullptr, nullptr,
                          reinterpret_cast<std::uint8_t*>(predY), 64,
-                         reinterpret_cast<std::uint8_t*>(predU), 32,
-                         reinterpret_cast<std::uint8_t*>(predV), 32);
+                         reinterpret_cast<std::uint8_t*>(predU), static_cast<std::uint32_t>(cw),
+                         reinterpret_cast<std::uint8_t*>(predV), static_cast<std::uint32_t>(cw));
 
-    // Distortion on the real uint16 planes: luma SSE on 64x64 plus both 4:2:0
-    // chroma planes on 32x32 (the reference full-loop full_dist sums all
-    // three planes). Element strides, the real-address convention.
+    // Distortion on the real uint16 planes: luma SSE on 64x64 plus both chroma
+    // planes on their real geometry (cw x ch: 32x32 4:2:0, 32x64 4:2:2,
+    // 64x64 4:4:4). Element strides, the real-address convention.
     std::uint64_t sse = 0;
     for (int r = 0; r < 64; ++r) {
         for (int cc = 0; cc < 64; ++cc) {
@@ -3136,12 +3127,12 @@ bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput&
             sse += (std::uint64_t)(d * d);
         }
     }
-    if (!in.monochrome) {
-        for (int r = 0; r < 32; ++r) {
-            for (int cc = 0; cc < 32; ++cc) {
-                int d = (int)predU[r * 32 + cc] - (int)in.srcU[(std::size_t)r * in.srcStrideU + cc];
+    if (hasUv) {
+        for (int r = 0; r < ch; ++r) {
+            for (int cc = 0; cc < cw; ++cc) {
+                int d = (int)predU[r * cw + cc] - (int)in.srcU[(std::size_t)r * in.srcStrideU + cc];
                 sse += (std::uint64_t)(d * d);
-                d = (int)predV[r * 32 + cc] - (int)in.srcV[(std::size_t)r * in.srcStrideV + cc];
+                d = (int)predV[r * cw + cc] - (int)in.srcV[(std::size_t)r * in.srcStrideV + cc];
                 sse += (std::uint64_t)(d * d);
             }
         }
@@ -3158,8 +3149,8 @@ bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput&
 // arrays on the stack).
 struct HbdRerankScratch {
     std::uint16_t predY[64 * 64];
-    std::uint16_t predU[32 * 32];
-    std::uint16_t predV[32 * 32];
+    std::uint16_t predU[64 * 64];
+    std::uint16_t predV[64 * 64];
     std::int16_t scan32[1024];
     std::int16_t res[4096];
     std::int32_t coeff[4096];
@@ -3266,62 +3257,87 @@ bool evaluateHbdLossy(const InterDecisionCand& c, const InterHbdRerankInput& in,
         coeffBits += tout.y;
     }
     // ---- chroma ----
+    // The HBD 4:4:4/4:2:2/4:2:0 inter leaf codes TX_32X32 DCT_DCT chroma TUs:
+    // four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, one per 32x32
+    // 4:2:0 plane. Each TU is transformed, quantized, inverse-reconstructed and
+    // coefficient-rate-estimated on its real 32x32 block.
     if (!in.monochrome) {
+        const int cw = in.chroma444 ? 64 : 32;
+        const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
         for (int plane = 0; plane < 2; ++plane) {
             const std::uint16_t* csrc = plane ? in.srcV : in.srcU;
             const std::uint32_t cstride = plane ? in.srcStrideV : in.srcStrideU;
             const std::uint16_t* cpred = plane ? predV : predU;
-            for (int r = 0; r < 32; ++r) {
-                for (int cc = 0; cc < 32; ++cc) {
-                    scratch->res[r * 32 + cc] = static_cast<std::int16_t>(
-                        static_cast<int>(csrc[(std::size_t)r * cstride + cc]) -
-                        static_cast<int>(cpred[r * 32 + cc]));
+            for (int ty = 0; ty < ch; ty += 32) {
+                for (int tx = 0; tx < cw; tx += 32) {
+                    for (int r = 0; r < 32; ++r) {
+                        for (int cc = 0; cc < 32; ++cc) {
+                            scratch->res[r * 32 + cc] = static_cast<std::int16_t>(
+                                static_cast<int>(csrc[(std::size_t)(ty + r) * cstride + tx + cc]) -
+                                static_cast<int>(cpred[(ty + r) * cw + tx + cc]));
+                        }
+                    }
+                    transforms::TxfmParamHb ctp{};
+                    ctp.txType = transforms::TxType::DCT_DCT;
+                    ctp.txSize = transforms::TxSize::TX_32X32;
+                    ctp.lossless = 0;
+                    ctp.bd = bd;
+                    ctp.isHbd = 1;
+                    ctp.eob = 0;
+                    std::memset(scratch->coeff, 0, 1024 * sizeof(std::int32_t));
+                    transforms::highbdFwdTxfmHb(scratch->res, scratch->coeff, 32, ctp);
+                    std::memset(scratch->qc, 0, sizeof(scratch->qc));
+                    std::memset(scratch->dq, 0, sizeof(scratch->dq));
+                    std::uint16_t ceob = 0;
+                    transforms::quantizeFpHb(scratch->coeff, qt, scan32, 1024, 1, scratch->qc,
+                                             scratch->dq, &ceob);
+                    if (ceob > 0) {
+                        for (int r = 0; r < 32; ++r)
+                            for (int cc = 0; cc < 32; ++cc)
+                                scratch->rec[r * 32 + cc] = cpred[(ty + r) * cw + tx + cc];
+                        transforms::invTxfm2dAddHb32x32(scratch->dq, scratch->rec, 32, scratch->rec,
+                                                        32, transforms::TxType::DCT_DCT, bd);
+                        for (int r = 0; r < 32; ++r) {
+                            for (int cc = 0; cc < 32; ++cc) {
+                                const int d = static_cast<int>(scratch->rec[r * 32 + cc]) -
+                                              static_cast<int>(
+                                                  csrc[(std::size_t)(ty + r) * cstride + tx + cc]);
+                                reconSse += static_cast<std::uint64_t>(d * d);
+                            }
+                        }
+                    } else {
+                        for (int r = 0; r < 32; ++r) {
+                            for (int cc = 0; cc < 32; ++cc) {
+                                const int d = static_cast<int>(cpred[(ty + r) * cw + tx + cc]) -
+                                              static_cast<int>(
+                                                  csrc[(std::size_t)(ty + r) * cstride + tx + cc]);
+                                reconSse += static_cast<std::uint64_t>(d * d);
+                            }
+                        }
+                    }
+                    l16_rdo::TxbCoeffBufs bufs{
+                        nullptr,
+                        plane == 0 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr,
+                        plane == 1 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr};
+                    l16_rdo::TxbEstimateIn tin{};
+                    tin.ctx = &tc;
+                    tin.bufs = &bufs;
+                    tin.yOrigin = 0;
+                    tin.cbOrigin = 0;
+                    tin.yEob = 0;
+                    tin.cbEob = plane == 0 ? ceob : 0;
+                    tin.crEob = plane == 1 ? ceob : 0;
+                    tin.txSize = static_cast<std::int32_t>(entropy::TX_32X32);
+                    tin.txSizeUv = static_cast<std::int32_t>(entropy::TX_32X32);
+                    tin.txType = 0;
+                    tin.txTypeUv = 0;
+                    tin.componentType =
+                        plane == 0 ? l16_rdo::kComponentChromaCb : l16_rdo::kComponentChromaCr;
+                    l16_rdo::TxbEstimateOut tout{};
+                    l16_rdo::txbEstimateCoeffBits(tin, &tout);
+                    coeffBits += plane == 0 ? tout.cb : tout.cr;
                 }
             }
-            transforms::TxfmParamHb ctp{};
-            ctp.txType = transforms::TxType::DCT_DCT;
-            ctp.txSize = transforms::TxSize::TX_32X32;
-            ctp.lossless = 0;
-            ctp.bd = bd;
-            ctp.isHbd = 1;
-            ctp.eob = 0;
-            std::memset(scratch->coeff, 0, 1024 * sizeof(std::int32_t));
-            transforms::highbdFwdTxfmHb(scratch->res, scratch->coeff, 32, ctp);
-            std::memset(scratch->qc, 0, sizeof(scratch->qc));
-            std::memset(scratch->dq, 0, sizeof(scratch->dq));
-            std::uint16_t ceob = 0;
-            transforms::quantizeFpHb(scratch->coeff, qt, scan32, 1024, 1, scratch->qc, scratch->dq, &ceob);
-            std::memcpy(scratch->rec, cpred, 1024 * sizeof(std::uint16_t));
-            if (ceob > 0)
-                transforms::invTxfm2dAddHb32x32(scratch->dq, scratch->rec, 32, scratch->rec, 32,
-                                                transforms::TxType::DCT_DCT, bd);
-            for (int r = 0; r < 32; ++r) {
-                for (int cc = 0; cc < 32; ++cc) {
-                    const int d = static_cast<int>(scratch->rec[r * 32 + cc]) -
-                                  static_cast<int>(csrc[(std::size_t)r * cstride + cc]);
-                    reconSse += static_cast<std::uint64_t>(d * d);
-                }
-            }
-            l16_rdo::TxbCoeffBufs bufs{
-                nullptr,
-                plane == 0 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr,
-                plane == 1 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr};
-            l16_rdo::TxbEstimateIn tin{};
-            tin.ctx = &tc;
-            tin.bufs = &bufs;
-            tin.yOrigin = 0;
-            tin.cbOrigin = 0;
-            tin.yEob = 0;
-            tin.cbEob = plane == 0 ? ceob : 0;
-            tin.crEob = plane == 1 ? ceob : 0;
-            tin.txSize = static_cast<std::int32_t>(entropy::TX_32X32);
-            tin.txSizeUv = static_cast<std::int32_t>(entropy::TX_32X32);
-            tin.txType = 0;
-            tin.txTypeUv = 0;
-            tin.componentType = plane == 0 ? l16_rdo::kComponentChromaCb : l16_rdo::kComponentChromaCr;
-            l16_rdo::TxbEstimateOut tout{};
-            l16_rdo::txbEstimateCoeffBits(tin, &tout);
-            coeffBits += plane == 0 ? tout.cb : tout.cr;
         }
     }
     *reconSseOut = reconSse;

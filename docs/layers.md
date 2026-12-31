@@ -8104,6 +8104,21 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   l19 40/40 cases, 186,214 assertions; 12 old-vs-new probe cases all
   dec == recon with 12 stream differences; HBD 4:4:4/4:2:2 and 12-bit LDP
   probes ALL_OK.
+- HBD 4:4:4/4:2:2 low-delay P re-rank on the real planes (2026-12-31):
+  `InterHbdRerankInput` gains `chroma444`/`chroma422`; `evaluateHbdCandidate`
+  predicts with the real subsampling and measures SSE over all real chroma
+  samples; `evaluateHbdLossy` scores each chroma TX_32X32 DCT_DCT TU
+  (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, one per 32x32
+  4:2:0 plane) with highbdFwdTxfmHb, quantizeFpHb, inverse recon SSE and
+  txbEstimateCoeffBits. The 10/12-bit 4:4:4/4:2:2 driver branch runs
+  chooseInterHbdCandidate on the real uint16 planes after the proxy
+  decision and emits the winner (tileDecisions updated for pass-2).
+  NAMED DEVIATION: candidate set still from the 8-bit downshifted proxy
+  decision; 8-bit 4:4:4/4:2:2 has no real-plane re-rank yet. Focused HBD
+  re-rank tests 6 cases/76 assertions; full l19 42/42 cases, 186,254
+  assertions; probe_hbd_chroma_rerank.py 8 old-vs-new cases all dec ==
+  recon with 4 stream differences; probe_ldp_hbd_chroma.py and
+  probe_12bit_ldp.py ALL_OK.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

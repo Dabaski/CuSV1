@@ -311,6 +311,11 @@ struct InterHbdRerankInput {
     std::uint32_t fullLambdaHbd;  // av1LambdaAssignMd full_lambda_md[1]
     int bitDepth;                 // 10 or 12
     bool monochrome;
+    // Chroma format for the real-plane prediction/distortion/rate geometry:
+    // 4:4:4 (64x64 chroma, subsampling 0/0), 4:2:2 (32x64 chroma, 1/0) or the
+    // default 4:2:0 (32x32, 1/1) when both flags are 0.
+    int chroma444;
+    int chroma422;
     // Lossy/lossless selector and rate-table selector. qindex == 0 is the
     // lossless path (prediction-SSE scoring); qindex > 0 uses the HBD
     // transform + quantize + coefficient-bit scoring above.
