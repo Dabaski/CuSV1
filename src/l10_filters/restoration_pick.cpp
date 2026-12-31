@@ -304,16 +304,19 @@ std::int64_t highbdPixelProjError(const std::uint8_t* src8, std::int32_t width, 
     return err;
 }
 
-// get_pixel_proj_error (restoration_pick.c:301-:322). 1:1 in the
-// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 shape: use_highbitdepth is UNUSED and the
-// lowbd path always runs (named deviation).
+// get_pixel_proj_error (restoration_pick.c:301-:322). The pinned reference's
+// normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so highbd selects
+// highbdPixelProjError on the real uint16 planes.
 std::int64_t getPixelProjError(const std::uint8_t* src8, std::int32_t width, std::int32_t height,
     std::int32_t src_stride, const std::uint8_t* dat8, std::int32_t dat_stride, std::int32_t use_highbitdepth,
     std::int32_t* flt0, std::int32_t flt0_stride, std::int32_t* flt1, std::int32_t flt1_stride, std::int32_t* xqd,
     const restoration::SgrParamsType* params) {
-    (void)use_highbitdepth;
     std::int32_t xq[2];
     restoration::decodeXq(xqd, xq, params);
+    if (use_highbitdepth) {
+        return highbdPixelProjError(src8, width, height, src_stride, dat8, dat_stride, flt0,
+            flt0_stride, flt1, flt1_stride, xq, params);
+    }
     return lowbdPixelProjError(
         src8, width, height, src_stride, dat8, dat_stride, flt0, flt0_stride, flt1, flt1_stride, xq, params);
 }
@@ -1335,8 +1338,21 @@ void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
     const std::int32_t highbd = cm->useHighbd;
     const std::int32_t bit_depth = cm->bitDepth;
 
-    std::uint8_t* dgd_start = rsc->dgdBuffer + limits->v_start * rsc->dgdStride + limits->h_start;
-    const std::uint8_t* src_start = rsc->srcBuffer + limits->v_start * rsc->srcStride + limits->h_start;
+    // Real-address convention: highbd buffers are real uint16 planes with
+    // element strides, so the unit offset is scaled by sizeof(uint16_t).
+    std::uint8_t* dgd_start;
+    const std::uint8_t* src_start;
+    if (highbd) {
+        dgd_start = reinterpret_cast<std::uint8_t*>(
+            reinterpret_cast<std::uint16_t*>(rsc->dgdBuffer) +
+            limits->v_start * rsc->dgdStride + limits->h_start);
+        src_start = reinterpret_cast<const std::uint8_t*>(
+            reinterpret_cast<const std::uint16_t*>(rsc->srcBuffer) +
+            limits->v_start * rsc->srcStride + limits->h_start);
+    } else {
+        dgd_start = rsc->dgdBuffer + limits->v_start * rsc->dgdStride + limits->h_start;
+        src_start = rsc->srcBuffer + limits->v_start * rsc->srcStride + limits->h_start;
+    }
 
     const std::int32_t is_uv = rsc->plane > 0;
     const std::int32_t ss_x = is_uv && cm->subsamplingX;
@@ -1559,20 +1575,35 @@ void searchWienerSeg(const restoration::RestorationTileLimits* limits,
         alignas(32) std::int64_t H[wienerWin2 * wienerWin2];
         std::int32_t vfilterd[wienerWin], hfilterd[wienerWin];
 
-        // The highbd dispatch (CONFIG_ENABLE_HIGH_BIT_DEPTH) is dead in the
-        // pinned build; the lowbd stats always run (named deviation, the
-        // getPixelProjError shape).
-        computeStats(wiener_win,
-            rsc->dgdBuffer,
-            rsc->srcBuffer,
-            limits->h_start,
-            limits->h_end,
-            limits->v_start,
-            limits->v_end,
-            rsc->dgdStride,
-            rsc->srcStride,
-            M,
-            H);
+        // The pinned reference's normal build has
+        // CONFIG_ENABLE_HIGH_BIT_DEPTH=1: highbd computes the Wiener statistics
+        // on the real uint16 planes with the live bit-depth divider.
+        if (cm->useHighbd) {
+            computeStatsHighbd(wiener_win,
+                rsc->dgdBuffer,
+                rsc->srcBuffer,
+                limits->h_start,
+                limits->h_end,
+                limits->v_start,
+                limits->v_end,
+                rsc->dgdStride,
+                rsc->srcStride,
+                M,
+                H,
+                cm->bitDepth);
+        } else {
+            computeStats(wiener_win,
+                rsc->dgdBuffer,
+                rsc->srcBuffer,
+                limits->h_start,
+                limits->h_end,
+                limits->v_start,
+                limits->v_end,
+                rsc->dgdStride,
+                rsc->srcStride,
+                M,
+                H);
+        }
 
         wienerDecomposeSepSym(wiener_win, M, H, vfilterd, hfilterd);
         finalizeSymFilter(wiener_win, vfilterd, rui.wiener_info.vfilter);
@@ -1921,6 +1952,22 @@ std::int64_t driveSsePart(const RestFrame* a, const RestFrame* b, std::int32_t p
     std::int32_t hstart, std::int32_t width, std::int32_t vstart, std::int32_t height) {
     const std::uint8_t* pa = a->buf[plane];
     const std::uint8_t* pb = b->buf[plane];
+    const std::int32_t stride = a->stride[plane > 0 ? 1 : 0];
+    std::int64_t sse = 0;
+    for (std::int32_t r = vstart; r < vstart + height; ++r)
+        for (std::int32_t c = hstart; c < hstart + width; ++c) {
+            const std::int32_t e = static_cast<std::int32_t>(pa[r * stride + c]) - pb[r * stride + c];
+            sse += static_cast<std::int64_t>(e) * e;
+        }
+    return sse;
+}
+
+// The highbd SSE walker (svt_aom_highbd_get_{y,u,v}_sse_part): same strided
+// sum of squared differences on real uint16 planes with element strides.
+std::int64_t driveSsePartHighbd(const RestFrame* a, const RestFrame* b, std::int32_t plane,
+    std::int32_t hstart, std::int32_t width, std::int32_t vstart, std::int32_t height) {
+    const std::uint16_t* pa = reinterpret_cast<const std::uint16_t*>(a->buf[plane]);
+    const std::uint16_t* pb = reinterpret_cast<const std::uint16_t*>(b->buf[plane]);
     const std::int32_t stride = a->stride[plane > 0 ? 1 : 0];
     std::int64_t sse = 0;
     for (std::int32_t r = vstart; r < vstart + height; ++r)
@@ -2363,6 +2410,185 @@ bool restorationDriveFrame(std::uint8_t* reconY, std::uint8_t* reconU, std::uint
     return true;
 }
 
+// Full high-bit-depth restoration search: the pinned reference's normal build
+// has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the search runs on the real bitDepth
+// planes with the highbd stats (Wiener), highbd pixel-projection error (SGR),
+// highbd SSE walker and highbd trial filtering, then the selected coefficients
+// are applied to the real planes by restorationDriveFrameHighbd below.
+static bool restorationSearchFrameHbd(
+    const std::uint16_t* reconY, const std::uint16_t* reconU,
+    const std::uint16_t* reconV, const std::uint16_t* inputY,
+    const std::uint16_t* inputU, const std::uint16_t* inputV,
+    std::int32_t strideY, std::int32_t strideU, std::int32_t strideV,
+    std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
+    std::int32_t outType[3], restoration::RestorationInfo* outRsi,
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome,
+    int chroma444, int chroma422, int bitDepth) {
+    if (width <= 0 || height <= 0) return false;
+    if (reconY == nullptr || inputY == nullptr) return false;
+    const std::int32_t cw = chroma444 ? width : width / 2;
+    const std::int32_t ch = (chroma444 || chroma422) ? height : height / 2;
+    if (!monochrome && (reconU == nullptr || reconV == nullptr || inputU == nullptr ||
+                        inputV == nullptr))
+        return false;
+    const std::int32_t unitsCols = (width + 63) / 64;
+    const std::int32_t unitsRows = (height + 63) / 64;
+    const std::int32_t units = unitsCols * unitsRows;
+    const std::int32_t pad = 8;
+
+    std::vector<std::uint16_t> orgY, srcY, trialY, orgU, srcU, trialU, orgV, srcV, trialV;
+    const std::int32_t strideL = width + 2 * pad;
+    const std::int32_t strideC = cw + 2 * pad;
+    auto fill = [&](const std::uint16_t* recon, std::int32_t reconStride, std::int32_t w,
+        std::int32_t h, std::int32_t st, std::vector<std::uint16_t>& dst) {
+        dst.assign((std::size_t)st * (h + 2 * pad), 0);
+        std::uint16_t* f = dst.data() + (std::size_t)pad * st + pad;
+        for (std::int32_t r = 0; r < h; ++r)
+            for (std::int32_t c = 0; c < w; ++c)
+                f[(std::size_t)r * st + c] = recon[(std::size_t)r * reconStride + c];
+    };
+    auto framePtr = [&](std::vector<std::uint16_t>& v, std::int32_t st) -> std::uint8_t* {
+        return reinterpret_cast<std::uint8_t*>(v.data() + (std::size_t)pad * st + pad);
+    };
+    fill(reconY, strideY, width, height, strideL, orgY);
+    fill(inputY, strideY, width, height, strideL, srcY);
+    if (!monochrome) {
+        fill(reconU, strideU, cw, ch, strideC, orgU);
+        fill(inputU, strideU, cw, ch, strideC, srcU);
+        fill(reconV, strideV, cw, ch, strideC, orgV);
+        fill(inputV, strideV, cw, ch, strideC, srcV);
+    } else {
+        orgU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        srcU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        orgV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+        srcV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+    }
+    trialY.assign((std::size_t)strideL * (height + 2 * pad), 0);
+    trialU.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+    trialV.assign((std::size_t)strideC * (ch + 2 * pad), 0);
+
+    RestCm cm{};
+    cm.subsamplingX = chroma444 ? 0 : 1;
+    cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
+    cm.bitDepth = bitDepth;
+    cm.useHighbd = 1;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = monochrome ? 0 : 1;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.useChroma = monochrome ? 0 : 1;
+    cm.sgFilterCtrls.startEp[0] = 0;
+    cm.sgFilterCtrls.endEp[0] = 3;
+    cm.sgFilterCtrls.epInc[0] = 1;
+    cm.sgFilterCtrls.refine[0] = 1;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 0;
+    cm.wnFilterCtrls.useRefinement = 0;
+    cm.frameIsIntraOnly = 1;
+    cm.frmSize.frameHeight = static_cast<std::uint16_t>(height);
+    cm.frmSize.superresUpscaledWidth = static_cast<std::uint16_t>(width);
+    cm.rstInfo[0].unitsPerTile = units;
+    cm.rstInfo[0].horzUnitsPerTile = unitsCols;
+    cm.rstInfo[0].vertUnitsPerTile = unitsRows;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.rstInfo[1] = cm.rstInfo[0];
+    cm.rstInfo[2] = cm.rstInfo[0];
+    const std::int32_t mi_h_calc = (height + restoration::miSize - 1) >> restoration::miSizeLog2;
+    const std::int32_t ext_h_calc =
+        restoration::restorationUnitOffset + (mi_h_calc << restoration::miSizeLog2);
+    const std::int32_t num_stripes = (ext_h_calc + 63) / 64;
+    const std::int32_t luma_stride =
+        restoration::alignPowerOfTwo(width + 2 * restoration::restorationExtraHorz, 5);
+    const std::int32_t chroma_stride =
+        restoration::alignPowerOfTwo(cw + 2 * restoration::restorationExtraHorz, 5);
+    // Boundary buffers sized for uint16 samples (bytes = elements * 2), like
+    // the HBD apply path below. The search does not read them
+    // (useBoundariesInRestSearch is 0).
+    const std::size_t luma_buf_bytes =
+        (std::size_t)num_stripes * luma_stride * restoration::restorationCtxVert * 4;
+    const std::size_t chroma_buf_bytes =
+        (std::size_t)num_stripes * chroma_stride * restoration::restorationCtxVert * 4;
+    std::vector<std::uint8_t> bndYAbove(luma_buf_bytes, 0), bndYBelow(luma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndUAbove(chroma_buf_bytes, 0), bndUBelow(chroma_buf_bytes, 0);
+    std::vector<std::uint8_t> bndVAbove(chroma_buf_bytes, 0), bndVBelow(chroma_buf_bytes, 0);
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = luma_stride;
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bndYAbove.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bndYBelow.data();
+    cm.rstInfo[1].boundaries.stripe_boundary_stride = chroma_stride;
+    cm.rstInfo[1].boundaries.stripe_boundary_above = bndUAbove.data();
+    cm.rstInfo[1].boundaries.stripe_boundary_below = bndUBelow.data();
+    cm.rstInfo[2].boundaries.stripe_boundary_stride = chroma_stride;
+    cm.rstInfo[2].boundaries.stripe_boundary_above = bndVAbove.data();
+    cm.rstInfo[2].boundaries.stripe_boundary_below = bndVBelow.data();
+    std::vector<restoration::RestorationUnitInfo> unitInfos[3];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        unitInfos[p].resize(static_cast<std::size_t>(units));
+        cm.rstInfo[p].unitInfo = unitInfos[p].data();
+    }
+
+    RestFrame orgFts{}, srcF{}, trialF{};
+    orgFts.buf[0] = framePtr(orgY, strideL);
+    orgFts.buf[1] = framePtr(orgU, strideC);
+    orgFts.buf[2] = framePtr(orgV, strideC);
+    orgFts.stride[0] = strideL;
+    orgFts.stride[1] = strideC;
+    orgFts.cropWidth[0] = width;
+    orgFts.cropWidth[1] = cw;
+    orgFts.cropHeight[0] = height;
+    orgFts.cropHeight[1] = ch;
+    srcF.buf[0] = framePtr(srcY, strideL);
+    srcF.buf[1] = framePtr(srcU, strideC);
+    srcF.buf[2] = framePtr(srcV, strideC);
+    srcF.stride[0] = strideL;
+    srcF.stride[1] = strideC;
+    srcF.cropWidth[0] = width;
+    srcF.cropWidth[1] = cw;
+    srcF.cropHeight[0] = height;
+    srcF.cropHeight[1] = ch;
+    trialF.buf[0] = framePtr(trialY, strideL);
+    trialF.buf[1] = framePtr(trialU, strideC);
+    trialF.buf[2] = framePtr(trialV, strideC);
+    trialF.stride[0] = strideL;
+    trialF.stride[1] = strideC;
+    cm.frameToShow = &orgFts;
+
+    RestSegPcs pcs{};
+    std::vector<RestUnitSearchInfo> rusiPic[3];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        rusiPic[p].resize(static_cast<std::size_t>(units));
+        pcs.rusiPicture[p] = rusiPic[p].data();
+    }
+    pcs.ssePart = &driveSsePartHighbd;
+    pcs.restExtendFlag[0] = pcs.restExtendFlag[1] = pcs.restExtendFlag[2] = false;
+    pcs.restSegmentsColumnCount = 1;
+    pcs.restSegmentsRowCount = 1;
+
+    RestMb mb{};
+    std::vector<std::int32_t> tmpbuf(2 * restoration::restorationUnitpelsMax, 0);
+    restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+
+    RestFinishPcs finishPcs{};
+    std::vector<RestUnitSearchInfo> rusiBuf(static_cast<std::size_t>(units));
+    for (std::int32_t p = 0; p < 3; ++p) finishPcs.rusiPicture[p] = rusiPic[p].data();
+    restFinishSearch(&finishPcs, &cm, &mb, rusiBuf.data());
+
+    if (outPcs != nullptr) {
+        outPcs->restExtendFlag[0] = pcs.restExtendFlag[0];
+        outPcs->restExtendFlag[1] = pcs.restExtendFlag[1];
+        outPcs->restExtendFlag[2] = pcs.restExtendFlag[2];
+    }
+    for (std::int32_t p = 0; p < 3; ++p)
+        outType[p] = static_cast<std::int32_t>(cm.rstInfo[p].frameRestorationType);
+    if (outRsi != nullptr && outUnitInfo != nullptr) {
+        for (std::int32_t p = 0; p < 3; ++p) {
+            outRsi[p] = cm.rstInfo[p];
+            for (std::int32_t u = 0; u < units; ++u)
+                outUnitInfo[p * units + u] = cm.rstInfo[p].unitInfo[u];
+            outRsi[p].unitInfo = &outUnitInfo[p * units];
+        }
+    }
+    return true;
+}
+
 bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     std::uint16_t* reconV, const std::uint16_t* inputY, const std::uint16_t* inputU,
     const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
@@ -2379,47 +2605,20 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::int32_t unitsCols = (width + 63) / 64;
     const std::int32_t unitsRows = (height + 63) / 64;
     const std::int32_t units = unitsCols * unitsRows;
-    const int downshift = bitDepth - 8;
-
-    // The search runs on 8-bit downshifted planes (named limitation, shifted
-    // by bitDepth - 8: 2 at 10-bit, 4 at 12-bit); the selected coefficients
-    // are then applied to the real bitDepth planes below.
-    std::vector<std::uint8_t> recY8((std::size_t)width * height);
-    std::vector<std::uint8_t> srcY8((std::size_t)width * height);
-    for (std::int32_t r = 0; r < height; ++r)
-        for (std::int32_t c = 0; c < width; ++c) {
-            recY8[(std::size_t)r * width + c] =
-                static_cast<std::uint8_t>(reconY[(std::size_t)r * strideY + c] >> downshift);
-            srcY8[(std::size_t)r * width + c] =
-                static_cast<std::uint8_t>(inputY[(std::size_t)r * strideY + c] >> downshift);
-        }
-    std::vector<std::uint8_t> recU8, recV8, srcU8, srcV8;
-    if (!monochrome) {
-        recU8.resize((std::size_t)cw * ch);
-        recV8.resize((std::size_t)cw * ch);
-        srcU8.resize((std::size_t)cw * ch);
-        srcV8.resize((std::size_t)cw * ch);
-        for (std::int32_t r = 0; r < ch; ++r)
-            for (std::int32_t c = 0; c < cw; ++c) {
-                const std::size_t i = (std::size_t)r * cw + c;
-                recU8[i] = static_cast<std::uint8_t>(reconU[(std::size_t)r * strideU + c] >> downshift);
-                recV8[i] = static_cast<std::uint8_t>(reconV[(std::size_t)r * strideV + c] >> downshift);
-                srcU8[i] = static_cast<std::uint8_t>(inputU[(std::size_t)r * strideU + c] >> downshift);
-                srcV8[i] = static_cast<std::uint8_t>(inputV[(std::size_t)r * strideV + c] >> downshift);
-            }
-    }
+    // Full high-bit-depth search on the real bitDepth planes; the selected
+    // coefficients are then applied to the real bitDepth planes below.
     RestSegPcs pcs8{};
     std::int32_t type8[3] = {0, 0, 0};
     restoration::RestorationInfo rsi8[3]{};
     std::vector<restoration::RestorationUnitInfo> unitInfo8((std::size_t)3 * units);
-    if (!restorationDriveFrame(recY8.data(), monochrome ?
-nullptr : recU8.data(),
-            monochrome ?
-nullptr : recV8.data(), srcY8.data(), monochrome ?
-nullptr : srcU8.data(),
-            monochrome ?
-nullptr : srcV8.data(), width, cw, cw, width, height, &pcs8, type8, rsi8,
-            unitInfo8.data(), nullptr, nullptr, nullptr, monochrome, chroma444, chroma422))
+    if (!restorationSearchFrameHbd(reconY, monochrome ?
+nullptr : reconU, monochrome ?
+nullptr : reconV,
+            inputY, monochrome ?
+nullptr : inputU, monochrome ?
+nullptr : inputV, strideY, strideU, strideV,
+            width, height, &pcs8, type8, rsi8, unitInfo8.data(), monochrome, chroma444,
+            chroma422, bitDepth))
         return false;
     if (outPcs != nullptr) *outPcs = pcs8;
     for (std::int32_t p = 0; p < 3; ++p) {
@@ -2678,7 +2877,8 @@ std::int64_t tryRestorationUnitSeg(const RestSearchCtxt* rsc, const restoration:
         rsc->dst->buf[plane],
         rsc->dst->stride[is_uv],
         rsc->tmpbuf,
-        optimized_lr);
+        optimized_lr,
+        highbd ? &convolve::wienerConvolveAddSrcHighbd : nullptr);
     return sseRestorationUnit(limits, rsc->src, rsc->dst, plane, highbd, rsc->ssePart);
 }
 

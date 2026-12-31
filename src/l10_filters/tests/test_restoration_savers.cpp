@@ -2526,3 +2526,121 @@ TEST_CASE("CDEF-4d R6b restorationDriveFrame saves internal boundaries from the 
     // recon must differ.
     CHECK(recA != recB);
 }
+
+// Full high-bit-depth restoration search (2026-12-30): the pinned reference's
+// normal build enables CONFIG_ENABLE_HIGH_BIT_DEPTH, so the search runs on the
+// real bit-depth planes (highbd projection error, highbd Wiener stats, highbd
+// SSE walker) instead of the 8-bit-downshifted drive.
+TEST_CASE("HBD restoration search: getPixelProjError uses the highbd projection error") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 8, h = 8;
+    std::vector<std::uint16_t> src16((std::size_t)w * h), dat16((std::size_t)w * h);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const int i = r * w + c;
+            dat16[i] = static_cast<std::uint16_t>(400 + 7 * c + 5 * r);
+            src16[i] = static_cast<std::uint16_t>(402 + 7 * c + 5 * r + ((r + c) & 1));
+        }
+    std::vector<std::int32_t> flt0((std::size_t)w * h), flt1((std::size_t)w * h);
+    for (int i = 0; i < w * h; ++i) {
+        flt0[i] = static_cast<std::int32_t>(dat16[i]) * 16 + ((i * 5) % 13) - 6;
+        flt1[i] = static_cast<std::int32_t>(dat16[i]) * 16 - ((i * 3) % 11) + 5;
+    }
+    std::int32_t xqd[2] = {10, 5};
+    std::int32_t xq[2] = {0, 0};
+    const R::SgrParamsType* params = &R::sgrParams[1];
+    REQUIRE(params->r[0] > 0);
+    REQUIRE(params->r[1] > 0);
+    R::decodeXq(xqd, xq, params);
+    const std::uint8_t* src8 = reinterpret_cast<const std::uint8_t*>(src16.data());
+    const std::uint8_t* dat8 = reinterpret_cast<const std::uint8_t*>(dat16.data());
+    const std::int64_t hi = P::highbdPixelProjError(src8, w, h, w, dat8, w, flt0.data(), w,
+                                                    flt1.data(), w, xq, params);
+    const std::int64_t got = P::getPixelProjError(src8, w, h, w, dat8, w, 1, flt0.data(), w,
+                                                  flt1.data(), w, xqd, params);
+    const std::int64_t lo = P::getPixelProjError(src8, w, h, w, dat8, w, 0, flt0.data(), w,
+                                                 flt1.data(), w, xqd, params);
+    CHECK(got == hi);
+    CHECK(got != lo);
+}
+
+TEST_CASE("HBD restoration search: restorationDriveFrameHighbd searches the real bit-depth planes") {
+    namespace P = l10_filters::restoration_pick;
+    namespace R = l10_filters::restoration;
+    const int w = 128, h = 128, cw = 64, ch = 64, units = 4;
+    std::vector<std::uint16_t> recY((std::size_t)w * h), srcY((std::size_t)w * h);
+    std::vector<std::uint16_t> recU((std::size_t)cw * ch), srcU((std::size_t)cw * ch);
+    std::vector<std::uint16_t> recV((std::size_t)cw * ch), srcV((std::size_t)cw * ch);
+    const auto clamp10 = [](int v) { return static_cast<std::uint16_t>(v < 0 ? 0 : (v > 1023 ? 1023 : v)); };
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const int base = (c * 7 + r * 11 + 64) & 1023;
+            recY[(std::size_t)r * w + c] = static_cast<std::uint16_t>(base);
+            srcY[(std::size_t)r * w + c] = clamp10(base + ((r * 13 + c * 5) % 65) - 32);
+        }
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c) {
+            const int bu = (c * 9 + r * 7 + 210) & 1023;
+            const int bv = (c * 5 + r * 11 + 320) & 1023;
+            recU[(std::size_t)r * cw + c] = static_cast<std::uint16_t>(bu);
+            recV[(std::size_t)r * cw + c] = static_cast<std::uint16_t>(bv);
+            srcU[(std::size_t)r * cw + c] = clamp10(bu + ((r * 7 + c * 3) % 49) - 24);
+            srcV[(std::size_t)r * cw + c] = clamp10(bv + ((r * 5 + c * 11) % 57) - 28);
+        }
+
+    // 8-bit reference input: the same planes downshifted by bitDepth - 8 (the
+    // pre-change drive built exactly these planes). Constructed before the HBD
+    // drive runs, because the drive filters reconY/U/V in place.
+    std::vector<std::uint8_t> recY8((std::size_t)w * h), srcY8((std::size_t)w * h);
+    std::vector<std::uint8_t> recU8((std::size_t)cw * ch), srcU8((std::size_t)cw * ch);
+    std::vector<std::uint8_t> recV8((std::size_t)cw * ch), srcV8((std::size_t)cw * ch);
+    for (int i = 0; i < w * h; ++i) {
+        recY8[i] = static_cast<std::uint8_t>(recY[i] >> 2);
+        srcY8[i] = static_cast<std::uint8_t>(srcY[i] >> 2);
+    }
+    for (int i = 0; i < cw * ch; ++i) {
+        recU8[i] = static_cast<std::uint8_t>(recU[i] >> 2);
+        srcU8[i] = static_cast<std::uint8_t>(srcU[i] >> 2);
+        recV8[i] = static_cast<std::uint8_t>(recV[i] >> 2);
+        srcV8[i] = static_cast<std::uint8_t>(srcV[i] >> 2);
+    }
+
+    P::RestSegPcs pcsH{};
+    std::int32_t typeH[3] = {-1, -1, -1};
+    R::RestorationInfo rsiH[3]{};
+    std::vector<R::RestorationUnitInfo> uiH((std::size_t)3 * units);
+    const bool okH = P::restorationDriveFrameHighbd(
+        recY.data(), recU.data(), recV.data(), srcY.data(), srcU.data(), srcV.data(),
+        w, cw, cw, w, h, &pcsH, typeH, rsiH, uiH.data(), 0, nullptr, nullptr, nullptr, 0, 0, 10);
+    REQUIRE(okH);
+
+    P::RestSegPcs pcs8{};
+    std::int32_t type8[3] = {-1, -1, -1};
+    R::RestorationInfo rsi8[3]{};
+    std::vector<R::RestorationUnitInfo> ui8((std::size_t)3 * units);
+    const bool ok8 = P::restorationDriveFrame(
+        recY8.data(), recU8.data(), recV8.data(), srcY8.data(), srcU8.data(), srcV8.data(),
+        w, cw, cw, w, h, &pcs8, type8, rsi8, ui8.data(), nullptr, nullptr, nullptr, 0, 0, 0);
+    REQUIRE(ok8);
+
+    const auto sameUnit = [](const R::RestorationUnitInfo& a, const R::RestorationUnitInfo& b) {
+        if (a.restoration_type != b.restoration_type) return false;
+        if (std::memcmp(a.wiener_info.vfilter, b.wiener_info.vfilter, sizeof(a.wiener_info.vfilter)) != 0)
+            return false;
+        if (std::memcmp(a.wiener_info.hfilter, b.wiener_info.hfilter, sizeof(a.wiener_info.hfilter)) != 0)
+            return false;
+        if (a.sgrproj_info.ep != b.sgrproj_info.ep) return false;
+        if (a.sgrproj_info.xqd[0] != b.sgrproj_info.xqd[0] || a.sgrproj_info.xqd[1] != b.sgrproj_info.xqd[1])
+            return false;
+        return true;
+    };
+    bool differs = false;
+    for (int p = 0; p < 3; ++p) {
+        if (typeH[p] != type8[p]) differs = true;
+        for (int u = 0; u < units; ++u)
+            if (!sameUnit(uiH[(std::size_t)p * units + u], ui8[(std::size_t)p * units + u]))
+                differs = true;
+    }
+    CHECK(differs);
+}

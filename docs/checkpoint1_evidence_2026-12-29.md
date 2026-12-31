@@ -47,7 +47,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
 2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0 keyframes are now wired as well (C420p12 input, PROFESSIONAL profile for every 12-bit format): lossless and lossy, single-frame and all-intra multi-frame, single/multi-tile on the generic grid with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P is now wired as well: encodeHbd10InterLeaf and encodeFrameInterHbd10Q take a trailing bitDepth (default 10) used for the inter prediction carrier bit depth, the quant tables, the HBD forward/inverse transforms and the lossless WHT; the 4:2:0 branch of lowDelayPEncodeFrame10 shifts 16-bit planes to 8-bit decision planes by >> (bitDepth - 8) and passes enc->bitDepth to the HBD inter leaf; the low-delay P driver StreamConfig selects PROFESSIONAL profile for 12-bit 4:2:0 (with profile 0 frame assembly failed with rc=-4). 12-bit 4:2:0 P keeps the named 8-bit-downshifted P decision. 12-bit monochrome is now wired as well: Cmono12 input, PROFESSIONAL profile, keyframes and low-delay P through the HBD 4:2:0/mono walker and leaf with monochrome plane count and the deblock/CDEF/restoration chain. The create bit-depth check is tightened to exactly 8, 10 or 12 (hbd10 = bit_depth >= 10 had admitted 11/13-bit, caught by the stale ABI bad-config test). FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain, 4:2:0 keyframes and low-delay P, monochrome keyframes and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
-2026-12-30 latest measured: full Release CTest 25/25 in 253.70 s; full Debug ASan CTest 25/25 in 1042.66 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 74/74 cases, 951,267 assertions; bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-30 update: the 10-bit and 12-bit restoration search now runs on the real bit-depth planes. The pinned reference's normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the port now wires the highbd branches the earlier slices had left unwired: getPixelProjError dispatches to highbdPixelProjError, searchWienerSeg computes highbd Wiener statistics (computeStatsHighbd with the live bit-depth divider), searchSgrprojSeg offsets uint16 planes in element units, the drive threads a highbd SSE walker (driveSsePartHighbd) and the highbd convolve wall into trial filtering, and restorationDriveFrameHighbd runs a full highbd search (restorationSearchFrameHbd) instead of downshifting to an 8-bit drive. The named 8-bit-downshifted restoration-search limitation is removed for 10/12-bit; the 8-bit drive is unchanged.
+2026-12-30 latest measured: full Release CTest 25/25 in 252.41 s; full Debug ASan CTest 25/25 in 1054.74 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 74/74 cases, 951,267 assertions; bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -1894,3 +1895,56 @@ Updated coverage boundaries:
   `build/n2_ref_probe/size2_ai4f.log`,
   `build/n2_ref_probe/size2_p8f_gop4.log`,
   `build/n2_ref_probe/size2_p8f_gop3.log`.
+
+## Full high-bit-depth restoration search for 10-bit and 12-bit (2026-12-30)
+
+The pinned reference's normal build (`RTC_BUILD 0`) sets
+`CONFIG_ENABLE_HIGH_BIT_DEPTH 1` (EbConfigMacros.h), so its restoration search
+runs the highbd branches: `svt_av1_compute_stats_highbd`, the highbd pixel
+projection error, the `svt_aom_highbd_get_*_sse_part` extractors and the
+highbd trial filtering. Earlier port slices had left those branches unwired and
+ran the search on 8-bit downshifted planes. This slice wires them:
+
+- `getPixelProjError` (restoration_pick.cpp): `use_highbitdepth` now selects
+  `highbdPixelProjError` on the real uint16 planes; the lowbd path stays for
+  8-bit.
+- `searchWienerSeg`: `cm->useHighbd` selects `computeStatsHighbd(..., bitDepth)`
+  with the 10/12-bit divider.
+- `searchSgrprojSeg`: highbd unit offsets are computed in uint16 element units
+  (the port's real-address convention) instead of byte offsets.
+- `driveSsePartHighbd`: the highbd strided SSE walker threaded through
+  `pcs.ssePart`.
+- `tryRestorationUnitSeg`: passes `convolve::wienerConvolveAddSrcHighbd` as the
+  highbd convolve wall for trial Wiener filtering.
+- `restorationSearchFrameHbd` + `restorationDriveFrameHighbd`: the search runs
+  on bordered uint16 copies of the real recon/input planes with
+  `cm.useHighbd = 1`, `cm.bitDepth = bitDepth`, then applies the selected
+  coefficients to the real planes as before. The 8-bit `restorationDriveFrame`
+  path is unchanged.
+
+- RED: two new tests in `src/l10_filters/tests/test_restoration_savers.cpp`
+  against the pre-implementation tree (`restoration_pick.cpp` reverted via
+  `build/n2_ref_probe/impl_hbd_restoration_search.patch`): "HBD restoration
+  search: getPixelProjError uses the highbd projection error" failed with
+  `CHECK( got == hi )` (7849895 vs 416) and `CHECK( got != lo )` (7849895 ==
+  7849895); "HBD restoration search: restorationDriveFrameHighbd searches the
+  real bit-depth planes" failed with `CHECK( differs )` false (the old drive
+  returned the downshifted 8-bit selection). Log:
+  `build/n2_ref_probe/red_hbd_restoration_search.log`.
+- GREEN:
+  - Focused l10 tests: 2 cases / 7 assertions.
+  - Existing highbd restoration/filter probes re-run with the new search, all
+    `dec == recon` from FFmpeg/libdav1d and libaom-av1: 12-bit restoration
+    probe 12/12 (`probe_12bit_restoration_hbdsearch.log`), 10-bit keyframe/P
+    restoration probes (`probe_hbd_rest.log`, `probe_hbd_rest_long.log`,
+    `probe_hbd_ldp_filters.log`), 4:4:4/4:2:2 restoration
+    (`probe_444_restoration.py`, `probe_422_restoration.py`), 12-bit 4:2:0 and
+    monochrome low-delay P full chain (`probe_12bit_420_ldp.py`,
+    `probe_mono12.py`): ALL_OK. Old-vs-new 12-bit streams differ, confirming
+    the search selection changed.
+  - Full Release CTest 25/25 in 252.41 s; full Debug ASan CTest 25/25 in
+    1054.74 s; FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_hbd_restoration_search.log`,
+  `build/n2_ref_probe/green_hbd_restoration_search.log`,
+  `build/n2_ref_probe/probe_12bit_restoration_hbdsearch.log`,
+  `build/n2_ref_probe/impl_hbd_restoration_search.patch`.

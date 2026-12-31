@@ -8036,6 +8036,16 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   (96); 8 frames gop3 full chain (48). Cumulative bounded matrix 13,680
   cases, 0 failures. Boundaries: 264..4096 sampled only; 4096x4096 not
   run; no matrix beyond 8 frames; single-filter matrices cover 4 shapes.
+- Full high-bit-depth restoration search for 10-bit and 12-bit (2026-12-30):
+  the pinned reference's normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so
+  the port wires the highbd search branches: getPixelProjError ->
+  highbdPixelProjError, searchWienerSeg -> computeStatsHighbd(..., bitDepth),
+  highbd uint16 element offsets in searchSgrprojSeg, driveSsePartHighbd, the
+  highbd convolve wall in tryRestorationUnitSeg, and restorationSearchFrameHbd
+  running the search on the real bit-depth planes in
+  restorationDriveFrameHighbd (no 8-bit downshift; the 8-bit drive is
+  unchanged). Focused l10 tests 2 cases/7 assertions; 10/12-bit restoration
+  and filter probes ALL_OK with decoded raw == encoder recon.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

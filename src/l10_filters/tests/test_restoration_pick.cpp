@@ -372,11 +372,13 @@ TEST_CASE("highbdPixelProjError uses the truncating-shift projection") {
 }
 
 // R8: get_pixel_proj_error (restoration_pick.c:301-:322). Composition pin:
-// the result is the lowbd projection at decode_xq(xqd) - with decode_xq
+// the result is the lowbd projection at decode_xq(xqd) when
+// use_highbitdepth == 0, and the highbd projection (restoration_pick.c:228-
+// :299) on real uint16 planes when use_highbitdepth == 1 - with decode_xq
 // re-derived inline (the three r-shapes), NOT by calling the landed
-// restoration::decodeXq. use_highbitdepth is UNUSED in the
-// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 shape: 0 and 1 must agree.
-TEST_CASE("getPixelProjError composes decodeXq with the lowbd projection") {
+// restoration::decodeXq. The pinned reference's normal build has
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the highbd branch is live.
+TEST_CASE("getPixelProjError dispatches decodeXq to the lowbd/highbd projection") {
     using l10_filters::restoration::SgrParamsType;
     using l10_filters::restoration_pick::getPixelProjError;
     const int W = 6, H = 4, srcStride = 14, datStride = 14, fStride = 11;
@@ -424,6 +426,46 @@ TEST_CASE("getPixelProjError composes decodeXq with the lowbd projection") {
         return getPixelProjError(src, W, H, srcStride, dat, datStride, hbd, flt0.data(), fStride, flt1.data(),
             fStride, xqdMut, &params);
     };
+    // Highbd planes (real-address convention: uint16 samples, element strides)
+    // and the highbd projection oracle (restoration_pick.c:228-:299).
+    std::uint16_t src16[4 * srcStride], dat16[4 * datStride];
+    std::vector<std::int32_t> flt0h(4 * fStride), flt1h(4 * fStride);
+    for (int i = 0; i < H; ++i) {
+        for (int j = 0; j < srcStride; ++j)
+            src16[i * srcStride + j] = (std::uint16_t)((2 + (i * 23 + j * 41) % 250) * 5 + ((i * 7 + j) % 13));
+        for (int j = 0; j < datStride; ++j)
+            dat16[i * datStride + j] = (std::uint16_t)((9 + (i * 17 + j * 13) % 240) * 5 + ((i * 3 + j * 5) % 11));
+        for (int j = 0; j < fStride; ++j) {
+            flt0h[i * fStride + j] = ((i * 271 + j * 57) % 480 - 240) + (int)(dat16[i * datStride + j] * 16);
+            flt1h[i * fStride + j] = ((i * 199 + j * 173) % 640 - 320) + (int)(dat16[i * datStride + j] * 16);
+        }
+    }
+    const int32_t half = 1 << (l10_filters::restoration::sgrprojRstBits +
+                               l10_filters::restoration::sgrprojPrjBits - 1);
+    auto projOracleHighbd = [&](const SgrParamsType& params, const int xq[2]) {
+        std::int64_t err = 0;
+        for (int i = 0; i < H; ++i) {
+            for (int j = 0; j < W; ++j) {
+                const std::int32_t d = dat16[i * datStride + j];
+                const std::int32_t s = src16[i * srcStride + j];
+                const std::int32_t u = d << l10_filters::restoration::sgrprojRstBits;
+                std::int32_t v = half;
+                if (params.r[0] > 0) v += xq[0] * (flt0h[i * fStride + j] - u);
+                if (params.r[1] > 0) v += xq[1] * (flt1h[i * fStride + j] - u);
+                const std::int32_t e =
+                    (v >> (l10_filters::restoration::sgrprojRstBits +
+                           l10_filters::restoration::sgrprojPrjBits)) + d - s;
+                err += (std::int64_t)e * e;
+            }
+        }
+        return err;
+    };
+    auto callHighbd = [&](const SgrParamsType& params, const int xqd[2]) {
+        int xqdMut[2] = {xqd[0], xqd[1]};
+        return getPixelProjError(reinterpret_cast<const std::uint8_t*>(src16), W, H, srcStride,
+            reinterpret_cast<const std::uint8_t*>(dat16), datStride, 1, flt0h.data(), fStride,
+            flt1h.data(), fStride, xqdMut, &params);
+    };
     const SgrParamsType rows[3] = {{{2, 1}, {140, 3236}}, {{0, 1}, {-1, 2589}}, {{2, 0}, {56, -1}}};
     for (const auto& params : rows) {
         for (int xqd0 : {-96, 0, 31}) {
@@ -433,7 +475,7 @@ TEST_CASE("getPixelProjError composes decodeXq with the lowbd projection") {
                 decodeOracle(params, xqd, xq);
                 const std::int64_t expected = projOracle(params, xq);
                 CHECK(call(params, xqd, 0) == expected);
-                CHECK(call(params, xqd, 1) == expected);
+                CHECK(callHighbd(params, xqd) == projOracleHighbd(params, xq));
             }
         }
     }

@@ -163,10 +163,9 @@ std::int64_t highbdPixelProjError(const std::uint8_t* src8, std::int32_t width, 
     const restoration::SgrParamsType* params);
 
 // get_pixel_proj_error (restoration_pick.c:301-:322): decode_xq then the
-// projection. Ported in the CONFIG_ENABLE_HIGH_BIT_DEPTH=0 shape: the
-// use_highbitdepth parameter is UNUSED (named deviation - the highbd
-// dispatch else-branch does not exist in that build) and the lowbd path
-// always runs. File-local static in the reference; exported (named
+// projection. use_highbitdepth selects highbdPixelProjError on the real uint16
+// planes and the lowbd path otherwise (the pinned reference's normal build has
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=1). File-local static in the reference; exported (named
 // deviation).
 std::int64_t getPixelProjError(const std::uint8_t* src8, std::int32_t width, std::int32_t height,
     std::int32_t src_stride, const std::uint8_t* dat8, std::int32_t dat_stride, std::int32_t use_highbitdepth,
@@ -698,8 +697,10 @@ const std::uint8_t* preFilteredV = nullptr, int monochrome = 0, int chroma444 = 
 int chroma422 = 0);
 
 // 10/12-bit drive:
-// search on 8-bit downshifted planes, then filter the real uint16 planes with
-// the selected coefficients. Strides are uint16_t elements.
+// full high-bit-depth search on the real uint16 planes (highbd stats, highbd
+// projection error, highbd SSE walker, highbd trial filtering), then filter the
+// real uint16 planes with the selected coefficients. Strides are uint16_t
+// elements.
 // reconY/U/V are filtered in place; input planes are read only.
 // outRsi/outUnitInfo receive the chosen per-plane/unit parameters.
 bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,

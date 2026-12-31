@@ -199,8 +199,9 @@ typedef struct Av1GpuCfg {
      * all-intra multi-frame (including explicit multi-tile keyframe/all-intra
      * grids), and for low-delay P (8-bit and 10-bit, including multi-tile
      * low-delay P grids), with width/height multiples of 64.
-     * The 10-bit search uses 8-bit downshifted planes and applies the selected
-     * coefficients to the 10-bit recon.
+     * The 10-bit/12-bit search runs on the real bit-depth planes (highbd
+     * Wiener stats, projection error and SSE) and applies the selected
+     * coefficients to the real recon.
      * Lossless frames accept the flag and bypass restoration (all_lossless
      * disables frame-level restoration in the reference).
      */
