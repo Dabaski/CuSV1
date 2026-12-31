@@ -345,6 +345,7 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 C422", 64, 64, 30, 1, 3, 8},
         {"YUV4MPEG2 W64 H64 F30:1 C422p10", 64, 64, 30, 1, 3, 10},
         {"YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p12", 128, 128, 30, 1, 0, 12},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono12", 64, 64, 30, 1, 1, 12},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -383,7 +384,6 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C420p9", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p16", cli::Y4mError::UnsupportedBitDepth},
-        {"YUV4MPEG2 W64 H64 F30:1 Cmono12", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 Cxyz", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 Z1", cli::Y4mError::UnknownTag},
         {"YUV4MPEG2 W64 H64 F30:1 X", cli::Y4mError::BadValue},  // empty vendor tag
@@ -678,7 +678,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
     static const BadCfg bad[] = {
         {"bit_depth 9", [](Av1GpuCfg* c) { c->bit_depth = 9; }},
         {"bit_depth 11", [](Av1GpuCfg* c) { c->bit_depth = 11; }},
-        {"bit_depth 12 mono", [](Av1GpuCfg* c) { c->bit_depth = 12; c->chroma = AV1_GPU_CHROMA_MONO; }},
+        {"bit_depth 12 size 30x30 (not multiple of 8)", [](Av1GpuCfg* c) { c->bit_depth = 12; c->width = 30; c->height = 30; }},
         {"chroma 4 (invalid)", [](Av1GpuCfg* c) { c->chroma = 4; }},
         // qp 0 is handled by the P4-9 lossless keyframe path for this 64x64
         // single-frame config; only out-of-range qp values are create errors.
@@ -4206,6 +4206,90 @@ TEST_CASE("Checkpoint 1: 12-bit 4:2:0 low-delay P") {
     check("420p12 128x128 4f gop4 full", 128, 128, 4, false, "4", nullptr, true);
     check("420p12 192x128 4f gop4 3x2 full", 192, 128, 4, false, "4", "3x2", true);
     check("420p12 64x64 6f gop3 full", 64, 64, 6, false, "3", nullptr, true);
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
+// Checkpoint 1: 12-bit monochrome keyframes and low-delay P (PROFESSIONAL
+// profile, HBD 4:2:0 walk/leaf with monochrome plane count, deblock/CDEF/
+// restoration chain).
+TEST_CASE("Checkpoint 1: 12-bit monochrome keyframes and low-delay P") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "mono12.y4m";
+    const std::filesystem::path out = dir / "mono12.obu";
+    const std::filesystem::path rec = dir / "mono12.raw";
+    auto build = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y;
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    appendLe16(&y, static_cast<std::uint16_t>(
+                                       (c * 7 + r * 11 + f * 13 + 64) & 4095));
+            if (raw != nullptr) raw->insert(raw->end(), y.begin(), y.end());
+            ys.push_back(std::move(y));
+        }
+        return makeY4mMono("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                               " F30:1 Ip A1:1 Cmono12",
+                           ys);
+    };
+    auto check = [&](const char* what, int w, int h, int n, bool lossless,
+                     const char* gop, const char* tiles, bool filters) {
+        CAPTURE(what);
+        std::vector<std::uint8_t> raw;
+        writeFile(in.string(), build(w, h, n, &raw));
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o",
+                                         out.string(), "--recon", rec.string()};
+        if (gop != nullptr) {
+            args.push_back("--gop");
+            args.push_back(gop);
+        }
+        if (lossless) {
+            args.push_back("--lossless");
+        } else {
+            args.push_back("--qp");
+            args.push_back("100");
+        }
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        if (filters) {
+            args.push_back("--deblock");
+            args.push_back("--cdef");
+            args.push_back("--restoration");
+        }
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        REQUIRE(got.size() == raw.size());
+        if (lossless) {
+            CHECK(got == raw);
+        } else {
+            CHECK(got != raw);
+        }
+    };
+    // Keyframes (single-frame and all-intra multi-frame).
+    check("mono12 64x64 ll", 64, 64, 1, true, nullptr, nullptr, false);
+    check("mono12 64x64 q100", 64, 64, 1, false, nullptr, nullptr, false);
+    check("mono12 128x128 2f q100", 128, 128, 2, false, nullptr, nullptr, false);
+    check("mono12 192x128 2x2 q100", 192, 128, 1, false, nullptr, "2x2", false);
+    check("mono12 176x144 ll", 176, 144, 1, true, nullptr, nullptr, false);
+    check("mono12 176x144 q100", 176, 144, 1, false, nullptr, nullptr, false);
+    check("mono12 72x64 ll", 72, 64, 1, true, nullptr, nullptr, false);
+    check("mono12 72x64 q100", 72, 64, 1, false, nullptr, nullptr, false);
+    check("mono12 128x128 2f q100 full", 128, 128, 2, false, nullptr, nullptr, true);
+    check("mono12 176x144 q100 full", 176, 144, 1, false, nullptr, nullptr, true);
+    // Low-delay P (4:2:0/mono driver branch, monochrome plane count).
+    check("mono12 64x64 4f gop4 ll", 64, 64, 4, true, "4", nullptr, false);
+    check("mono12 128x128 4f gop4 ll", 128, 128, 4, true, "4", nullptr, false);
+    check("mono12 64x64 4f gop4 q100", 64, 64, 4, false, "4", nullptr, false);
+    check("mono12 128x128 4f gop4 full", 128, 128, 4, false, "4", nullptr, true);
+    check("mono12 64x64 6f gop3 full", 64, 64, 6, false, "3", nullptr, true);
     std::filesystem::remove(in);
     std::filesystem::remove(out);
     std::filesystem::remove(rec);

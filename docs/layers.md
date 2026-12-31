@@ -7999,6 +7999,19 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   raw equal to encoder recon. FFmpeg acceptance includes
   `ldp420p12_lossless_4f.obu` and `ldp420p12_lossy_full_4f.obu`. Full
   CLI 73/73 cases, 951,158 assertions.
+- 12-bit monochrome keyframes and low-delay P (2026-12-30): y4m accepts
+  `mono12`; validateStream and create admit 12-bit monochrome under
+  PROFESSIONAL profile; the HBD 4:2:0/mono walker and low-delay P branch
+  already handled the monochrome plane count. External probe over 18
+  cases (mono 64x64 1f lossless/q100, 128x128 2f q100, 192x128 2x2 q100,
+  176x144 lossless/q100, 40x48/72x64 lossless, deblock/CDEF/restoration
+  and full chain, and 4f/6f gop 4/3 low-delay P lossless and q100 full
+  chain): enc=0 base=0 dec=0 aom=0, lossless recon == source, lossy recon
+  != source, filtered recon differs from unfiltered, FFmpeg/libdav1d and
+  libaom-av1 decode raw equal to encoder recon. FFmpeg acceptance includes
+  `ymono12_64x64_lossless.obu`, `ymono12_full_64x64_q100.obu`,
+  `ldpmono12_lossless_4f.obu` and `ldpmono12_lossy_full_4f.obu`. Full CLI
+  74/74 cases, 951,267 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

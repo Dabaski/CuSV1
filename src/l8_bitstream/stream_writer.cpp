@@ -72,8 +72,9 @@ std::uint8_t tileSizeBytesMinus1(const std::uint32_t* tileSizes, int tileCount) 
 bool validateStream(const StreamConfig& cfg) {
     // P4-10: MAIN profile 8-bit or 10-bit 4:2:0/monochrome. Checkpoint 1 adds
     // HIGH profile 8/10-bit 4:4:4 keyframes, PROFESSIONAL profile 8/10-bit
-    // 4:2:2 keyframes, PROFESSIONAL profile 12-bit 4:2:2/4:4:4 keyframes and
-    // (12-bit 4:2:0 slice) PROFESSIONAL profile 12-bit 4:2:0 keyframes.
+    // 4:2:2 keyframes, PROFESSIONAL profile 12-bit 4:2:2/4:4:4 keyframes,
+    // PROFESSIONAL profile 12-bit 4:2:0 keyframes and (12-bit monochrome
+    // slice) PROFESSIONAL profile 12-bit monochrome.
     if (cfg.profile != 0 && cfg.profile != 1 && cfg.profile != 2) return false;
     if (cfg.chroma444) {
         if (cfg.encoderBitDepth == 12) {
@@ -96,7 +97,6 @@ bool validateStream(const StreamConfig& cfg) {
     if (cfg.encoderBitDepth != 8 && cfg.encoderBitDepth != 10 &&
         cfg.encoderBitDepth != 12)
         return false;
-    if (cfg.encoderBitDepth == 12 && cfg.monochrome) return false;
     if ((cfg.encoderBitDepth == 10 || cfg.encoderBitDepth == 12) &&
         cfg.enableSuperres)
         return false;

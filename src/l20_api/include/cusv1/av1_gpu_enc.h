@@ -30,9 +30,9 @@
  *     full filter chain, 64x64 multi-tile grids). 12-bit 4:4:4 keyframes are
  *     wired (PROFESSIONAL profile, lossless/lossy, single/multi-tile, generic
  *     grid; deblock, CDEF and restoration wired for lossy 12-bit keyframes),
- *     zero-MV low-delay P is wired for 12-bit 4:4:4/4:2:2, 12-bit 4:2:0
- *     keyframes and 4:2:0 low-delay P (PROFESSIONAL profile, 8-bit-downshifted
- *     P decision) are wired; 12-bit monochrome is refused.
+ *     zero-MV low-delay P is wired for 12-bit 4:4:4/4:2:2; 12-bit 4:2:0 and
+ *     monochrome keyframes and low-delay P are wired (PROFESSIONAL profile,
+ *     8-bit-downshifted P decision for 4:2:0/mono).
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless and lossy keyframes on the generic keyframe grid,
  *     single-tile and multi-tile (single-frame and all-intra multi-frame).
@@ -152,7 +152,7 @@ typedef struct Av1GpuCfg {
     int chroma; /* AV1_GPU_CHROMA_420, _MONO, _444 or _422 (8-bit and 10-bit
                  * 4:4:4 use HIGH profile; 4:2:2 and 12-bit 4:2:0/4:2:2/4:4:4 use
                  * PROFESSIONAL profile) */
-	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:2:0/4:2:2/4:4:4 keyframes and low-delay P (PROFESSIONAL profile, lossless/lossy, deblock/CDEF/restoration; 4:4:4/4:2:2 zero-MV P and 4:2:0 8-bit-downshifted-decision P on 64x64 tile grid; 12-bit monochrome refused) */
+	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:2:0/4:2:2/4:4:4/monochrome keyframes and low-delay P (PROFESSIONAL profile, lossless/lossy, deblock/CDEF/restoration; 4:4:4/4:2:2 zero-MV P and 4:2:0/mono 8-bit-downshifted-decision P on 64x64 tile grid) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or
