@@ -7801,6 +7801,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   `y444_pe_restoration_176x144.obu`, `y444p10_pe_restoration_176x144.obu`,
   `y422_pe_restoration_176x144.obu` and
   `y422p10_pe_restoration_176x144.obu`.
+- Multi-tile keyframes on the partial-edge grid (2026-12-30)
+  (`src/l6_pipeline/pipeline.cpp`, `src/l20_api/av1_gpu_enc.cpp`):
+  `keyframeUniformTiles` accepts multiples of 8 with ceil SB counts and
+  clamps the last tile column/row at W/H; 8-bit
+  `encodeFrameKeyframeTilesQ` fixes its per-tile SB loop bounds to ceil
+  and its 4:4:4 guard rejects only monochrome; 10-bit
+  `encodeKeyframeTilesGrid10` drops its top-level 64-multiple guard and
+  per-tile multiple-of-64 refusal; create drops the 10-bit/generic
+  multi-tile 64-multiple refusals. The full deblock -> CDEF ->
+  restoration chain is wired on partial-edge multi-tile lossy keyframes
+  for 4:2:0/4:4:4/4:2:2 at both bit depths. External probe over 24
+  cases (4:2:0/4:4:4/4:2:2, 8/10-bit; 176x144 lossless 2x2; 176x144
+  qp100 full-chain 2x2/2x1; 128x96 2f qp100 full-chain 2x1):
+  FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder recon.
+  FFmpeg acceptance includes `y420_pe_tiles_176x144.obu`,
+  `y444_pe_tiles_176x144.obu`, `y444p10_pe_tiles_176x144.obu`,
+  `y422_pe_tiles_176x144.obu` and `y422p10_pe_tiles_176x144.obu`.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

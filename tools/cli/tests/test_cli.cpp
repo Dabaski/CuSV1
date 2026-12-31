@@ -3033,12 +3033,14 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
     writeFile(in64.string(), fixtureGridY4m420(64, 64));
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--tiles", "2x1"}),
              4);
-    // 176x144 (admitted single-tile partial-edge geometry) is not on the
-    // full-SB multi-tile surface -> create error.
-    const std::filesystem::path in176 = dir / "tiles_bad_176x144.y4m";
-    writeFile(in176.string(), fixtureGridY4m420(176, 144));
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--tiles", "2x1"}),
-             4);
+// 176x144 partial-edge geometry is supported on the multi-tile surface
+// (2x1 tiles: 128 + 48 wide).
+const std::filesystem::path in176 = dir / "tiles_bad_176x144.y4m";
+writeFile(in176.string(), fixtureGridY4m420(176, 144));
+CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--tiles", "2x1"}),
+        0);
+CHECK(std::filesystem::exists(out));
+std::filesystem::remove(out);
     {
         // Explicit non-power-of-two counts: 192x128 has a uniform 3x2 grid of 64x64 tiles.
         const std::filesystem::path in192 = dir / "tiles_192x128.y4m";
@@ -3075,8 +3077,7 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
         {"128x128 4 tile rows", [](Av1GpuCfg* c) { c->tile_cols_log2 = 0; c->tile_rows_log2 = 2;
                                               }},
         {"64x64 tiles", [](Av1GpuCfg* c) { c->width = 64; c->height = 64; }},
-        {"176x144 tiles", [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
-        {"1280x720 tiles", [](Av1GpuCfg* c) { c->width = 1280; c->height = 720; }},
+{"72x64 tiles", [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
         {"low-delay P 64x64 tiles", [](Av1GpuCfg* c) {
              c->width = 64;
              c->height = 64;
@@ -4666,6 +4667,15 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 partial-edge keyframes") {
     REQUIRE(readFile(rec.string(), &gotR));
     REQUIRE(gotR.size() == raw.size());
     CHECK(gotR != plain);
+    // Partial-edge multi-tile (2x1: 128 + 48 wide) with the full filter chain.
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--tiles", "2x1", "--deblock", "--cdef", "--restoration", "--recon",
+                       rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &gotR));
+    REQUIRE(gotR.size() == raw.size());
+    CHECK(gotR != plain);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
@@ -4912,6 +4922,14 @@ TEST_CASE("Checkpoint 1: 10-bit 4:4:4 partial-edge keyframes") {
     REQUIRE(readFile(rec.string(), &gotR));
     REQUIRE(gotR.size() == raw.size());
     CHECK(gotR != raw);
+    // Partial-edge multi-tile (2x1: 128 + 48 wide).
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                       "--tiles", "2x1", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &gotR));
+    REQUIRE(gotR.size() == raw.size());
+    CHECK(gotR != raw);
         std::filesystem::remove(in);
         std::filesystem::remove(out);
         std::filesystem::remove(rec);
@@ -5047,18 +5065,38 @@ TEST_CASE("Checkpoint 1: 8-bit 4:2:2 lossless keyframes") {
         REQUIRE(got.size() == raw128.size());
         CHECK(got != raw128);
     }
-    // Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
-    // leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
-    // Multi-tile 4:2:2 remains on the 64-multiple tile surface.
-    {
-        std::filesystem::remove(out);
-        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
-                           "--recon", rec.string()}),
-                   0);
-        CHECK(std::filesystem::exists(out));
-        REQUIRE(readFile(rec.string(), &got));
-        CHECK(got == rawPe);
-    }
+// Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
+// leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
+// Partial-edge multi-tile (2x2: 128 + 48 wide, 128 + 16 high) is also wired.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                       "--tiles", "2x2", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--tiles", "2x2", "--deblock", "--cdef", "--restoration", "--recon",
+                       rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
     {
         std::filesystem::remove(out);
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--lossless",
@@ -5246,17 +5284,38 @@ TEST_CASE("Checkpoint 1: 10-bit 4:2:2 lossless keyframes") {
         REQUIRE(readFile(rec.string(), &got));
         CHECK(got == raw128);
     }
-    // Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
-    // leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
-    {
-        std::filesystem::remove(out);
-        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
-                           "--recon", rec.string()}),
-                   0);
-        CHECK(std::filesystem::exists(out));
-        REQUIRE(readFile(rec.string(), &got));
-        CHECK(got == rawPe);
-    }
+// Partial-edge 4:2:2 single-tile keyframes (176x144 exercises 16x16
+// leaves and a partial-width 64x64 leaf; 40x48 a clipped 64x64 leaf).
+// Partial-edge multi-tile (2x2: 128 + 48 wide, 128 + 16 high) is also wired.
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                       "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--lossless",
+                       "--tiles", "2x2", "--recon", rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    CHECK(got == rawPe);
+}
+{
+    std::filesystem::remove(out);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inPe.string(), "-o", out.string(), "--qp", "100",
+                       "--tiles", "2x2", "--deblock", "--cdef", "--restoration", "--recon",
+                       rec.string()}),
+               0);
+    CHECK(std::filesystem::exists(out));
+    REQUIRE(readFile(rec.string(), &got));
+    REQUIRE(got.size() == rawPe.size());
+    CHECK(got != rawPe);
+}
     {
         std::filesystem::remove(out);
         REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", inSmall.string(), "-o", out.string(), "--lossless",

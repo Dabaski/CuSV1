@@ -165,15 +165,41 @@ TEST_CASE("P4-4: keyframeUniformTiles enumerates the uniform tile geometry") {
     CHECK(pipeline::keyframeUniformTiles(192, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 3);
     CHECK(cols == 3);
     CHECK(ce[2] == 192);
-    // Refusals: log2 above the SB grid, a single SB with a split, and a
-    // non-full-SB frame height (720 px is not a multiple of 64).
-    CHECK(pipeline::keyframeUniformTiles(128, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(128, 128, 0, 2, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(64, 64, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(128, 64, 0, 1, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(1280, 720, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(256, 176, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
-    CHECK(pipeline::keyframeUniformTiles(128, 128, -1, 0, &cols, &rows, cs, ce, rs, re) == 0);
+// Partial-edge frames: the last tile column/row is clamped to W/H.
+// 176x144 (3x3 SBs) with 2x2 tiles: 128+48 wide and 128+16 high.
+CHECK(pipeline::keyframeUniformTiles(176, 144, 1, 1, &cols, &rows, cs, ce, rs, re) == 4);
+CHECK(cols == 2);
+CHECK(rows == 2);
+CHECK(cs[0] == 0);
+CHECK(ce[0] == 128);
+CHECK(cs[1] == 128);
+CHECK(ce[1] == 176);
+CHECK(rs[0] == 0);
+CHECK(re[0] == 128);
+CHECK(rs[1] == 128);
+CHECK(re[1] == 144);
+// 1280x720 (20x12 SBs) with 2x1 tiles: 640+640 wide, one 720-high row.
+CHECK(pipeline::keyframeUniformTiles(1280, 720, 1, 0, &cols, &rows, cs, ce, rs, re) == 2);
+CHECK(cols == 2);
+CHECK(rows == 1);
+CHECK(cs[0] == 0);
+CHECK(ce[0] == 640);
+CHECK(cs[1] == 640);
+CHECK(ce[1] == 1280);
+CHECK(rs[0] == 0);
+CHECK(re[0] == 720);
+// 256x176 (4x3 SBs): one tile covers the whole partial-height frame.
+CHECK(pipeline::keyframeUniformTiles(256, 176, 0, 0, &cols, &rows, cs, ce, rs, re) == 1);
+CHECK(cols == 1);
+CHECK(rows == 1);
+CHECK(ce[0] == 256);
+CHECK(re[0] == 176);
+// Refusals: log2 above the SB grid and a single SB with a split.
+CHECK(pipeline::keyframeUniformTiles(128, 128, 2, 0, &cols, &rows, cs, ce, rs, re) == 0);
+CHECK(pipeline::keyframeUniformTiles(128, 128, 0, 2, &cols, &rows, cs, ce, rs, re) == 0);
+CHECK(pipeline::keyframeUniformTiles(64, 64, 1, 0, &cols, &rows, cs, ce, rs, re) == 0);
+CHECK(pipeline::keyframeUniformTiles(128, 64, 0, 1, &cols, &rows, cs, ce, rs, re) == 0);
+CHECK(pipeline::keyframeUniformTiles(128, 128, -1, 0, &cols, &rows, cs, ce, rs, re) == 0);
 }
 
 TEST_CASE("P4-4: each multi-tile stream tile equals a standalone keyframe of the tile region") {

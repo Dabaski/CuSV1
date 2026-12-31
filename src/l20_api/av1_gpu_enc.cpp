@@ -1045,7 +1045,6 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
     const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     const int cw = chroma444 ? W : W / 2;
     const int ch = (chroma444 || chroma422) ? H : H / 2;
-    if ((W % 64) != 0 || (H % 64) != 0) return false;
     auto load10 = [](const std::uint8_t* p, int strideBytes, int w, int h,
                      std::vector<std::uint16_t>* out) {
         out->resize((std::size_t)w * h);
@@ -1085,7 +1084,7 @@ bool encodeKeyframeTilesGrid10(Av1GpuEnc* enc, const std::uint8_t* y,
             for (int tc = 0; tc < cols; ++tc, ++t) {
                 const int x0 = cs[tc], y0 = rs[tr];
                 const int tw = ce[tc] - x0, th = re[tr] - y0;
-                if (tw <= 0 || th <= 0 || (tw % 64) != 0 || (th % 64) != 0) return false;
+                if (tw <= 0 || th <= 0) return false;
                 const int tcw = chroma444 ? tw : tw / 2;
                 const int tch = (chroma444 || chroma422) ? th : th / 2;
                 std::vector<std::uint16_t> ty((std::size_t)tw * th);
@@ -1609,11 +1608,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
                 "10-bit keyframe walk requires a valid generic keyframe grid geometry";
             return nullptr;
         }
-        if ((cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) &&
-            ((cfg->width % 64) != 0 || (cfg->height % 64) != 0)) {
-            createError() = "10-bit multi-tile keyframes require width/height multiples of 64";
-            return nullptr;
-        }
     } else if (!isPinned64(cfg->width, cfg->height)) {
         // P4-3: the pinned 64x64 decision walk stays behind the 64x64 config;
         // other geometries route through the generic all-NONE SB-grid walk
@@ -1850,10 +1844,6 @@ return nullptr;
                     "low-delay P explicit tiles must be 0 or match its internal 64x64 tile grid";
                 return nullptr;
             }
-        }
-        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
-            createError() = "multi-tile keyframe walk requires width/height multiples of 64";
-            return nullptr;
         }
         bitstream::StreamConfig sc{};
         sc.width = cfg->width;

@@ -40,7 +40,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: CDEF is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0 and 4:4:4 keyframes; the CDEF glue builds the forced keyframe-tree mi-grid (64x64 roots plus 16x16 partial-edge leaves) and uses ceil filter-block counts, and the CDEF driver clamps its filter blocks at the frame edge. FFmpeg/libdav1d and libaom-av1 decode to the exact CDEF-filtered encoder recon on 176x144, 40x48 and 128x96. Restoration remains 64-multiple only on partial-edge geometries.
 2026-12-30 update: 8-bit and 10-bit lossy 4:2:2 keyframes now cover the generic partial-edge keyframe grid. A 16x16 luma partial-edge leaf maps to an 8x16 chroma block coded as one TX_8X16 DCT_DCT TU per plane; the transforms library gained defaultScan8x16 and quantizeFp8x16 (128 coefficients, log_scale 0) for that path. Deblock and CDEF are wired for partial-edge lossy 4:2:2; restoration remains 64-multiple only there. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 2026-12-30 update: restoration is wired on the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2 keyframes. The restoration drive now accepts non-64 frame dimensions with ceil unit counts and runs the search as one segment covering every unit of each plane; the single-segment change also fixed an ASan heap-buffer-overflow in searchNorestoreSeg that the first 4:2:0 128x96 --deblock --cdef --restoration probe hit. The full deblock -> CDEF -> restoration chain is wired on partial-edge geometries for all three chroma formats. FFmpeg/libdav1d and libaom-av1 decode to the exact filtered encoder recon. Low-delay P 4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 239.74 s; full Debug ASan CTest 25/25 in 942.32 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,211 assertions.
+2026-12-30 update: multi-tile keyframes now cover the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2. keyframeUniformTiles accepts multiples of 8 with ceil SB counts and clamps the last tile column/row at the frame edge; the 8-bit tile walk loop bounds use ceil SB ends; the 10-bit tile walk accepts partial tile dimensions and its top-level 64-multiple guard is removed; the 4:4:4 partial-edge multi-tile guard is removed. The full deblock -> CDEF -> restoration chain is wired on partial-edge multi-tile lossy keyframes. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
+2026-12-30 latest measured: full Release CTest 25/25 in 239.97 s; full Debug ASan CTest 25/25 in 954.06 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 67/67 cases, 950,238 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -397,10 +398,11 @@ This record lists the measured state at HEAD
    are supported: a 64x64 luma leaf maps to a 32x64 chroma block coded as
    two TX_32X32 chroma TUs, and a 16x16 partial-edge leaf maps to an 8x16
    chroma block coded as one TX_8X16 chroma TU. Deblock, CDEF and restoration
-   are wired on both the 64-multiple and partial-edge grids (4:2:2 slices
-   1-10 and partial-edge restoration slice, 2026-12-30); lossy/low-delay P
-   4:2:2, partial-edge multi-tile 4:2:2,
-   4:4:4 low-delay P and the full HBD decision remain open.
+   are wired on both the 64-multiple and partial-edge grids, and multi-tile
+   keyframes cover the generic partial-edge grid (the last tile column/row
+   is clamped to the frame edge) (4:2:2 slices 1-10, partial-edge restoration
+   slice and partial-edge multi-tile slice, 2026-12-30); lossy/low-delay P
+   4:2:2, 4:4:4 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1051,3 +1053,65 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_pe_restoration.log`
   - `build/n2_ref_probe/ctest_asan_pe_restoration.log`
   - `build/n2_ref_probe/fate_pe_restoration.log`
+
+### Multi-tile keyframes on the partial-edge grid (4:2:0, 4:4:4 and 4:2:2)
+
+- 176x144 1f lossless --tiles 2x2, 176x144 1f --qp 100 --deblock --cdef
+  --restoration --tiles 2x2 and --tiles 2x1, 128x96 2f --qp 100 --deblock
+  --cdef --restoration --tiles 2x1, for 4:2:0, 4:4:4 and 4:2:2 at both bit
+  depths (24 external-probe cases).
+- `keyframeUniformTiles` no longer requires 64-multiple frame dimensions: it
+  accepts multiples of 8, uses ceil SB counts (`(W+63)/64`, `(H+63)/64`), and
+  the existing colEndPx/rowEndPx clamp already limits the last tile to W/H
+  (e.g. 176x144 with 2x2 tiles: 128 + 48 wide and 128 + 16 high).
+- 8-bit `encodeFrameKeyframeTilesQ` fixes its per-tile SB loop bounds to ceil
+  (`r1 = (re+63)/64`, `c1 = (ce+63)/64`); the global-coordinate walk then
+  handles partial last tiles and their 16x16 leaves. Its 4:4:4 guard now
+  rejects only monochrome (partial-edge 4:4:4 was gated on 64-multiple).
+- 10-bit `encodeKeyframeTilesGrid10` drops its top-level 64-multiple guard and
+  its per-tile `(tw % 64) != 0 || (th % 64) != 0` refusal; the tile-local HBD
+  walk accepts partial tile dimensions and slices/copies the matching
+  full-height chroma (4:2:2) or half-height chroma (4:2:0) tiles. Create also
+  drops the 10-bit multi-tile and generic multi-tile 64-multiple refusals.
+- RED evidence (`build/n2_ref_probe/red_mt_pe.log`), captured against the
+  pre-implementation tree with the new tests in place:
+  - P4-4 176x144 --tiles 2x1 failed at `tools/cli/tests/test_cli.cpp:3041`
+    (`CHECK_EQ(4, 0)`) and `:3042` (`exists(out)` false);
+  - 8-bit 4:4:4 partial-edge full-chain 2x1 at `tools/cli/tests/test_cli.cpp:4674`;
+  - 10-bit 4:4:4 partial-edge 2x1 at `:4928`;
+  - 8-bit 4:2:2 176x144 2x2 lossless at `:5084`;
+  - 10-bit 4:2:2 176x144 2x2 lossless at `:5303`;
+  all REQUIRE_EQ(4, 0), with CLI errors `multi-tile keyframe walk requires
+  width/height multiples of 64` (8-bit) and `10-bit multi-tile keyframes
+  require width/height multiples of 64` (10-bit). P4-4's stale BadCfg entries
+  `176x144 tiles` and `1280x720 tiles` were replaced by `72x64 tiles` (an
+  invalid grid geometry) now that partial-edge multi-tile is admitted.
+- Stale l6 unit test found by the first full CTest run: `test_p4_4_tiles.cpp`
+  still expected `keyframeUniformTiles(1280, 720, 1, 0, ...)` and
+  `(256, 176, 1, 0, ...)` to return 0 (non-64-multiple refusal); the pipeline
+  target failed at `src/l6_pipeline/tests/test_p4_4_tiles.cpp:174` and `:175`
+  (`2 == 0`). The test now asserts the partial tile geometry (176x144 2x2 =>
+  128+48 / 128+16, 1280x720 2x1 => 640+640 / 720, 256x176 => one tile) and
+  keeps the log2/grid refusals.
+- GREEN measured:
+  - Focused l6 unit test: 1 case / 79 assertions; focused CLI tests: 5 cases /
+    351 assertions.
+  - Full `av1_cli_tests`: 67/67 cases, 950,238 assertions.
+  - External probe `build/n2_ref_probe/probe_pe_mt.py` over 24 cases (4:2:0,
+    4:4:4, 4:2:2; 8-bit and 10-bit; 176x144 lossless 2x2; 176x144 qp 100
+    full-chain 2x2 and 2x1; 128x96 2f qp 100 full-chain 2x1): enc=0 dec=0
+    aom=0 on every case and FFmpeg/libdav1d and libaom-av1 decode raw equal to
+    encoder recon.
+  - FFmpeg acceptance adds `y420_pe_tiles_176x144.obu`,
+    `y444_pe_tiles_176x144.obu`, `y444p10_pe_tiles_176x144.obu`,
+    `y422_pe_tiles_176x144.obu` and `y422p10_pe_tiles_176x144.obu`.
+  - Full Release CTest 25/25 in 239.97 s; full Debug ASan CTest 25/25 in
+    954.06 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_mt_pe.log`
+  - `build/n2_ref_probe/probe_pe_mt.py`
+  - `build/n2_ref_probe/probe_pe_mt.log`
+  - `build/n2_ref_probe/cli_after_pe_mt.log`
+  - `build/n2_ref_probe/ctest_release_pe_mt.log`
+  - `build/n2_ref_probe/ctest_asan_pe_mt.log`
+  - `build/n2_ref_probe/fate_pe_mt.log`

@@ -4256,11 +4256,12 @@ int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* 
                          int rowStartPx[65], int rowEndPx[65]) {
     if (tileColsLog2 < 0 || tileColsLog2 > 6 || tileRowsLog2 < 0 || tileRowsLog2 > 6) return 0;
     if (W <= 0 || H <= 0 || W > 4096 || H > 4096) return 0;
-    // Full-SB tile surface (tile boundaries and partial frame-edge SBs are
-    // not mixed in P4-4).
-    if ((W % 64) != 0 || (H % 64) != 0) return 0;
-    const int sbCols = W / 64;
-    const int sbRows = H / 64;
+    // Tile boundaries sit on 64-px SB multiples; the last tile column/row
+    // may be partial (clamped to the frame edge), so a partial-edge frame
+    // uses ceil SB counts and colEndPx/rowEndPx clamp at W/H below.
+    if ((W % 8) != 0 || (H % 8) != 0) return 0;
+    const int sbCols = (W + 63) / 64;
+    const int sbRows = (H + 63) / 64;
     auto tileLog2 = [](int blkSize, int target) {
         int k = 0;
         while ((blkSize << k) < target) ++k;
@@ -4415,7 +4416,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     // Plane geometry must match the frame dims (4:2:0 chroma at half size,
     // 4:4:4 chroma at full size; mono allows null chroma like the single-tile
     // walk).
-    if (chroma444 && (monochrome || (W % 64) != 0 || (H % 64) != 0)) return 0;
+    if (chroma444 && monochrome) return 0;
     if (chroma422 && monochrome) return 0;
     const int cw = chroma444 ? W : W / 2;
     const int ch = (chroma444 || chroma422) ? H : H / 2;
@@ -4496,8 +4497,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
             memset(naV, 0xFF, sizeof(*naV));
             g.tileX0 = cs[tc];
             g.tileY0 = rs[tr];
-            const int r0 = rs[tr] / 64, r1 = re[tr] / 64;
-            const int c0 = cs[tc] / 64, c1 = ce[tc] / 64;
+    const int r0 = rs[tr] / 64, r1 = (re[tr] + 63) / 64;
+    const int c0 = cs[tc] / 64, c1 = (ce[tc] + 63) / 64;
             for (int r = r0; r < r1; ++r)
                 for (int c = c0; c < c1; ++c) encodeKeyframeGridNode(g, c * 64, r * 64, 64);
             entropy::odEcStopEncode(g.w);
