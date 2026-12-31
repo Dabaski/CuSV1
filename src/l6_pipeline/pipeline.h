@@ -500,8 +500,26 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        int ifsLevel = 0,
                       int interintraLevel = 0,
                       bool keepCdfState = false,
-                      const KeyframeRestorationState* rst = nullptr,
-                      bool monochrome = false);
+                       const KeyframeRestorationState* rst = nullptr,
+                       bool monochrome = false);
+
+// Checkpoint 1: 8-bit lossless low-delay P tile for 4:4:4 / 4:2:2. The
+// predictor is a zero-MV single-reference LAST copy (luma 64x64; chroma
+// 64x64 for 4:4:4 or 32x64 for 4:2:2), followed by the forced inter leaf
+// symbols and ONLY_4X4 WHT residual TUs (luma BLOCK_64X64; chroma
+// BLOCK_64X64 or BLOCK_32X64). The caller restores the carried inter CDFs and
+// passes the tile's carried luma CDF; this function begins and ends the inter
+// CDF frame around the tile. qindex must be 0 (lossless); returns without
+// writing for other qindex or plane-shape mismatches.
+void encodeFrameInterLosslessChromaQ(
+    const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
+    const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
+    pixels::Plane& reconY, pixels::Plane& reconU, pixels::Plane& reconV,
+    std::int32_t* coeffsY, std::int32_t* coeffsU, std::int32_t* coeffsV,
+    std::uint16_t* eobsY, std::uint16_t* eobsU, std::uint16_t* eobsV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

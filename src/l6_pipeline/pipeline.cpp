@@ -5299,6 +5299,70 @@ naV : naU;
     return true;
 }
 
+void encodeFrameInterLosslessChromaQ(
+    const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
+    const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
+    pixels::Plane& reconY, pixels::Plane& reconU, pixels::Plane& reconV,
+    std::int32_t* coeffsY, std::int32_t* coeffsU, std::int32_t* coeffsV,
+    std::uint16_t* eobsY, std::uint16_t* eobsU, std::uint16_t* eobsV,
+    std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
+    entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
+    entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422) {
+    if (qindex != 0 || w == nullptr || fc == nullptr) return;
+    if (srcY.width() != 64 || srcY.height() != 64) return;
+    const int cw = chroma444 ? 64 : 32;
+    const int ch = (chroma444 || chroma422) ? 64 : 32;
+    if (srcU.width() != cw || srcU.height() != ch || srcV.width() != cw ||
+        srcV.height() != ch || refY.width() != 64 || refY.height() != 64 ||
+        refU.width() != cw || refU.height() != ch || refV.width() != cw ||
+        refV.height() != ch || reconY.width() != 64 || reconY.height() != 64 ||
+        reconU.width() != cw || reconU.height() != ch || reconV.width() != cw ||
+        reconV.height() != ch)
+        return;
+    (void)coeffsY;
+    (void)coeffsU;
+    (void)coeffsV;
+    (void)eobsY;
+    (void)eobsU;
+    (void)eobsV;
+    interCdfBeginFrame(1);
+    entropy::odEcEncReset(&w->ec);
+    w->allow_update_cdf = 1;
+    w->pos = 0;
+    // Zero-MV single-reference LAST prediction: the reference tile is copied
+    // into the reconstruction planes; the WHT residual then adds the source.
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) reconY.at(x, y) = refY.at(x, y);
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            reconU.at(x, y) = refU.at(x, y);
+            reconV.at(x, y) = refV.at(x, y);
+        }
+    writeForcedInterLeafSymbols(w, fc);
+    std::int16_t scan4[16];
+    transforms::defaultScan4x4(scan4);
+    for (int ty = 0; ty < 64; ty += 4)
+        for (int tx = 0; tx < 64; tx += 4)
+            emitLosslessInter4x4TU(srcY, reconY, tx, ty, ty / 4, tx / 4,
+                                   entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
+                                   16, 16, w, fc, qindex, scan4);
+    const entropy::BlockSize cbs =
+        chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
+    const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+    for (int comp = 0; comp < 2; ++comp) {
+        const pixels::Plane& csrc = comp ? srcV : srcU;
+        pixels::Plane& crecon = comp ? reconV : reconU;
+        entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+        for (int ty = 0; ty < ch; ty += 4)
+            for (int tx = 0; tx < cw; tx += 4)
+                emitLosslessInter4x4TU(csrc, crecon, tx, ty, ty / 4, tx / 4, cbs,
+                                       entropy::COMPONENT_CHROMA, cna, planeMiCols,
+                                       planeMiRows, w, fc, qindex, scan4);
+    }
+    entropy::odEcStopEncode(w);
+    interCdfEndCarryFrame();
+}
+
 void encodeFrameInterHbd10Q(
     const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
     const std::uint16_t* refY, std::uint32_t refStrideY,

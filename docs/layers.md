@@ -7850,6 +7850,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   raw equal to encoder recon. FFmpeg acceptance includes
   `l8_8x8_72x64_full.obu`, `y444_l8_8x8_72x64_full.obu` and
   `y422_l8_8x8_72x64_full.obu`.
+- 8-bit lossless low-delay P for 4:4:4 and 4:2:2 (2026-12-30):
+  `encodeFrameInterLosslessChromaQ` codes a 64x64 tile with zero-MV
+  single-reference LAST prediction (reference tile copied into recon),
+  forced inter leaf symbols and ONLY_4X4 WHT residual TUs (luma
+  BLOCK_64X64; chroma BLOCK_64X64 for 4:4:4 or BLOCK_32X64 for 4:2:2),
+  spanning the inter CDF frame for carried CDFs. Keyframes at GOP
+  boundaries call the lossless keyframe grid walk per tile with
+  chroma444/chroma422. `emitLowDelayFrame` and `LowDelayPEncoder` use
+  full-size 4:4:4 or half-width/full-height 4:2:2 chroma pads and recon;
+  the low-delay helper fills reference borders at the matching chroma
+  geometry and sets StreamConfig chroma/profile fields. Lossless bypasses
+  filters. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain refused.
+  External probe over 10 cases (4:4:4/4:2:2, 8-bit; 64x64 4f gop4,
+  128x128 4f gop4, 192x128 4f gop4 3x2 tiles, 64x64 6f gop3, 128x128 8f
+  gop4): FFmpeg/libdav1d and libaom-av1 decode raw equal to recon/source.
+  FFmpeg acceptance includes `ldp444_lossless_4f.obu` and
+  `ldp422_lossless_4f.obu`. Full CLI 69/69 cases, 950,604 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

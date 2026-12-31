@@ -43,7 +43,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: multi-tile keyframes now cover the generic partial-edge keyframe grid for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2. keyframeUniformTiles accepts multiples of 8 with ceil SB counts and clamps the last tile column/row at the frame edge; the 8-bit tile walk loop bounds use ceil SB ends; the 10-bit tile walk accepts partial tile dimensions and its top-level 64-multiple guard is removed; the 4:4:4 partial-edge multi-tile guard is removed. The full deblock -> CDEF -> restoration chain is wired on partial-edge multi-tile lossy keyframes. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: lossless keyframes now cover every width/height multiple of 8 up to 4096. An incomplete 16x16 node splits into 8x8 leaves (width/height residues 8 or 24 mod 64, and small grids such as 24x24); 8x8 lossless leaves are wired for 8-bit and 10-bit 4:2:0, 4:4:4 and 4:2:2, single-tile and multi-tile, with lossless CFL allowed only for a 4x4 chroma block (the 4:2:0 8x8 luma leaf). Lossy keyframes still require complete 16x16 leaves and refuse geometries needing 8x8 leaves. FFmpeg/libdav1d and libaom-av1 decode every probed lossless stream to the exact encoder recon/source.
 2026-12-30 update: lossy keyframes now also cover the 8x8 partial-edge leaves. 8x8 luma is TX_8X8 DCT_DCT; 8x8 chroma is TX_4X4 (4:2:0), TX_8X8 (4:4:4) or TX_4X8 (4:2:2). Transforms gain defaultScan4x8 and quantizeFp4x8; HBD 4:2:0 4x4 chroma uses the N2 4x4 core with the live bit depth. keyframeTreeMiBsize/keyframeTreeWalk emit BLOCK_8X8 for the 8x8 leaves, so deblock, CDEF and restoration run on the full chain. FFmpeg/libdav1d and libaom-av1 decode every probed lossy stream to the exact encoder recon. 4:4:4 low-delay P, 4:2:2 low-delay P and the full HBD decision remain open.
-2026-12-30 latest measured: full Release CTest 25/25 in 243.23 s; full Debug ASan CTest 25/25 in 967.49 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 68/68 cases, 950,533 assertions.
+2026-12-30 update: 8-bit lossless low-delay P is now wired for 4:4:4 (C444) and 4:2:2 (C422). P frames use zero-MV single-reference LAST prediction (luma 64x64; chroma 64x64 for 4:4:4 or 32x64 for 4:2:2) with forced inter leaf symbols and ONLY_4X4 WHT residual TUs; keyframes at GOP boundaries use the lossless keyframe tree walk per 64x64 tile; carried CDFs and 64x64 multi-tile grids are supported. FFmpeg/libdav1d and libaom-av1 decode to the exact source. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain open, as do the full HBD decision.
+2026-12-30 latest measured: full Release CTest 25/25 in 250.75 s; full Debug ASan CTest 25/25 in 971.82 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,604 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -409,8 +410,11 @@ This record lists the measured state at HEAD
    single-tile and multi-tile (lossless 8x8-leaf slice, 2026-12-30); lossy
    keyframes use TX_8X8 luma and TX_4X4/TX_8X8/TX_4X8 chroma on the same 8x8
    leaves, with the forced mi-grid emitting BLOCK_8X8 and the full loop-filter
-   chain wired (8x8 lossy-leaf slice, 2026-12-30); lossy/low-delay P 4:2:2,
-   4:4:4 low-delay P and the full HBD decision remain open.
+   chain wired (8x8 lossy-leaf slice, 2026-12-30); 8-bit lossless low-delay P
+   covers 4:4:4 and 4:2:2 with zero-MV LAST prediction, forced inter leaf
+   symbols and 4x4 WHT residual TUs, single/multi-tile with carried CDFs (low-delay
+   lossless chroma slice, 2026-12-30); lossy 4:4:4/4:2:2 low-delay P, 10-bit
+   4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1242,3 +1246,57 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_ll8_lossy.log`
   - `build/n2_ref_probe/ctest_asan_ll8_lossy.log`
   - `build/n2_ref_probe/fate_ll8_lossy.log`
+
+### 8-bit lossless low-delay P for 4:4:4 and 4:2:2
+
+- Create: 4:4:4 and 4:2:2 low-delay P (gop_size > 1) is admitted for 8-bit
+  lossless (qp 0) only. Lossy 4:4:4/4:2:2 and 10-bit 4:4:4/4:2:2 low-delay P
+  are still refused with explicit messages.
+- API glue (`emitLowDelayFrame`): 4:4:4 sessions use full-size chroma planes
+  and recon vectors; 4:2:2 uses half-width/full-height chroma. `lowDelayPCreate`
+  threads chroma444/chroma422 into the encoder state, whose padded prev planes
+  and 10-bit buffers follow the same chroma geometry.
+- P frames: new `pipeline::encodeFrameInterLosslessChromaQ` codes one 64x64
+  tile with zero-MV single-reference LAST prediction (copy the padded
+  reference tile into recon), forced inter leaf symbols
+  (`writeForcedInterLeafSymbols`) and ONLY_4X4 4x4 WHT residual TUs:
+  luma BLOCK_64X64; chroma BLOCK_64X64 (4:4:4, 64x64) or BLOCK_32X64 (4:2:2,
+  32x64). It spans the inter CDF frame so carried CDFs advance per tile.
+- Keyframes at GOP boundaries: the per-tile keyframe branch calls
+  `encodeFrameKeyframeGridQ` with the lossless flag and chroma444/chroma422 on
+  the tile-local full-size chroma planes.
+- Low-delay helper: `cw/ch`, tile chroma planes/copies/writeback and the
+  reference-plane border fill use the chroma format; StreamConfig carries
+  chroma444/chroma422/profile (HIGH/PROFESSIONAL); 4:4:4/4:2:2 sessions route
+  through the generalized multi-tile helper. Lossless frames bypass deblock,
+  CDEF and restoration (baseQIdx == 0).
+- RED evidence (`build/n2_ref_probe/red_ldp_ll_chroma.log`):
+  - the new `Checkpoint 1: 8-bit lossless low-delay P 4:4:4 and 4:2:2` test
+    failed at `tools/cli/tests/test_cli.cpp:3714` with `REQUIRE_EQ(4, 0)` and
+    CLI error `4:4:4 low-delay P is not wired (keyframes only)`.
+  - First probe-argument fix: `--tiles 2x2`/`4x2` on 192x128 do not match the
+    uniform 3x2 low-delay grid; the test uses `--tiles 3x2`.
+- Stale tests found by the full CLI run: the 8-bit 4:4:4 refusal check for
+  `--lossless --gop 4` at `tools/cli/tests/test_cli.cpp:4930` now expects
+  success with 2-frame lossless recon equal to source; lossy 4:4:4 and 4:2:2
+  low-delay P checks still expect exit 4.
+- GREEN measured:
+  - Focused CLI test: 1 case / 68 assertions.
+  - Full `av1_cli_tests`: 69/69 cases, 950,604 assertions.
+  - External probe `build/n2_ref_probe/probe_ldp_ll_chroma.py` over 10 cases
+    (4:4:4 and 4:2:2, 8-bit; 64x64 4f gop4, 128x128 4f gop4, 192x128 4f gop4
+    3x2 tiles, 64x64 6f gop3, 128x128 8f gop4): enc=0 dec=0 aom=0 on every case
+    and FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder recon
+    (lossless recon equals source).
+  - FFmpeg acceptance adds `ldp444_lossless_4f.obu` and
+    `ldp422_lossless_4f.obu`.
+  - Full Release CTest 25/25 in 250.75 s; full Debug ASan CTest 25/25 in
+    971.82 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_ldp_ll_chroma.log`
+  - `build/n2_ref_probe/probe_ldp_ll_chroma.py`
+  - `build/n2_ref_probe/probe_ldp_ll_chroma.log`
+  - `build/n2_ref_probe/cli_after_ldp_ll_chroma.log`
+  - `build/n2_ref_probe/ctest_release_ldp_ll_chroma.log`
+  - `build/n2_ref_probe/ctest_asan_ldp_ll_chroma.log`
+  - `build/n2_ref_probe/fate_ldp_ll_chroma.log`

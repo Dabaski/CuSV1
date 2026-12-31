@@ -294,13 +294,17 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
     if (enc->lowDelay == nullptr) return false;
     const int W = enc->cfg.width, H = enc->cfg.height;
-    pixels::Plane srcY(W, H, 8), srcU(W / 2, H / 2, 8), srcV(W / 2, H / 2, 8);
-    pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+    const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
+    const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
+    const int cw = chroma444 ? W : W / 2;
+    const int ch = (chroma444 || chroma422) ? H : H / 2;
+    pixels::Plane srcY(W, H, 8), srcU(cw, ch, 8), srcV(cw, ch, 8);
+    pixels::Plane recY(W, H, 8), recU(cw, ch, 8), recV(cw, ch, 8);
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
             srcY.at(col, row) = y[row * ys + col];
-    for (int row = 0; row < H / 2; ++row)
-        for (int col = 0; col < W / 2; ++col) {
+    for (int row = 0; row < ch; ++row)
+        for (int col = 0; col < cw; ++col) {
             if (u != nullptr && v != nullptr) {
                 srcU.at(col, row) = u[row * us + col];
                 srcV.at(col, row) = v[row * vs + col];
@@ -389,15 +393,15 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
     enc->reconY.resize(static_cast<std::size_t>(W) * H);
-    enc->reconU.resize(static_cast<std::size_t>(W / 2) * (H / 2));
-    enc->reconV.resize(static_cast<std::size_t>(W / 2) * (H / 2));
+    enc->reconU.resize(static_cast<std::size_t>(cw) * ch);
+    enc->reconV.resize(static_cast<std::size_t>(cw) * ch);
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
             enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
-    for (int row = 0; row < H / 2; ++row)
-        for (int col = 0; col < W / 2; ++col) {
-            enc->reconU[(std::size_t)row * (W / 2) + col] = recU.at(col, row);
-            enc->reconV[(std::size_t)row * (W / 2) + col] = recV.at(col, row);
+    for (int row = 0; row < ch; ++row)
+        for (int col = 0; col < cw; ++col) {
+            enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
+            enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
         }
     enc->pending.push_back({std::move(out), pts});
     return true;
@@ -1630,26 +1634,30 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     }
     if (chroma444) {
         // Checkpoint 1: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
-        // (generic keyframe-grid geometry, single-tile; 64-multiple dims for
-        // multi-tile and CDEF/restoration). Deblock is wired for lossy 4:4:4
-        // keyframes on the generic grid; CDEF and restoration remain on the
-        // 64-multiple grid; 4:4:4 low-delay P is a later slice.
-        if (cfg->gop_size > 1) {
-            createError() = "4:4:4 low-delay P is not wired (keyframes only)";
+        // on the generic grid, single-tile and multi-tile, with deblock, CDEF
+        // and restoration wired on lossy frames. 8-bit lossless low-delay P is
+        // wired (zero-MV LAST prediction + WHT4x4 residual); lossy and 10-bit
+        // 4:4:4 low-delay P are later slices.
+        if (cfg->gop_size > 1 && !(cfg->qp == 0 && cfg->bit_depth == 8)) {
+            createError() =
+                "4:4:4 low-delay P is wired only for 8-bit lossless (zero-MV); "
+                "lossy 4:4:4 and 10-bit 4:4:4 low-delay P are later slices";
             return nullptr;
         }
     }
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
-        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless single-tile and
-        // multi-tile keyframes at width/height multiples of 64 (PROFESSIONAL
-        // profile, subsampling 1/0), plus 8-bit and 10-bit lossy keyframes:
-        // 64-multiple geometries use a 32x64 chroma block coded as two
-        // TX_32X32 TUs, and partial-edge geometries use TX_8X16 chroma for
-        // 16x16 luma leaves. Deblock, CDEF and restoration are wired at
-        // 64-multiple dims (partial-edge restoration remains refused).
-        // Low-delay P is a later slice.
-        if (cfg->gop_size > 1) {
-            createError() = "4:2:2 low-delay P is not wired (keyframes only)";
+        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless and lossy keyframes on
+        // the generic grid, single-tile and multi-tile (PROFESSIONAL profile,
+        // subsampling 1/0): 64-multiple leaves use a 32x64 chroma block coded
+        // as two TX_32X32 TUs, 16x16 leaves use TX_8X16 chroma and 8x8 leaves
+        // use TX_4X8 chroma. Deblock, CDEF and restoration are wired on lossy
+        // frames. 8-bit lossless low-delay P is wired (zero-MV LAST prediction
+        // + WHT4x4 residual); lossy and 10-bit 4:2:2 low-delay P are later
+        // slices.
+        if (cfg->gop_size > 1 && !(cfg->qp == 0 && cfg->bit_depth == 8)) {
+            createError() =
+                "4:2:2 low-delay P is wired only for 8-bit lossless (zero-MV); "
+                "lossy 4:2:2 and 10-bit 4:2:2 low-delay P are later slices";
             return nullptr;
         }
     }
@@ -1918,13 +1926,15 @@ return nullptr;
         // CDEF-4d R10: thread the restoration flag through the low-delay P
         // session (R8/R9 wire the keyframe + P-frame two-pass restoration in
         // the l19 walk).
-        enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
-                                                     enc->cfg.restoration != 0,
-                                                     enc->cfg.width, enc->cfg.height,
-                                                     enc->cfg.chroma == AV1_GPU_CHROMA_MONO,
-                                                     enc->cfg.bit_depth == 10,
-                                                     enc->cfg.deblock != 0,
-                                                     enc->cfg.cdef != 0);
+    enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size,
+                                                 enc->cfg.restoration != 0,
+                                                 enc->cfg.width, enc->cfg.height,
+                                                 enc->cfg.chroma == AV1_GPU_CHROMA_MONO,
+                                                 enc->cfg.bit_depth == 10,
+                                                 enc->cfg.deblock != 0,
+                                                 enc->cfg.cdef != 0,
+                                                 enc->cfg.chroma == AV1_GPU_CHROMA_444,
+                                                 enc->cfg.chroma == AV1_GPU_CHROMA_422);
         if (enc->lowDelay == nullptr) {
             createError() = "low-delay P session state allocation failed";
             delete enc;

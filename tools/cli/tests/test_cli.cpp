@@ -3613,6 +3613,156 @@ TEST_CASE("Checkpoint 1: 8x8 partial-edge keyframe leaves (lossless and lossy)")
     std::filesystem::remove(rec);
 }
 
+// Checkpoint 1: 8-bit lossless low-delay P for 4:4:4 and 4:2:2. P frames use
+// zero-MV LAST prediction with 4x4 WHT residual TUs over luma and full-size
+// chroma; keyframes at GOP boundaries use the lossless keyframe tree walk.
+// Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain refused.
+TEST_CASE("Checkpoint 1: 8-bit lossless low-delay P 4:4:4 and 4:2:2") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "ldp_ll_chroma.y4m";
+    const std::filesystem::path out = dir / "ldp_ll_chroma.obu";
+    const std::filesystem::path rec = dir / "ldp_ll_chroma.raw";
+    auto make444 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h), u((std::size_t)w * h),
+                v((std::size_t)w * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c) {
+                    const std::size_t i = (std::size_t)r * w + c;
+                    y[i] = static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+                    u[i] = static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[i] = static_cast<std::uint8_t>(255 - u[i]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C444",
+                          ys, us, vs);
+    };
+    auto make422 = [](int w, int h, int n, std::vector<std::uint8_t>* raw) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y((std::size_t)w * h),
+                u((std::size_t)(w / 2) * h), v((std::size_t)(w / 2) * h);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    y[(std::size_t)r * w + c] =
+                        static_cast<std::uint8_t>((c * 5 + r * 3 + f * 11 + 7) & 0xff);
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::size_t i = (std::size_t)r * (w / 2) + c;
+                    u[i] = static_cast<std::uint8_t>((c * 3 + r * 7 + f * 13 + 29) & 0xff);
+                    v[i] = static_cast<std::uint8_t>(255 - u[i]);
+                }
+            if (raw != nullptr) {
+                raw->insert(raw->end(), y.begin(), y.end());
+                raw->insert(raw->end(), u.begin(), u.end());
+                raw->insert(raw->end(), v.begin(), v.end());
+            }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422",
+                          ys, us, vs);
+    };
+    auto make422p10 = [](int w, int h, int n) {
+        std::vector<std::vector<std::uint8_t>> ys, us, vs;
+        for (int f = 0; f < n; ++f) {
+            std::vector<std::uint8_t> y, u, v;
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w; ++c)
+                    appendLe16(&y, static_cast<std::uint16_t>(
+                                       (c * 7 + r * 11 + f * 13 + 64) & 1023));
+            for (int r = 0; r < h; ++r)
+                for (int c = 0; c < w / 2; ++c) {
+                    const std::uint16_t uv =
+                        static_cast<std::uint16_t>((c * 13 + r * 5 + f * 7 + 200) & 1023);
+                    appendLe16(&u, uv);
+                    appendLe16(&v, static_cast<std::uint16_t>(1023 - uv));
+                }
+            ys.push_back(std::move(y));
+            us.push_back(std::move(u));
+            vs.push_back(std::move(v));
+        }
+        return makeY4m444("YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                              " F30:1 Ip A1:1 C422p10",
+                          ys, us, vs);
+    };
+    auto check = [&](const char* what, const std::vector<std::uint8_t>& y4m,
+                     const std::vector<std::uint8_t>& raw, const char* gop,
+                     const char* tiles) {
+        CAPTURE(what);
+        writeFile(in.string(), y4m);
+        std::filesystem::remove(out);
+        std::filesystem::remove(rec);
+        std::vector<std::string> args = {"av1_gpu_cli", "-i", in.string(), "-o", out.string(),
+                                         "--lossless", "--gop", gop, "--recon", rec.string()};
+        if (tiles != nullptr) {
+            args.push_back("--tiles");
+            args.push_back(tiles);
+        }
+        REQUIRE_EQ(runCli(args), 0);
+        CHECK(std::filesystem::exists(out));
+        CHECK(std::filesystem::file_size(out) > 0);
+        std::vector<std::uint8_t> got;
+        REQUIRE(readFile(rec.string(), &got));
+        CHECK(got == raw);
+    };
+    {
+        std::vector<std::uint8_t> raw;
+        check("444 64x64 4f gop4", make444(64, 64, 4, &raw), raw, "4", nullptr);
+        raw.clear();
+        check("444 128x128 4f gop4", make444(128, 128, 4, &raw), raw, "4", nullptr);
+        raw.clear();
+        check("444 192x128 4f gop4 3x2", make444(192, 128, 4, &raw), raw, "4", "3x2");
+        raw.clear();
+        check("444 64x64 6f gop3", make444(64, 64, 6, &raw), raw, "3", nullptr);
+    }
+    {
+        std::vector<std::uint8_t> raw;
+        check("422 64x64 4f gop4", make422(64, 64, 4, &raw), raw, "4", nullptr);
+        raw.clear();
+        check("422 128x128 4f gop4", make422(128, 128, 4, &raw), raw, "4", nullptr);
+        raw.clear();
+        check("422 192x128 4f gop4 3x2", make422(192, 128, 4, &raw), raw, "4", "3x2");
+        raw.clear();
+        check("422 64x64 6f gop3", make422(64, 64, 6, &raw), raw, "3", nullptr);
+    }
+    {
+        // Refusals: lossy 4:4:4/4:2:2 and 10-bit 4:4:4/4:2:2 low-delay P are
+        // not wired yet.
+        writeFile(in.string(), make444(64, 64, 4, nullptr));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--gop", "4"}),
+                 4);
+        writeFile(in.string(), make422(64, 64, 4, nullptr));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                         "--gop", "4"}),
+                 4);
+        writeFile(in.string(), hbdY4m444p10(64, 64, 4));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
+                         "--gop", "4"}),
+                 4);
+        writeFile(in.string(), make422p10(64, 64, 4));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
+                         "--gop", "4"}),
+                 4);
+    }
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rec);
+}
+
 // P4-9: 2-frame all-intra lossless F0 cell (still_picture=0; frame 0 = CS4
 // 64x64, frame 1 = grid 64x64; both q0 ONLY_4X4 WHT keyframes). --lossless
 // reproduces the committed 2-frame artifact, the 2-frame source raw and the
@@ -4775,14 +4925,19 @@ TEST_CASE("Checkpoint 1: 8-bit 4:4:4 keyframes") {
     REQUIRE(readFile(rec.string(), &got));
     REQUIRE(got.size() == raw128.size());
     CHECK(got != raw128);
-    // Surface refusals: low-delay P, multi-tile and 4:4:4 in-loop filters are
-    // not wired.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
-                     "--gop", "4"}),
-             4);
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
-                     "--gop", "4"}),
-             4);
+// 8-bit lossless 4:4:4 low-delay P is wired (zero-MV, WHT4x4): two frames
+// (keyframe + P) reconstruct the source exactly. Lossy 4:4:4 low-delay P is
+// still refused.
+std::filesystem::remove(out);
+REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                   "--gop", "4", "--recon", rec.string()}),
+           0);
+CHECK(std::filesystem::exists(out));
+REQUIRE(readFile(rec.string(), &got));
+CHECK(got == raw128);
+CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--qp", "100",
+                "--gop", "4"}),
+        4);
     // Multi-tile 4:4:4 keyframes (2x1 on 128x128): lossless recon equals the
     // source; lossy recon differs from it.
     std::filesystem::remove(out);
