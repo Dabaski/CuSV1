@@ -46,8 +46,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit lossless low-delay P is now wired for 4:4:4 (C444) and 4:2:2 (C422). P frames use zero-MV single-reference LAST prediction (luma 64x64; chroma 64x64 for 4:4:4 or 32x64 for 4:2:2) with forced inter leaf symbols and ONLY_4X4 WHT residual TUs; keyframes at GOP boundaries use the lossless keyframe tree walk per 64x64 tile; carried CDFs and 64x64 multi-tile grids are supported. FFmpeg/libdav1d and libaom-av1 decode to the exact source. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain open, as do the full HBD decision.
 2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
-2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0/mono low-delay P remains refused. FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
-2026-12-30 latest measured: full Release CTest 25/25 in 249.59 s; full Debug ASan CTest 25/25 in 1022.30 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 71/71 cases, 951,040 assertions.
+2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0 keyframes are now wired as well (C420p12 input, PROFESSIONAL profile for every 12-bit format): lossless and lossy, single-frame and all-intra multi-frame, single/multi-tile on the generic grid with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P and 12-bit monochrome remain refused. The create bit-depth check is tightened to exactly 8, 10 or 12 (hbd10 = bit_depth >= 10 had admitted 11/13-bit, caught by the stale ABI bad-config test). FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain, 4:2:0 keyframes and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
+2026-12-30 latest measured: full Release CTest 25/25 in 250.75 s; full Debug ASan CTest 25/25 in 1023.57 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 72/72 cases, 951,119 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -1662,3 +1662,50 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_key12_ldp.log`
   - `build/n2_ref_probe/ctest_asan_key12_ldp.log`
   - `build/n2_ref_probe/fate_key12_ldp.log`
+
+## 12-bit 4:2:0 keyframes
+
+- y4m reader accepts `420p12` (2-byte little-endian samples, bitDepth 12,
+  chroma 4:2:0); `mono12` remains an unsupported input.
+- Stream writer: validateStream admits PROFESSIONAL profile (2) for 12-bit
+  4:2:0, keeps MAIN profile for 8/10-bit 4:2:0, and refuses 12-bit monochrome.
+  `makeStreamConfig` selects profile 2 for every 12-bit format.
+- create admits 12-bit 4:2:0 keyframes (lossless/lossy, single-frame and
+  all-intra multi-frame, single/multi-tile, generic grid with 16x16/8x8
+  leaves) with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P and 12-bit
+  monochrome are refused with explicit messages.
+- The HBD keyframe walker (`encodeFrameKeyframeGridHbd10Q`) and the
+  bit-depth-threaded deblock/CDEF/restoration apply paths needed no further
+  changes: they were already parameterized by `bd`/`bitDepth`.
+- Fixed during the slice: the create bit-depth validation was tightened to
+  exactly 8, 10 or 12. After `hbd10` became `bit_depth >= 10`, 11-bit and
+  13-bit configs passed the old `bit_depth != 8 && !hbd10` check; the stale
+  "bit_depth 11" bad-config case in the ABI create test caught it.
+- RED: new test "Checkpoint 1: 12-bit 4:2:0 keyframes"; against HEAD 4549670
+  it failed at `tools/cli/tests/test_cli.cpp:4102` `REQUIRE_EQ(3, 0)` with
+  "y4m bit depth (420p12) is not supported"
+  (`build/n2_ref_probe/red_key12_420.log`).
+- GREEN:
+  - Focused 12-bit 4:2:0 test: 1 case / 73 assertions.
+  - Full `av1_cli_tests`: 72/72 cases, 951,119 assertions.
+  - External probe `build/n2_ref_probe/probe_12bit_420.py`: 16 cases
+    (64x64 1f lossless/q100, 128x128 2f q100, 192x128 2x2 q100, 176x144
+    lossless/q100, 40x48 lossless/q100, 72x64 lossless/q100, 128x128 2f
+    q200 deblock, 64x64 q100 CDEF, 64x64 q100 restoration, 128x128 2f q100
+    full chain, 192x128 2x2 q100 full chain, 176x144 q100 full chain):
+    enc=0 base=0 dec=0 aom=0 on every case, filtered recon differs from the
+    unfiltered recon, and FFmpeg/libdav1d and libaom-av1 decoded raw equal
+    encoder recon on every case; ALL_OK=True.
+  - FFmpeg acceptance adds `y420p12_64x64_lossless.obu`,
+    `y420p12_64x64_q100.obu` and `y420p12_full_64x64_q100.obu`.
+  - Full Release CTest 25/25 in 250.75 s; full Debug ASan CTest 25/25 in
+    1023.57 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_key12_420.log`
+  - `build/n2_ref_probe/green_key12_420.log`
+  - `build/n2_ref_probe/probe_12bit_420.py`
+  - `build/n2_ref_probe/probe_12bit_420.log`
+  - `build/n2_ref_probe/cli_after_key12_420.log`
+  - `build/n2_ref_probe/ctest_release_key12_420.log`
+  - `build/n2_ref_probe/ctest_asan_key12_420.log`
+  - `build/n2_ref_probe/fate_key12_420.log`

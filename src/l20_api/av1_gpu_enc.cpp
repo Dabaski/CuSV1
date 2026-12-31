@@ -184,11 +184,11 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     sc.chroma444 = chroma444 ? 1 : 0;
     sc.chroma422 = chroma422 ? 1 : 0;
-    // 8/10-bit 4:4:4 uses HIGH profile; 12-bit 4:4:4 and every 4:2:2 use
-    // PROFESSIONAL profile (the only profile admitting 12-bit).
-    sc.profile = (chroma444 && enc->cfg.bit_depth != 12)
-                     ? 1
-                     : ((chroma444 || chroma422) ? 2 : 0);
+    // 8/10-bit 4:4:4 uses HIGH profile; every 12-bit format and every 4:2:2
+    // use PROFESSIONAL profile (the only profile admitting 12-bit).
+    sc.profile = (enc->cfg.bit_depth == 12)
+                     ? 2
+                     : (chroma444 ? 1 : (chroma422 ? 2 : 0));
     // P4-4: uniform tile config carried through StreamConfig (0/0 = single
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
@@ -1608,14 +1608,18 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     const bool hbd12 = cfg->bit_depth == 12;
     const bool chroma444 = cfg->chroma == AV1_GPU_CHROMA_444;
     const bool is422 = cfg->chroma == AV1_GPU_CHROMA_422;
-    if (cfg->bit_depth != 8 && !hbd10) {
+    if (cfg->bit_depth != 8 && cfg->bit_depth != 10 && cfg->bit_depth != 12) {
         createError() = "bit_depth must be 8, 10 or 12";
         return nullptr;
     }
     if (hbd12) {
-        if (!chroma444 && !is422) {
+        if (cfg->chroma == AV1_GPU_CHROMA_MONO) {
+            createError() = "12-bit monochrome is not wired yet (12-bit 4:2:0/4:2:2/4:4:4 only)";
+            return nullptr;
+        }
+        if (!chroma444 && !is422 && cfg->gop_size > 1) {
             createError() =
-                "12-bit keyframes require 4:4:4 or 4:2:2 (PROFESSIONAL profile)";
+                "12-bit 4:2:0 low-delay P is not wired yet (12-bit 4:2:0 keyframes only)";
             return nullptr;
         }
     }

@@ -29,9 +29,10 @@
  *     prediction; lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual with the
  *     full filter chain, 64x64 multi-tile grids). 12-bit 4:4:4 keyframes are
  *     wired (PROFESSIONAL profile, lossless/lossy, single/multi-tile, generic
- *     grid; deblock, CDEF and restoration wired for lossy 12-bit keyframes)
- *     and zero-MV low-delay P is wired for 12-bit 4:4:4/4:2:2; 12-bit
- *     4:2:0/mono is refused.
+ *     grid; deblock, CDEF and restoration wired for lossy 12-bit keyframes),
+ *     zero-MV low-delay P is wired for 12-bit 4:4:4/4:2:2, and 12-bit 4:2:0
+ *     keyframes (PROFESSIONAL profile) are wired; 12-bit 4:2:0 low-delay P
+ *     and 12-bit monochrome are refused.
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless and lossy keyframes on the generic keyframe grid,
  *     single-tile and multi-tile (single-frame and all-intra multi-frame).
@@ -148,10 +149,10 @@ typedef struct Av1GpuCfg {
     int qp; /* base_q_idx (qindex) 0..255; 0 = lossless keyframes (P4-9) */
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
-    int chroma; /* AV1_GPU_CHROMA_420, _MONO or _444 (8-bit and 10-bit 4:4:4
-                 * lossless or lossy single/multi-tile keyframes; HIGH
-                 * profile) */
-	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:4:4/4:2:2 keyframes and zero-MV low-delay P (PROFESSIONAL profile, lossless/lossy, deblock/CDEF/restoration, 64x64 tile grid; 12-bit 4:2:0/mono refused) */
+    int chroma; /* AV1_GPU_CHROMA_420, _MONO, _444 or _422 (8-bit and 10-bit
+                 * 4:4:4 use HIGH profile; 4:2:2 and 12-bit 4:2:0/4:2:2/4:4:4 use
+                 * PROFESSIONAL profile) */
+	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:2:0/4:2:2/4:4:4 keyframes and 4:4:4/4:2:2 zero-MV low-delay P (PROFESSIONAL profile, lossless/lossy, deblock/CDEF/restoration; low-delay P on 64x64 tile grid; 12-bit 4:2:0 low-delay P and monochrome refused) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or
