@@ -1686,6 +1686,61 @@ TEST_CASE("8-bit 4:4:4/4:2:2 low-delay P: zero-residual P frame is coded as skip
     }
 }
 
+// Steering item 1/3: the HBD 4:4:4/4:2:2 low-delay P leaf uses the HBD TX-depth
+// decision from chooseInterHbdCandidate. A P frame whose residual is a 64x64
+// checkerboard has its energy at the Nyquist corner, which the compacted 32x32
+// TX_64X64 token domain cannot represent; four TX_32X32 luma TUs capture it, so
+// txSearch picks depth 1 and F1FrameDecision reports txDepth 1.
+TEST_CASE("HBD 4:4:4/4:2:2 low-delay P: TX search picks depth 1 for a high-frequency P residual") {
+    for (int bd : {10, 12}) {
+        for (int f422 : {0, 1}) {
+            const int w = 64, h = 64;
+            const int cw = f422 ? 32 : 64, ch = 64;
+            const int factor = 1 << (bd - 10);
+            const std::uint16_t base = static_cast<std::uint16_t>(512 * factor);
+            const int delta = 150 * factor;
+            std::vector<std::uint16_t> srcY((std::size_t)w * h, base);
+            std::vector<std::uint16_t> srcU((std::size_t)cw * ch, base);
+            std::vector<std::uint16_t> srcV((std::size_t)cw * ch, base);
+            l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+                4, false, w, h, false, true, false, false, f422 ? false : true, f422 ? true : false,
+                bd);
+            CAPTURE(bd);
+            CAPTURE(f422);
+            REQUIRE(enc != nullptr);
+            std::vector<std::uint8_t> dst(1u << 20);
+            std::vector<std::uint16_t> recY((std::size_t)w * h, 0);
+            std::vector<std::uint16_t> recU((std::size_t)cw * ch, 0);
+            std::vector<std::uint16_t> recV((std::size_t)cw * ch, 0);
+            l19_encoder::F1FrameDecision d0{};
+            const std::uint32_t tu0 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY.data(), srcU.data(), srcV.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d0, 100, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu0 > 0u);
+            // P-frame source: frame-0 recon plus a checkerboard luma residual;
+            // chroma source = frame-0 recon (zero chroma residual).
+            std::vector<std::uint16_t> srcY2((std::size_t)w * h);
+            for (int i = 0; i < w * h; ++i) {
+                const int x = i % w, y = i / w;
+                srcY2[i] = static_cast<std::uint16_t>(
+                    static_cast<int>(recY[i]) + (((x + y) & 1) ? delta : -delta));
+            }
+            const std::vector<std::uint16_t> srcU2 = recU;
+            const std::vector<std::uint16_t> srcV2 = recV;
+            l19_encoder::F1FrameDecision d1{};
+            const std::uint32_t tu1 = l19_encoder::lowDelayPEncodeFrame10(
+                enc, srcY2.data(), srcU2.data(), srcV2.data(), dst.data(),
+                static_cast<std::uint32_t>(dst.size()), recY.data(), recU.data(), recV.data(),
+                &d1, 100, 33847u, 30.0, w, h, 0);
+            REQUIRE(tu1 > 0u);
+            CHECK(d1.skip == 0u);
+            CHECK(d1.txDepth == 1u);
+            l19_encoder::lowDelayPDestroy(enc);
+        }
+    }
+}
+
 // Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
 // must predict luma and both chroma planes at the searched MV with the real
 // chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where

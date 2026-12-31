@@ -8323,6 +8323,39 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   732.0 s) matrix reruns 0 failures in isolated output dirs. Full
   Release CTest 25/25 in 267.94 s; full Debug ASan CTest 25/25 in
   1078.77 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- HBD 4:4:4/4:2:2 low-delay P TX-depth decision and depth-1 HBD
+  zero-MV chroma leaf (steering item 1/3, slice 6) (2026-12-31):
+  forced_inter_driver.cpp HBD 4:4:4/4:2:2 branch sets
+  hrIn.txSearch = 1 (chooseInterHbdCandidate already scores TX
+  depth 0 vs 1 for any chroma geometry through evaluateHbdLossy),
+  copies hr.candHbdTxDepth[hbdChosen] to blk.block_mi.tx_depth
+  and reports F1FrameDecision.txDepth (was 0); tileDecisions
+  stores the signalled block so the 10-bit deblock txDepth grid
+  follows it. encodeFrameInterZeroMvChromaHbd10Q derives txDepth
+  from the searched block, signals it via
+  writeSearchedInterLeafTxSize(w, BLOCK_64X64, txDepth,
+  skip ? 1 : 0, 16, 16), and at depth 1 codes four TX_32X32
+  DCT_DCT luma TUs in txOrg[64x64][inter] order (highbdFwdTxfmHb,
+  quantizeFpHb log_scale 1, per-TU writeBlockCoeffs at oy/4,
+  ox/4, invTxfm2dAddHb32x32 recon) instead of the TX_64X64
+  compacted 32x32 token chain; chroma TX_32X32 TUs unchanged;
+  lossless qindex == 0 and the 8-bit 4:4:4/4:2:2 leaf keep TX
+  depth 0. Test: TX search picks depth 1 for a high-frequency P
+  residual (10/12-bit 4:4:4/4:2:2 64x64 checkerboard residual;
+  skip==0, txDepth==1, luma TU eobs > 0). RED: depth-0-only
+  leaf coded the checkerboard as skip (CHECK(d1.skip == 0u)
+  values 1==0; CHECK(d1.txDepth == 1u) values 0==1, all four
+  cases; red_hbd_tx_444.log). GREEN: focused 2 cases/40
+  assertions; full l19 54/54 cases, 186,518 assertions; l6
+  577/577, 1,499,074; CLI 74/74, 951,267; probe_hbd_tx444.py 72
+  cases ALL_OK (28 HBD 4:4:4/4:2:2 streams changed: e.g. 444_10
+  checker q40 5,325 -> 3,284 bytes, 444_10 ramp q100 7,429 ->
+  5,617, 444_10 noise q40 24,683 -> 31,145; 8-bit 4:4:4/4:2:2,
+  HBD 4:2:0/mono and lossless controls byte-identical); 15 probes
+  ALL_OK; part-3 (936 cases, 492.4 s) and part-4 (1,392 cases,
+  736.1 s) matrix reruns 0 failures in isolated output dirs.
+  Full Release CTest 25/25 in 269.48 s; full Debug ASan CTest
+  25/25 in 1075.56 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

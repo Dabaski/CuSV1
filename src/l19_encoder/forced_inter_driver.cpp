@@ -3373,6 +3373,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         hrIn.allowHighPrecisionMv = 1;
                         hrIn.interPredictionFn = &interPredictAdapter;
                         hrIn.skipSearch = 1;
+                        hrIn.txSearch = 1;
                         pipeline::InterHbdRerankResult hr{};
                         const std::uint32_t hbdChosen =
                             pipeline::chooseInterHbdCandidate(tr, hrIn, &hr);
@@ -3396,6 +3397,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
+                            blk.block_mi.tx_depth = hr.candHbdTxDepth[hbdChosen];
                             hbdChosenIndex = hbdChosen;
                             hbdChosenCost = hr.chosenCost;
                             hbdChosenDist = hr.candHbdSse[hbdChosen];
@@ -3423,7 +3425,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         result->mvX = blk.block_mi.mv[0][0];
                         result->mvY = blk.block_mi.mv[0][1];
                         result->skip = blk.block_mi.skip;
-                        result->txDepth = 0;
+                        result->txDepth = blk.block_mi.tx_depth;
                     }
                 } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
