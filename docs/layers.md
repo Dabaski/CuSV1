@@ -8613,7 +8613,7 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   Release CTest 25/25 in 281.15 s; full Debug ASan CTest 25/25 in
   1121.39 s; GATE unchanged; FATE PASS 32 / FAIL 0. 8-bit 4:4:4/4:2:2
   GM was explored and reverted at P4-12l; P4-12m below enables it on
-  the verified grids (HBD stays identity GM).
+  the verified grids (P4-12n below adds HBD).
 - Frame-level GM for 8-bit 4:4:4/4:2:2 low-delay P and the encoder
   ref-MV stack global-MV default (P4-12m) (2026-12-31): the earlier
   decode failure came from the decoder filling empty nearest/near MV
@@ -8642,6 +8642,32 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   Debug ASan CTest 25/25 in 1123.53 s; GATE unchanged; FATE PASS 32 /
   FAIL 0. The estimated-GM 2x2 artifact grid driver keeps its
   pre-P4-12m stack behaviour (committed dtrace5 golden).
+- Frame-level GM for HBD low-delay P on the verified tile grids (P4-12n)
+  (2026-12-31): lowDelayPEncodeFrame10 estimates the TRANSLATION model
+  on the downshifted 8-bit luma of the current vs previous source,
+  presets it into both 8-bit proxy decisions (4:4:4/4:2:2 and
+  4:2:0/mono), writes the HBD header GM/refGm fields, reports
+  gmApplied/gmWmtype/gmWmmat and stores prevSrcY/prevGm* at end of
+  frame. RED: l19 P4-12n gmApplied 0 vs 1, gmWmtype 0 vs 1, mode not
+  15/13, mvX 30 vs 32, mvY 16/18 vs 16 (32 assertions, 16 failed).
+  GREEN: focused l19 1 case/32 assertions; full l19 63/63, 186,721;
+  l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79, 958,189;
+  probe_ldp_gm_hbd.py 23 cases ALL_OK (10-bit 4:2:0 128x128 43,720 ->
+  16,341 B, 256x256 175,897 -> 65,153 B, 256x128 84,264 -> 32,635 B,
+  128x64 20,082 -> 8,200 B, restoration 43,817 -> 16,394 B; 12-bit
+  4:2:0 43,907 -> 16,313 B, restoration 43,979 -> 16,382 B; 10-bit
+  mono 28,167 -> 11,079 B; 10-bit 4:4:4 92,719 -> 31,752 B,
+  256x128 179,171 -> 63,575 B, restoration 92,838 -> 31,843 B;
+  10-bit 4:2:2 60,030 -> 21,489 B, 256x128 116,428 -> 42,956 B,
+  restoration 60,138 -> 21,556 B; static, rotated and 192x128
+  unchanged; all new streams decode with libdav1d and libaom to the
+  encoder recon); probe_ldp_gm.py 14 cases ALL_OK (10-bit 4:2:0 case
+  now changed 18,230 -> 8,195 B); probe_ldp_gm_444.py 16 cases
+  ALL_OK; probe_ldp_gm_rest.py 4 cases ALL_OK; fixed-qp probes ALL_OK;
+  part-3 (936 cases, 513.3 s) and part-4 (1,392 cases, 767.8 s)
+  matrix reruns 0 failures in isolated output dirs. Full Release
+  CTest 25/25 in 282.00 s; full Debug ASan CTest 25/25 in
+  1127.85 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

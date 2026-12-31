@@ -3322,3 +3322,76 @@ TEST_CASE("P4-12m: 8-bit 4:4:4/4:2:2 low-delay P carries frame-level GM at the g
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12n: frame-level GM for HBD (10/12-bit) low-delay P on the verified tile
+// grids. The 8-bit downshifted proxy decision carries the frame-level
+// TRANSLATION preset, the HBD re-rank keeps the candidate at the global MV,
+// and the HBD frame header carries the same model (the decoder's empty-slot
+// default then agrees with the encoder's NEARESTMV/GLOBALMV MV). 128x128
+// translated noise (+4,+2 luma px -> global MV (32,16)) for 10-bit and 12-bit
+// 4:2:0, 10-bit 4:4:4 and 10-bit 4:2:2.
+TEST_CASE("P4-12n: HBD low-delay P carries frame-level GM at the global MV") {
+    struct HbdCfg { int bd; bool c444; bool c422; };
+    const HbdCfg cfgs[4] = {{10, false, false}, {12, false, false}, {10, true, false}, {10, false, true}};
+    const int W = 128, H = 128;
+    for (const HbdCfg& cfg : cfgs) {
+        const int cw = cfg.c444 ? W : W / 2;
+        const int ch = (cfg.c444 || cfg.c422) ? H : H / 2;
+        std::vector<std::uint16_t> f0Y((std::size_t)W * H), f1Y((std::size_t)W * H);
+        std::vector<std::uint16_t> f0U((std::size_t)cw * ch), f1U((std::size_t)cw * ch);
+        std::vector<std::uint16_t> f0V((std::size_t)cw * ch), f1V((std::size_t)cw * ch);
+        std::uint32_t s = 246810u + (std::uint32_t)cfg.bd * 7u + (cfg.c444 ? 11u : 0u) +
+                          (cfg.c422 ? 13u : 0u);
+        const int shiftBits = 32 - cfg.bd;
+        for (int i = 0; i < W * H; ++i) {
+            s = s * 1664525u + 1013904223u;
+            f0Y[(std::size_t)i] = (std::uint16_t)(s >> shiftBits);
+        }
+        for (int i = 0; i < cw * ch; ++i) {
+            s = s * 1664525u + 1013904223u;
+            f0U[(std::size_t)i] = (std::uint16_t)(s >> shiftBits);
+            s = s * 1664525u + 1013904223u;
+            f0V[(std::size_t)i] = (std::uint16_t)(s >> shiftBits);
+        }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int sx = (x + 4 < W) ? x + 4 : W - 1;
+                const int sy = (y + 2 < H) ? y + 2 : H - 1;
+                f1Y[(std::size_t)y * W + x] = f0Y[(std::size_t)sy * W + sx];
+            }
+        const int cdx = cfg.c444 ? 4 : 2;
+        const int cdy = cfg.c422 ? 2 : (cfg.c444 ? 2 : 1);
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                const int sx = (x + cdx < cw) ? x + cdx : cw - 1;
+                const int sy = (y + cdy < ch) ? y + cdy : ch - 1;
+                f1U[(std::size_t)y * cw + x] = f0U[(std::size_t)sy * cw + sx];
+                f1V[(std::size_t)y * cw + x] = f0V[(std::size_t)sy * cw + sx];
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, /*restoration*/ false, W, H, false, /*hbd10*/ true, false, false, cfg.c444,
+            cfg.c422, cfg.bd);
+        CAPTURE(cfg.bd);
+        CAPTURE(cfg.c444);
+        CAPTURE(cfg.c422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        std::vector<std::uint16_t> recY((std::size_t)W * H, 0), recU((std::size_t)cw * ch, 0),
+            recV((std::size_t)cw * ch, 0);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                    enc, f0Y.data(), f0U.data(), f0V.data(), dst.data(),
+                    (std::uint32_t)dst.size(), recY.data(), recU.data(), recV.data(), &d0, 100,
+                    33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                    enc, f1Y.data(), f1U.data(), f1V.data(), dst.data(),
+                    (std::uint32_t)dst.size(), recY.data(), recU.data(), recV.data(), &d1, 100,
+                    33847u, 30.0, W, H, 0) > 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 1);  // TRANSLATION
+        CHECK((d1.mode == 15 || d1.mode == 13));  // GLOBALMV or NEARESTMV
+        CHECK(d1.mvX == 32);
+        CHECK(d1.mvY == 16);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

@@ -3244,6 +3244,57 @@ std::uint32_t lowDelayPEncodeFrame10(
     int tileRowsLog2 = 0;
     while ((1 << tileRowsLog2) < sbRows) ++tileRowsLog2;
     const bool keyframe = (enc->frameIndex % static_cast<std::uint32_t>(enc->gopSize)) == 0;
+    // P4-12n: frame-level GM for HBD low-delay P on the verified tile grids.
+    // Same reference controls as the 8-bit path (P4-12j/P4-12k): CORNERS
+    // correspondence on the downshifted 8-bit luma of the current source vs
+    // the previous source, TRANSLATION models only. The per-tile proxy
+    // decisions get the fixed model as a preset and the frame header carries
+    // the same model for LAST_FRAME. Named deviation: the ME-SAD level gate
+    // uses the zero-motion frame SAD proxy like the 8-bit path; other grids and
+    // ROTZOOM/AFFINE keep the identity model.
+    const bool gmGridVerified = (sbCols == 2 && sbRows == 2) || (sbCols == 4 && sbRows == 4) ||
+                                (sbCols == 4 && sbRows == 2) || (sbCols == 2 && sbRows == 1);
+    int gmWmtype = 0;
+    int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
+    pixels::Plane src8Full(W, H, kF1Border);
+    if (gmGridVerified) {
+        const int sh8 = enc->bitDepth - 8;
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c)
+                src8Full.at(c, r) = static_cast<std::uint8_t>(srcY[(std::size_t)r * W + c] >> sh8);
+        if (!keyframe) {
+            std::int64_t totalSad = 0;
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) {
+                    const int d = (int)src8Full.at(c, r) - (int)enc->prevSrcY.at(c, r);
+                    totalSad += (d < 0 ? -d : d);
+                }
+            pipeline::GmControls gmc{};
+            pipeline::setGmControlsLevel2(&gmc, /*allowHighPrecisionMv*/ 1);
+            std::vector<int> corners(2 * 4096);
+            const int numCorners = l10_filters::corner_detect::fastCornerDetect(
+                &src8Full.at(0, 0), W, H, (int)src8Full.stride(), corners.data(), 4096);
+            if (numCorners > 0) {
+                pipeline::GmMeView mev{};
+                mev.maxCand = 1;
+                mev.maxRefs = 1;
+                mev.maxL0 = 1;
+                mev.b64Size = 64;
+                mev.alignedWidth = W;
+                mev.alignedHeight = H;
+                mev.b64TotalCount = (std::uint32_t)(sbCols * sbRows);
+                pipeline::GmResult gr{};
+                pipeline::estimateGlobalMotion(&src8Full.at(0, 0), (int)src8Full.stride(),
+                                               &enc->prevSrcY.at(0, 0), (int)enc->prevSrcY.stride(),
+                                               W, H, totalSad, mev.b64TotalCount, mev, gmc, &gr,
+                                               corners.data(), numCorners);
+                if (gr.applied && gr.field.wmtype == 1 /* TRANSLATION */) {
+                    gmWmtype = 1;
+                    for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+                }
+            }
+        }
+    }
 
     pipeline::pd::RpsPcs pcs{};
     pcs.allintra = 0;
@@ -3434,6 +3485,11 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12n: the frame-level TRANSLATION model preset.
+                    if (gmWmtype != 0) {
+                        in.gmPresetWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    }
                     pipeline::cl::ClBlk blk{};
                     pipeline::InterDecisionTrace tr{};
                     std::vector<pipeline::InterCarriedState> carried(1);
@@ -3564,6 +3620,10 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         result->mvY = blk.block_mi.mv[0][1];
                         result->skip = blk.block_mi.skip;
                         result->txDepth = blk.block_mi.tx_depth;
+                        // P4-12n: the applied frame-level GM model for this frame.
+                        result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
+                        result->gmWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
                     }
                 } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
@@ -3619,6 +3679,11 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 in.fullLambda = fullLambda;
                 in.allowHighPrecisionMv = 1;
                 in.distToCostTh = 0xFFFF;
+                // P4-12n: the frame-level TRANSLATION model preset.
+                if (gmWmtype != 0) {
+                    in.gmPresetWmtype = gmWmtype;
+                    for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                }
                 pipeline::cl::ClBlk blk{};
                 pipeline::InterDecisionTrace tr{};
                 std::vector<pipeline::InterCarriedState> carried(1);
@@ -3640,6 +3705,10 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     result->mvY = blk.block_mi.mv[0][1];
                     result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
                     result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
+                    // P4-12n: the applied frame-level GM model for this frame.
+                    result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
+                    result->gmWmtype = gmWmtype;
+                    for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
                 }
                 const int strideYPad = 64 + 2 * kF1Border;
                 const int strideCPad = 32 + 2 * kF1Border;
@@ -3745,6 +3814,10 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             result->mvY = blk.block_mi.mv[0][1];
                             result->skip = blk.block_mi.skip;
                             result->txDepth = blk.block_mi.tx_depth;
+                            // P4-12n: the applied frame-level GM model for this frame.
+                            result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
+                            result->gmWmtype = gmWmtype;
+                            for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
                         }
                     }
                 }
@@ -4189,6 +4262,16 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
         frame.interpolationFilter = 0;
         frame.isMotionModeSwitchable = 0;
         frame.allowWarpedMotion = 0;
+        // P4-12n: the HBD frame-level GM model for LAST_FRAME (index 1) and the
+        // reference picture's model the header delta is written against.
+        if (gmWmtype != 0) {
+            frame.gmWmtype[1] = gmWmtype;
+            for (int k = 0; k < 6; ++k) frame.gmWmmat[1][k] = gmWmmat[k];
+        }
+        if (enc->prevGmWmtype != 0) {
+            frame.refGmWmtype[1] = enc->prevGmWmtype;
+            for (int k = 0; k < 6; ++k) frame.refGmWmmat[1][k] = enc->prevGmWmmat[k];
+        }
     }
     std::vector<const std::uint8_t*> tilePtrs;
     std::vector<std::uint32_t> tileSizes;
@@ -4208,6 +4291,11 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
     copyReconToPrev16(reconY, mono ?
 nullptr : reconU, mono ?
 nullptr : reconV, enc);
+    // P4-12n: keep the downshifted source for the next frame's GM estimation
+    // and this frame's applied model as the next frame's reference-picture GM.
+    if (gmGridVerified) enc->prevSrcY = src8Full;
+    enc->prevGmWmtype = gmWmtype;
+    for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
     enc->frameIndex++;
     return tuSize;
 }
