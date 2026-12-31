@@ -2067,16 +2067,27 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     // HBD paths and the 64x64 no-filter single-tile path keep identity GM.
     int gmWmtype = 0;
     int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
-    // Named deviation (P4-12j): frame-level GM is wired for the verified
-    // square 2x2 and 4x4 tile grids (128x128 and 256x256). Other grids
-    // (192x128 3x2, 128x256 2x4, non-square and non-power-of-two layouts)
-    // keep the identity model: the probe measured GLOBALMV prediction
-    // mismatches on some of their tiles (192x128 bottom-right tile, 128x256
-    // second tile row) that are not diagnosed yet; they stay byte-identical to
-    // the pre-GM streams until a later slice.
-    const bool gmGridSupported =
-        (sbCols == sbRows) && (sbCols == 2 || sbCols == 4);
-    if (!keyframe && !enc->chroma444 && !enc->chroma422 && gmGridSupported) {
+    // P4-12k (fix-forward of P4-12j): accept TRANSLATION models only, on every
+    // 8-bit 4:2:0/mono multi-tile grid. A TRANSLATION GLOBALMV MV is constant
+    // over the frame (gm_get_motion_vector, aom mv.h:245-272: row = wmmat[0] >>
+    // 13, col = wmmat[1] >> 13), so the tile-local decision at origin (0,0)
+    // and the decoder's frame-position derivation agree. ROTZOOM/AFFINE
+    // models derive the GLOBALMV MV (and the warp prediction) from the
+    // block's frame position (mv.h:275-296): with the per-tile decisions
+    // running on 64x64 tile-local planes at origin, tiles away from (0,0)
+    // predicted wrong (measured: rotated 128x128 content mismatched the
+    // decoders on 34,259 bytes). Nontranslational models are rejected here
+    // and the frame keeps the identity GM until the tile decisions carry the
+    // frame block origin (next slice).
+    // Verified grids (P4-12k): 2x2, 4x4, 4x2 and 2x1 tiles (128x128, 256x256,
+    // 256x128, 128x64). Other grids keep the identity model: the translation
+    // probe measured GLOBALMV tile-prediction mismatches on 192x128 (3x2),
+    // 128x256 (2x4), 64x128 (1x2), 320x192 (5x3) and 384x256 (6x4); they stay
+    // byte-identical to the pre-GM streams until the tile-position mismatch is
+    // diagnosed.
+    const bool gmGridVerified = (sbCols == 2 && sbRows == 2) || (sbCols == 4 && sbRows == 4) ||
+                                (sbCols == 4 && sbRows == 2) || (sbCols == 2 && sbRows == 1);
+    if (!keyframe && !enc->chroma444 && !enc->chroma422 && gmGridVerified) {
         std::int64_t totalSad = 0;
         for (int r = 0; r < H; ++r)
             for (int c = 0; c < W; ++c) {
@@ -2110,8 +2121,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                                            (int)enc->prevSrcY.stride(), W, H, totalSad,
                                            mev.b64TotalCount, mev, gmc, &gr, corners.data(),
                                            numCorners);
-            if (gr.applied) {
-                gmWmtype = (int)gr.field.wmtype;
+            if (gr.applied && gr.field.wmtype == 1 /* TRANSLATION */) {
+                gmWmtype = 1;
                 for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
             }
         }

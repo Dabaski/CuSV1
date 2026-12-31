@@ -3095,3 +3095,111 @@ TEST_CASE("P4-12j: low-delay P 8-bit 4:2:0 estimates frame-level global motion")
     CHECK(d1.gmWmtype == 1);  // TRANSLATION
     l19_encoder::lowDelayPDestroy(enc);
 }
+
+// P4-12k (fix-forward of P4-12j): the production frame-level GM accepts
+// TRANSLATION models only, on the verified tile grids. A TRANSLATION GLOBALMV
+// MV is constant over the frame; ROTZOOM/AFFINE derive it from the block's
+// frame position (aom mv.h:275-296), which the tile-local decisions at origin
+// (0,0) cannot represent (measured: rotated 128x128 content mismatched the
+// decoders on 34,259 bytes). The verified grids are 2x2, 4x4, 4x2 and 2x1
+// (128x128, 256x256, 256x128, 128x64); other grids keep the identity model.
+TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid and rejects ROTZOOM") {
+    // 256x128 (4x2 tiles) translated noise: GM applies (gmApplied 1,
+    // gmWmtype 1 TRANSLATION).
+    {
+        const int W = 256, H = 128;
+        pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
+        pixels::Plane f1Y(W, H, 8), f1U(W / 2, H / 2, 8), f1V(W / 2, H / 2, 8);
+        std::uint32_t s = 13579u;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                s = s * 1664525u + 1013904223u;
+                f0Y.at(x, y) = (std::uint8_t)(s >> 24);
+            }
+        for (int y = 0; y < H / 2; ++y)
+            for (int x = 0; x < W / 2; ++x) {
+                f0U.at(x, y) = 120;
+                f0V.at(x, y) = 136;
+            }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int sx = (x + 4 < W) ? x + 4 : W - 1;
+                const int sy = (y + 2 < H) ? y + 2 : H - 1;
+                f1Y.at(x, y) = f0Y.at(sx, sy);
+            }
+        for (int y = 0; y < H / 2; ++y)
+            for (int x = 0; x < W / 2; ++x) {
+                const int sx = (x + 2 < W / 2) ? x + 2 : W / 2 - 1;
+                const int sy = (y + 1 < H / 2) ? y + 1 : H / 2 - 1;
+                f1U.at(x, y) = f0U.at(sx, sy);
+                f1V.at(x, y) = f0V.at(sx, sy);
+            }
+        l19_encoder::LowDelayPEncoder* enc =
+            l19_encoder::lowDelayPCreate(4, false, W, H, false, false, false, false, false, false, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> out(1u << 20, 0);
+        pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f0Y, f0U, f0V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        CHECK(d0.gmApplied == 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 1);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+    // 128x128 (2x2 tiles) with frame 1 rotated 4 degrees: the CORNERS
+    // estimation recovers a non-translational model; production must reject it
+    // and keep identity GM (gmApplied 0), because the tile-local decision
+    // cannot express position-dependent GLOBALMV MVs.
+    {
+        const int W = 128, H = 128;
+        pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
+        pixels::Plane f1Y(W, H, 8), f1U(W / 2, H / 2, 8), f1V(W / 2, H / 2, 8);
+        std::uint32_t s = 5551212u;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                s = s * 1664525u + 1013904223u;
+                f0Y.at(x, y) = (std::uint8_t)(s >> 24);
+            }
+        for (int y = 0; y < H / 2; ++y)
+            for (int x = 0; x < W / 2; ++x) {
+                f0U.at(x, y) = 120;
+                f0V.at(x, y) = 136;
+            }
+        const double rad = 4.0 * 3.14159265358979323846 / 180.0;
+        const double cs = std::cos(rad), sn = std::sin(rad);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const double dx = x - W / 2.0, dy = y - H / 2.0;
+                int rx = (int)std::lround(cs * dx + sn * dy + W / 2.0);
+                int ry = (int)std::lround(-sn * dx + cs * dy + H / 2.0);
+                rx = rx < 0 ? 0 : (rx >= W ? W - 1 : rx);
+                ry = ry < 0 ? 0 : (ry >= H ? H - 1 : ry);
+                f1Y.at(x, y) = f0Y.at(rx, ry);
+            }
+        for (int y = 0; y < H / 2; ++y)
+            for (int x = 0; x < W / 2; ++x) {
+                f1U.at(x, y) = f0U.at(x, y);
+                f1V.at(x, y) = f0V.at(x, y);
+            }
+        l19_encoder::LowDelayPEncoder* enc =
+            l19_encoder::lowDelayPCreate(4, false, W, H, false, false, false, false, false, false, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> out(1u << 20, 0);
+        pixels::Plane recY(W, H, 8), recU(W / 2, H / 2, 8), recV(W / 2, H / 2, 8);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f0Y, f0U, f0V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        CHECK(d1.gmApplied == 0);
+        CHECK(d1.gmWmtype == 0);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

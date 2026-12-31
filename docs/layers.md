@@ -8574,6 +8574,29 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   (1,392 cases, 755.1 s) matrix reruns 0 failures in isolated output
   dirs. Full Release CTest 25/25 in 276.40 s; full Debug ASan CTest
   25/25 in 1115.11 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- Global-motion fix-forward: TRANSLATION-only on verified tile grids
+  (P4-12k) (2026-12-31): P4-12j's GM decoded wrong on rotated content
+  (ROTZOOM: tile decisions at origin vs the decoder's frame-position
+  GLOBALMV derivation; 34,259 byte diffs on rotated 128x128) and on
+  several grids. forced_inter_driver now accepts only
+  gr.field.wmtype == TRANSLATION and only on gmGridVerified = 2x2,
+  4x4, 4x2, 2x1 tiles (128x128, 256x256, 256x128, 128x64); ROTZOOM/
+  AFFINE and all other grids keep identity GM. 256x128 and 128x64 now
+  carry translation GM. Test: l19 P4-12k production GM accepts
+  TRANSLATION on the verified 4x2 grid and rejects ROTZOOM. RED on
+  8b1cb49: 256x128 translated gmApplied 0 vs 1 / gmWmtype 0 vs 1;
+  rotated 128x128 gmApplied 1 vs 0 / gmWmtype 2 vs 0. GREEN: focused
+  3 cases / 20 assertions; full l19 60/60, 186,666; l6 578/578,
+  1,499,092; l15 312/312, 31,611; CLI 79/79, 958,189; probe_ldp_gm.py
+  14 cases ALL_OK (rotated 128x128 10,202 B identity and decodes;
+  256x128 14,005 -> 12,920 B, 128x64 3,546 -> 3,287 B changed and
+  decode; 128x128 7,043 -> 6,527 B, 256x256 28,058 -> 25,901 B, mono
+  7,025 -> 6,506 B; static/4:4:4/10-bit/192x128/128x256/64x128/
+  320x192/384x256 identity and decode); fixed-qp probes ALL_OK;
+  part-3 (936 cases, 514.5 s) and part-4 (1,392 cases, 770.6 s)
+  matrix reruns 0 failures in isolated output dirs. Full Release
+  CTest 25/25 in 280.87 s; full Debug ASan CTest 25/25 in
+  1121.21 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
