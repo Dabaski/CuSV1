@@ -27,7 +27,9 @@
  *     on 64-multiple dimensions.
  *     8-bit and 10-bit low-delay P are wired for 4:4:4 (zero-MV LAST
  *     prediction; lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual with the
- *     full filter chain, 64x64 multi-tile grids).
+ *     full filter chain, 64x64 multi-tile grids). 12-bit 4:4:4 keyframes are
+ *     wired (PROFESSIONAL profile, lossless/lossy, single/multi-tile, generic
+ *     grid; 12-bit low-delay P and in-loop filters are refused).
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless and lossy keyframes on the generic keyframe grid,
  *     single-tile and multi-tile (single-frame and all-intra multi-frame).
@@ -40,7 +42,9 @@
  *     partial-edge grids. PROFESSIONAL profile, subsampling 1/0, C422/C422p10
  *     y4m input. 8-bit and 10-bit low-delay P is wired for 4:2:2 (zero-MV
  *     LAST prediction; lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual
- *     with the full filter chain, 64x64 multi-tile grids).
+ *     with the full filter chain, 64x64 multi-tile grids). 12-bit 4:2:2
+ *     keyframes are wired (PROFESSIONAL profile, lossless/lossy, single/multi-
+ *     tile, generic grid; 12-bit low-delay P and in-loop filters are refused).
  *   - Checkpoint 1 partial-edge in-loop filters: CDEF builds the forced
  *     keyframe-tree mi-grid (64x64 roots plus 16x16 and 8x8 leaves) and clamps filter
  *     blocks at the frame edge; restoration uses ceil unit counts and a
@@ -145,7 +149,7 @@ typedef struct Av1GpuCfg {
     int chroma; /* AV1_GPU_CHROMA_420, _MONO or _444 (8-bit and 10-bit 4:4:4
                  * lossless or lossy single/multi-tile keyframes; HIGH
                  * profile) */
-    int bit_depth; /* 8 = P4-8; 10 = P4-10 (single keyframe gop_size==1, all-intra multi-frame gop_size==0, or low-delay P on 64x64 tile grids up to 128 tiles; P decision uses 8-bit downshifted planes) */
+	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:4:4/4:2:2 keyframes only (PROFESSIONAL profile, lossless/lossy, no in-loop filters or low-delay P) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or

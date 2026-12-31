@@ -46,7 +46,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 8-bit lossless low-delay P is now wired for 4:4:4 (C444) and 4:2:2 (C422). P frames use zero-MV single-reference LAST prediction (luma 64x64; chroma 64x64 for 4:4:4 or 32x64 for 4:2:2) with forced inter leaf symbols and ONLY_4X4 WHT residual TUs; keyframes at GOP boundaries use the lossless keyframe tree walk per 64x64 tile; carried CDFs and 64x64 multi-tile grids are supported. FFmpeg/libdav1d and libaom-av1 decode to the exact source. Lossy and 10-bit 4:4:4/4:2:2 low-delay P remain open, as do the full HBD decision.
 2026-12-30 update: 8-bit low-delay P for 4:4:4 and 4:2:2 now covers lossy as well as lossless. P frames use zero-MV single-reference LAST prediction; lossless codes ONLY_4X4 WHT residual TUs, lossy codes TX_64X64 DCT_DCT luma and TX_32X32 DCT_DCT chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with the forced/inter leaf plan and the full deblock -> CDEF -> restoration chain. Keyframes at GOP boundaries use the generic keyframe tree walk per tile; carried CDFs and 64x64 multi-tile grids work. FFmpeg/libdav1d and libaom-av1 decode to the exact encoder recon. 10-bit 4:4:4/4:2:2 low-delay P and the full HBD decision remain open.
 2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
-2026-12-30 latest measured: full Release CTest 25/25 in 247.97 s; full Debug ASan CTest 25/25 in 996.20 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 69/69 cases, 950,736 assertions.
+2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit in-loop filters (deblock/CDEF/restoration) and 12-bit low-delay P remain refused. FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
+2026-12-30 latest measured: full Release CTest 25/25 in 246.38 s; full Debug ASan CTest 25/25 in 997.66 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 70/70 cases, 950,872 assertions.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -420,8 +421,11 @@ This record lists the measured state at HEAD
    filter chain (low-delay lossy chroma slice, 2026-12-30); 10-bit 4:4:4/4:2:2
    low-delay P uses the HBD zero-MV leaf with HBD WHT4x4 residual (lossless)
    or HBD TX_64X64/TX_32X32 residual (lossy) and the full filter chain
-   (low-delay HBD chroma slice, 2026-12-30); the full HBD low-delay P
-   decision for 4:2:0/mono remains open.
+   (low-delay HBD chroma slice, 2026-12-30); 12-bit 4:4:4 and 4:2:2
+   keyframes cover the generic grid lossless and lossy, single/multi-tile
+   (12-bit keyframe slice, 2026-12-30), with 12-bit in-loop filters and
+   12-bit low-delay P refused; the full HBD low-delay P decision for
+   4:2:0/mono remains open.
 4. **Complete every-size/all-bit-depth proof**: finite test coverage is broad but
 still not a complete matrix over all dimensions, bit depths, tools, and
 session combinations.
@@ -1432,3 +1436,51 @@ encode are not authorized and not started.
   - `build/n2_ref_probe/ctest_release_ldp_hbd_chroma.log`
   - `build/n2_ref_probe/ctest_asan_ldp_hbd_chroma.log`
   - `build/n2_ref_probe/fate_ldp_hbd_chroma.log`
+
+### 12-bit 4:4:4 and 4:2:2 keyframes
+
+- y4m reader: accepts `444p12` and `422p12` (2-byte little-endian samples,
+  bitDepth 12, chroma 4:4:4/4:2:2); 420p12/mono12 remain unsupported input.
+- Stream writer: validateStream admits PROFESSIONAL profile (2) for 12-bit
+  4:4:4 (subsampling 0/0) and 4:2:2 (1/0); 8/10-bit 4:4:4 still uses HIGH
+  profile (1). makeStreamConfig picks profile 2 for 12-bit 4:4:4. The existing
+  sequence-header bit-depth writer emits high_bitdepth=1, twelve_bit=1 and the
+  PROFESSIONAL subsampling bits.
+- HBD keyframe walk: encodeFrameKeyframeGridHbd10Q takes a trailing bitDepth
+  (default 10); `bd` is no longer constexpr 10. emitHbdLossless4x4TU takes a
+  bd argument used by the highbd intra predictor and iwht4x4_16Add/1Add.
+  Lossy 12-bit uses the same HBD transforms/prediction and quant tables with
+  bd=12 (buildQuantTablesBd(qindex, 12, qt)); 12-bit values fit uint16.
+- API/CLI: bit_depth 12 is admitted for 4:4:4/4:2:2 keyframes only; 12-bit
+  low-delay P, 12-bit in-loop filters and 12-bit 4:2:0/mono are refused with
+  explicit messages. The 10-bit send_frame/recon checks are now >=10 so 12-bit
+  uses 2-byte LE strides and 16-bit recon output.
+- Refusals kept: 12-bit low-delay P (`--gop 4`), 12-bit `--deblock`/`--cdef`/
+  `--restoration`.
+- RED evidence (`build/n2_ref_probe/red_key12.log`, captured against the
+  pre-implementation tree by saving/reverting/reapplying `impl_key12.patch`):
+  the new CLI test failed at `tools/cli/tests/test_cli.cpp:3939` with
+  `REQUIRE_EQ(3, 0)` and input error `y4m chroma 444p12 is not supported`.
+- GREEN measured:
+  - Focused CLI test: 1 case / 136 assertions.
+  - Full `av1_cli_tests`: 70/70 cases, 950,872 assertions.
+  - External probe `build/n2_ref_probe/probe_12bit_keyframes.py` over 20 cases
+    (4:4:4 and 4:2:2, 12-bit; 64x64 1f lossless/q100, 128x128 2f q100,
+    192x128 2x2 q100, 176x144 lossless/q100, 40x48 lossless/q100, 72x64
+    lossless/q100, covering 16x16 and 8x8 partial-edge leaves): enc=0 dec=0
+    aom=0 on every case and FFmpeg/libdav1d and libaom-av1 decode raw equal to
+    encoder recon.
+  - FFmpeg acceptance adds `y444p12_64x64_lossless.obu`,
+    `y444p12_64x64_q100.obu`, `y422p12_64x64_lossless.obu` and
+    `y422p12_64x64_q100.obu`.
+  - Full Release CTest 25/25 in 246.38 s; full Debug ASan CTest 25/25 in
+    997.66 s; FATE PASS 32 / FAIL 0.
+- Evidence files:
+  - `build/n2_ref_probe/red_key12.log`
+  - `build/n2_ref_probe/impl_key12.patch`
+  - `build/n2_ref_probe/probe_12bit_keyframes.py`
+  - `build/n2_ref_probe/probe_12bit_keyframes.log`
+  - `build/n2_ref_probe/cli_after_key12.log`
+  - `build/n2_ref_probe/ctest_release_key12.log`
+  - `build/n2_ref_probe/ctest_asan_key12.log`
+  - `build/n2_ref_probe/fate_key12.log`

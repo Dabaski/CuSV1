@@ -118,37 +118,47 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                     info.chroma = 2;
                     info.bitDepth = 8;
                     info.chromaTag = "444";
-                } else if (value == "444p10") {
-                    // Checkpoint 1: 10-bit 4:4:4 lossless keyframes.
-                    info.chroma = 2;
-                    info.bitDepth = 10;
-                    info.chromaTag = "444p10";
+    } else if (value == "444p10") {
+        // Checkpoint 1: 10-bit 4:4:4 lossless keyframes.
+        info.chroma = 2;
+        info.bitDepth = 10;
+        info.chromaTag = "444p10";
+    } else if (value == "444p12") {
+        // Checkpoint 1: 12-bit 4:4:4 keyframes (PROFESSIONAL profile).
+        info.chroma = 2;
+        info.bitDepth = 12;
+        info.chromaTag = "444p12";
                 } else if (value == "422") {
                     // Checkpoint 1: 8-bit 4:2:2 lossless keyframes.
                     info.chroma = 3;
                     info.bitDepth = 8;
                     info.chromaTag = "422";
-                } else if (value == "422p10") {
-                    // Checkpoint 1: 10-bit 4:2:2 lossless keyframes.
-                    info.chroma = 3;
-                    info.bitDepth = 10;
-                    info.chromaTag = "422p10";
+    } else if (value == "422p10") {
+        // Checkpoint 1: 10-bit 4:2:2 lossless keyframes.
+        info.chroma = 3;
+        info.bitDepth = 10;
+        info.chromaTag = "422p10";
+    } else if (value == "422p12") {
+        // Checkpoint 1: 12-bit 4:2:2 keyframes (PROFESSIONAL profile).
+        info.chroma = 3;
+        info.bitDepth = 12;
+        info.chromaTag = "422p12";
                 } else if (value == "420p9" || value == "420p12" || value == "420p14" ||
                            value == "420p16" || value == "mono9" || value == "mono12" ||
                            value == "mono16") {
                     return headFail(Y4mError::UnsupportedBitDepth,
                                     "y4m bit depth (" + value +
                                         ") is not supported (P4-10a: 8-bit and 10-bit 4:2:0 only)");
-                } else if (value == "411" ||
-                           value.compare(0, 3, "422") == 0 ||
-                           value.compare(0, 3, "444") == 0 ||
-                           value.compare(0, 3, "411") == 0 ||
-                           value == "422p10" || value == "422p12" ||
-                           value == "444p12" || value == "422p14" || value == "444p14" ||
-                           value == "422p16" || value == "444p16") {
-                    return headFail(Y4mError::UnsupportedChroma,
-                                    "y4m chroma " + value +
-                                        " is not supported (8/10-bit 420/mono/422, 8-bit 444 and 10-bit 444 only)");
+    } else if (value == "411" ||
+        value.compare(0, 3, "422") == 0 ||
+        value.compare(0, 3, "444") == 0 ||
+        value.compare(0, 3, "411") == 0 ||
+        value == "422p10" ||
+        value == "422p14" || value == "444p14" ||
+        value == "422p16" || value == "444p16") {
+        return headFail(Y4mError::UnsupportedChroma,
+                        "y4m chroma " + value +
+                        " is not supported (8/10/12-bit 444, 8/10/12-bit 422 and 8/10-bit 420/mono only)");
                 } else {
                     return headFail(Y4mError::UnsupportedChroma,
                                     "unknown y4m chroma tag " + value);

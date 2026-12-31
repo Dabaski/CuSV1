@@ -7902,6 +7902,20 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   FFmpeg acceptance includes `ldp444p10_lossless_4f.obu`,
   `ldp444p10_lossy_full_4f.obu`, `ldp422p10_lossless_4f.obu` and
   `ldp422p10_lossy_full_4f.obu`. Full CLI 69/69 cases, 950,736 assertions.
+- 12-bit 4:4:4 and 4:2:2 keyframes (2026-12-30): y4m accepts `444p12` and
+  `422p12`; `encodeFrameKeyframeGridHbd10Q` and `emitHbdLossless4x4TU` take
+  a bit-depth parameter (default 10; 12-bit passes bd=12 through highbd
+  prediction, transforms and WHT). Stream writer admits PROFESSIONAL profile
+  12-bit 4:4:4 (0/0) and 4:2:2 (1/0), still HIGH profile for 8/10-bit 4:4:4.
+  Create admits bit_depth 12 for 4:4:4/4:2:2 keyframes only, lossless and
+  lossy, generic grid (16x16 and 8x8 partial-edge leaves), single/multi-tile;
+  12-bit low-delay P, in-loop filters and 4:2:0/mono are refused. External
+  probe over 20 cases (4:4:4/4:2:2; 64x64 1f ll/q100, 128x128 2f q100,
+  192x128 2x2 q100, 176x144 ll/q100, 40x48 ll/q100, 72x64 ll/q100):
+  FFmpeg/libdav1d and libaom-av1 decode raw equal to encoder recon. FFmpeg
+  acceptance includes `y444p12_64x64_lossless.obu`, `y444p12_64x64_q100.obu`,
+  `y422p12_64x64_lossless.obu` and `y422p12_64x64_q100.obu`. Full CLI 70/70
+  cases, 950,872 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

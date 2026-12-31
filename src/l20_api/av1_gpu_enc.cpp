@@ -184,7 +184,11 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
     sc.chroma444 = chroma444 ? 1 : 0;
     sc.chroma422 = chroma422 ? 1 : 0;
-    sc.profile = chroma444 ? 1 : (chroma422 ? 2 : 0);
+    // 8/10-bit 4:4:4 uses HIGH profile; 12-bit 4:4:4 and every 4:2:2 use
+    // PROFESSIONAL profile (the only profile admitting 12-bit).
+    sc.profile = (chroma444 && enc->cfg.bit_depth != 12)
+                     ? 1
+                     : ((chroma444 || chroma422) ? 2 : 0);
     // P4-4: uniform tile config carried through StreamConfig (0/0 = single
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
@@ -933,7 +937,7 @@ nullptr : recU.data(),
         monochrome ?
 nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
         monochrome ?
-1 : 0, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+1 : 0, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0, enc->cfg.bit_depth);
     std::vector<std::uint16_t> preFilteredY, preFilteredU, preFilteredV;
     const bool lossless10 = enc->effQ == 0;
     if (!lossless10 && enc->cfg.deblock &&
@@ -1023,7 +1027,7 @@ nullptr : recU.data(),
             monochrome ?
 nullptr : recV.data(), W, H, enc->effQ, &w, &fc, &naY, &naU, &naV,
             monochrome ?
-1 : 0, &rst, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+1 : 0, &rst, chroma444 ? 1 : 0, chroma422 ? 1 : 0, enc->cfg.bit_depth);
         recY = std::move(filteredY);
         recU = std::move(filteredU);
         recV = std::move(filteredV);
@@ -1139,7 +1143,7 @@ nullptr : tryU.data(),
                     monochrome ?
 nullptr : tryV.data(), tw, th, enc->effQ, &tileWriter, &tileFc,
                     &naY, &naU, &naV, monochrome ?
-1 : 0, passRst, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+1 : 0, passRst, chroma444 ? 1 : 0, chroma422 ? 1 : 0, enc->cfg.bit_depth);
                 if (tileWriter.pos == 0 || tileWriter.pos > buf.size()) return false;
                 if (writeRecon) {
                     for (int r = 0; r < th; ++r)
@@ -1597,11 +1601,28 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "cuda_stream requires an external cuda_context";
         return nullptr;
     }
-    const bool hbd10 = cfg->bit_depth == 10;
+    const bool hbd10 = cfg->bit_depth >= 10;
+    const bool hbd12 = cfg->bit_depth == 12;
     const bool chroma444 = cfg->chroma == AV1_GPU_CHROMA_444;
+    const bool is422 = cfg->chroma == AV1_GPU_CHROMA_422;
     if (cfg->bit_depth != 8 && !hbd10) {
-        createError() = "bit_depth must be 8 or 10 (12-bit is not wired; P4-10a)";
+        createError() = "bit_depth must be 8, 10 or 12";
         return nullptr;
+    }
+    if (hbd12) {
+        if (!chroma444 && !is422) {
+            createError() =
+                "12-bit keyframes require 4:4:4 or 4:2:2 (PROFESSIONAL profile)";
+            return nullptr;
+        }
+        if (cfg->gop_size > 1) {
+            createError() = "12-bit low-delay P is not wired yet";
+            return nullptr;
+        }
+        if (cfg->deblock || cfg->cdef || cfg->restoration) {
+            createError() = "12-bit in-loop filters are not wired yet";
+            return nullptr;
+        }
     }
     if (hbd10) {
         // P4-10a: 10-bit MAIN 4:2:0 or monochrome keyframe walk (HBD
@@ -1611,7 +1632,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         // reuses the generic multi-frame TU assembly.
         if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
             createError() =
-                "10-bit keyframe walk requires a valid generic keyframe grid geometry";
+                "HBD keyframe walk requires a valid generic keyframe grid geometry";
             return nullptr;
         }
     } else if (!isPinned64(cfg->width, cfg->height)) {
@@ -1986,7 +2007,7 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         return AV1_GPU_ENC_ERR_INVALID;
     }
     const int W = enc->cfg.width, H = enc->cfg.height;
-    const bool hbd10 = enc->cfg.bit_depth == 10;
+    const bool hbd10 = enc->cfg.bit_depth >= 10;
     const bool is444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
     // 8-bit: strides are in bytes == samples. 10-bit: strides are in bytes
     // (2 bytes/sample yuv420p10le little-endian).
@@ -2134,7 +2155,7 @@ int av1_gpu_enc_recon(Av1GpuEnc* enc, const uint8_t** y, const uint8_t** u, cons
         setError(enc, "no frame has been encoded yet");
         return AV1_GPU_ENC_ERR_STATE;
     }
-    if (enc->cfg.bit_depth == 10) {
+    if (enc->cfg.bit_depth >= 10) {
         // P4-10a: 16-bit samples exposed as yuv420p10le bytes (2 bytes/sample
         // little-endian; host byte order is LE on the supported targets).
         *y = reinterpret_cast<const std::uint8_t*>(enc->reconY16.data());

@@ -14,9 +14,10 @@
 //   - the bit-depth / chroma set is narrowed to the encode surface: 8-bit
 //     4:2:0 ("420", "420jpeg", "420mpeg2", "420paldv"), 8-bit mono ("mono"),
 //     10-bit 4:2:0 ("420p10") and mono ("mono10"), 8-bit 4:4:4 ("444") and
-//     10-bit 4:4:4 ("444p10"), 8-bit 4:2:2 ("422") and 10-bit 4:2:2
-//     ("422p10"), little-endian 16-bit samples per plane for 10-bit;
-//     9/12/14/16-bit, 411 and 12/14/16-bit 422/444 are rejected loudly;
+//     10-bit 4:4:4 ("444p10"), 8-bit 4:2:2 ("422"), 10-bit 4:2:2
+//     ("422p10"), 12-bit 4:4:4 ("444p12") and 12-bit 4:2:2 ("422p12"),
+//     little-endian 16-bit samples per plane for >8-bit; 9/14/16-bit, 411 and
+//     420p12/mono12 are rejected loudly;
 //   - a malformed/truncated frame or trailing garbage is rejected (the
 //     reference's fread path cannot distinguish a short read).
 namespace cli {

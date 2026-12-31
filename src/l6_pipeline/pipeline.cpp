@@ -2893,7 +2893,7 @@ static void emitHbdLossless4x4TU(const std::uint16_t* src, int srcStride,
                                   entropy::DcSignLevelCoeffNaWide* na, int planeMiCols,
                                   int planeMiRows, entropy::AomWriter* w,
                                   entropy::EcFrameContext* fc,
-                                  const std::int16_t scan4[16]) {
+                                  const std::int16_t scan4[16], int bd) {
     const bool haveTop = sy > 0;
     const bool haveLeft = sx > 0;
     std::uint16_t above[4] = {0}, left[4] = {0};
@@ -2909,7 +2909,7 @@ static void emitHbdLossless4x4TU(const std::uint16_t* src, int srcStride,
     std::uint16_t pred[16] = {0};
     intra::buildIntraPredictorsHigh(pred, 4, intra::DC_PRED, 0, 4, 4, aboveLeft, above,
                                     haveTop ? 4 : 0, 0, left, haveLeft ? 4 : 0, 0, nctx, -1,
-                                    false, 10);
+                                    false, bd);
     std::int16_t res[16];
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x) {
@@ -2934,9 +2934,9 @@ static void emitHbdLossless4x4TU(const std::uint16_t* src, int srcStride,
     std::uint16_t dstR[16], dstW[16];
     for (int k = 0; k < 16; ++k) dstR[k] = pred[k];
     if (eob > 1)
-        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, 10);
+        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, bd);
     else
-        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, 10);
+        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, bd);
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x) recon[(sy + y) * reconStride + sx + x] = dstW[y * 4 + x];
 }
@@ -3893,7 +3893,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                    entropy::DcSignLevelCoeffNaWide* naU,
                                    entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                                    const KeyframeRestorationState* rst, int chroma444,
-                                   int chroma422) {
+                                   int chroma422, int bitDepth) {
     if (writer == nullptr || fc == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr || srcY == nullptr || reconY == nullptr)
         return;
@@ -3912,7 +3912,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         return;
     if (chroma422 && monochrome)
         return;
-    constexpr int bd = 10;
+    const int bd = bitDepth;
     const int cw = chroma444 ? width : width / 2;
     const int ch = (chroma444 || chroma422) ? height : height / 2;
     const int lumaMiCols = width / 4, lumaMiRows = height / 4;
@@ -3960,7 +3960,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                     emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
                                           miRow + ty / 4, miCol + tx / 4,
                                           entropy::BLOCK_64X64, entropy::COMPONENT_LUMA, naY,
-                                          lumaMiCols, lumaMiRows, writer, fc, scan4);
+                                          lumaMiCols, lumaMiRows, writer, fc, scan4, bd);
             if (!monochrome) {
             const int uvX = chroma444 ? px : px / 2;
             const int uvY = (chroma444 || chroma422) ? py : py / 2;
@@ -3992,7 +3992,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                                                : entropy::BLOCK_32X32),
                                               entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
-                                              scan4);
+                                              scan4, bd);
             }
             }
             return;
@@ -4255,7 +4255,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                     emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
                                           miRow + ty / 4, miCol + tx / 4,
                                           entropy::BLOCK_16X16, entropy::COMPONENT_LUMA, naY,
-                                          lumaMiCols, lumaMiRows, writer, fc, scan4);
+                                          lumaMiCols, lumaMiRows, writer, fc, scan4, bd);
             if (!monochrome) {
             const int uvX = chroma444 ? px : px / 2;
             const int uvY = (chroma444 || chroma422) ? py : py / 2;
@@ -4281,7 +4281,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                               uvmiRow + ty / 4, uvmiCol + tx / 4,
                                               cbs, entropy::COMPONENT_CHROMA,
                                               cna, chromaMiCols, chromaMiRows, writer, fc,
-                                              scan4);
+                                              scan4, bd);
             }
             }
             return;
@@ -4514,7 +4514,7 @@ const int uvX = px / 2, uvY = py / 2;
                     emitHbdLossless4x4TU(srcY, width, reconY, width, px + tx, py + ty,
                                          miRow + ty / 4, miCol + tx / 4,
                                          entropy::BLOCK_8X8, entropy::COMPONENT_LUMA, naY,
-                                         lumaMiCols, lumaMiRows, writer, fc, scan4);
+                                         lumaMiCols, lumaMiRows, writer, fc, scan4, bd);
             if (!monochrome) {
                 const int uvX = chroma444 ? px : px / 2;
                 const int uvY = (chroma444 || chroma422) ? py : py / 2;
@@ -4533,7 +4533,7 @@ const int uvX = px / 2, uvY = py / 2;
                             emitHbdLossless4x4TU(csrc, cw, crecon, cw, uvX + tx, uvY + ty,
                                                  uvmiRow + ty / 4, uvmiCol + tx / 4, cbs,
                                                  entropy::COMPONENT_CHROMA, cna, chromaMiCols,
-                                                 chromaMiRows, writer, fc, scan4);
+                                                 chromaMiRows, writer, fc, scan4, bd);
                 }
             }
             return;
