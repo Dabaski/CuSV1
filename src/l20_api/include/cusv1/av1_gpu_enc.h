@@ -29,8 +29,8 @@
  *     prediction; lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual with the
  *     full filter chain, 64x64 multi-tile grids). 12-bit 4:4:4 keyframes are
  *     wired (PROFESSIONAL profile, lossless/lossy, single/multi-tile, generic
- *     grid; 12-bit low-delay P and restoration are refused; deblock and CDEF
- *     are wired for lossy 12-bit keyframes).
+ *     grid; 12-bit low-delay P is refused; deblock, CDEF and restoration are
+ *     wired for lossy 12-bit keyframes).
  *   - Checkpoint 1 4:2:2 slices 1-10: chroma AV1_GPU_CHROMA_422, 8-bit and
  *     10-bit lossless and lossy keyframes on the generic keyframe grid,
  *     single-tile and multi-tile (single-frame and all-intra multi-frame).
@@ -150,7 +150,7 @@ typedef struct Av1GpuCfg {
     int chroma; /* AV1_GPU_CHROMA_420, _MONO or _444 (8-bit and 10-bit 4:4:4
                  * lossless or lossy single/multi-tile keyframes; HIGH
                  * profile) */
-	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:4:4/4:2:2 keyframes only (PROFESSIONAL profile, lossless/lossy, deblock and CDEF wired, no restoration or low-delay P) */
+	int bit_depth; /* 8 = P4-8; 10 = P4-10 (keyframes and low-delay P; 4:2:0/mono P decision uses 8-bit downshifted planes, 4:4:4/4:2:2 use zero-MV); 12 = 12-bit 4:4:4/4:2:2 keyframes only (PROFESSIONAL profile, lossless/lossy, deblock/CDEF/restoration wired, no low-delay P) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
      * level is the reference static_config.level encoding: 0 = derive from the
      * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or

@@ -2368,7 +2368,7 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::uint16_t* inputV, std::int32_t strideY, std::int32_t strideU,
     std::int32_t strideV, std::int32_t width, std::int32_t height, RestSegPcs* outPcs,
     std::int32_t outType[3], restoration::RestorationInfo* outRsi,
-    restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV, int chroma444, int chroma422) {
+    restoration::RestorationUnitInfo* outUnitInfo, int monochrome, const std::uint16_t* preFilteredY, const std::uint16_t* preFilteredU, const std::uint16_t* preFilteredV, int chroma444, int chroma422, int bitDepth) {
     if (width <= 0 || height <= 0) return false;
     if (reconY == nullptr || inputY == nullptr) return false;
     const std::int32_t cw = chroma444 ? width : width / 2;
@@ -2379,17 +2379,19 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
     const std::int32_t unitsCols = (width + 63) / 64;
     const std::int32_t unitsRows = (height + 63) / 64;
     const std::int32_t units = unitsCols * unitsRows;
+    const int downshift = bitDepth - 8;
 
-    // The search runs on 8-bit downshifted planes (named limitation); the
-    // selected coefficients are then applied to the real 10-bit planes below.
+    // The search runs on 8-bit downshifted planes (named limitation, shifted
+    // by bitDepth - 8: 2 at 10-bit, 4 at 12-bit); the selected coefficients
+    // are then applied to the real bitDepth planes below.
     std::vector<std::uint8_t> recY8((std::size_t)width * height);
     std::vector<std::uint8_t> srcY8((std::size_t)width * height);
     for (std::int32_t r = 0; r < height; ++r)
         for (std::int32_t c = 0; c < width; ++c) {
             recY8[(std::size_t)r * width + c] =
-                static_cast<std::uint8_t>(reconY[(std::size_t)r * strideY + c] >> 2);
+                static_cast<std::uint8_t>(reconY[(std::size_t)r * strideY + c] >> downshift);
             srcY8[(std::size_t)r * width + c] =
-                static_cast<std::uint8_t>(inputY[(std::size_t)r * strideY + c] >> 2);
+                static_cast<std::uint8_t>(inputY[(std::size_t)r * strideY + c] >> downshift);
         }
     std::vector<std::uint8_t> recU8, recV8, srcU8, srcV8;
     if (!monochrome) {
@@ -2400,10 +2402,10 @@ bool restorationDriveFrameHighbd(std::uint16_t* reconY, std::uint16_t* reconU,
         for (std::int32_t r = 0; r < ch; ++r)
             for (std::int32_t c = 0; c < cw; ++c) {
                 const std::size_t i = (std::size_t)r * cw + c;
-                recU8[i] = static_cast<std::uint8_t>(reconU[(std::size_t)r * strideU + c] >> 2);
-                recV8[i] = static_cast<std::uint8_t>(reconV[(std::size_t)r * strideV + c] >> 2);
-                srcU8[i] = static_cast<std::uint8_t>(inputU[(std::size_t)r * strideU + c] >> 2);
-                srcV8[i] = static_cast<std::uint8_t>(inputV[(std::size_t)r * strideV + c] >> 2);
+                recU8[i] = static_cast<std::uint8_t>(reconU[(std::size_t)r * strideU + c] >> downshift);
+                recV8[i] = static_cast<std::uint8_t>(reconV[(std::size_t)r * strideV + c] >> downshift);
+                srcU8[i] = static_cast<std::uint8_t>(inputU[(std::size_t)r * strideU + c] >> downshift);
+                srcV8[i] = static_cast<std::uint8_t>(inputV[(std::size_t)r * strideV + c] >> downshift);
             }
     }
     RestSegPcs pcs8{};
@@ -2461,7 +2463,7 @@ nullptr : srcV8.data(), width, cw, cw, width, height, &pcs8, type8, rsi8,
     RestCm cm{};
     cm.subsamplingX = chroma444 ? 0 : 1;
     cm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
-    cm.bitDepth = 10;
+    cm.bitDepth = bitDepth;
     cm.useHighbd = 1;
     cm.frameIsIntraOnly = 1;
     cm.frmSize.frameHeight = static_cast<std::uint16_t>(height);
@@ -2504,7 +2506,7 @@ bndUBelow.data() : bndVBelow.data();
     saverCm.superresDenominator = 0;
     saverCm.subsamplingX = chroma444 ? 0 : 1;
     saverCm.subsamplingY = (chroma444 || chroma422) ? 0 : 1;
-    saverCm.bitDepth = 10;
+    saverCm.bitDepth = bitDepth;
     saverCm.useHighbd = 1;
     restoration::SaverFrame saverFrame{};
     saverFrame.buf[0] = reinterpret_cast<std::uint8_t*>(appY.data() + (std::size_t)pad * strideL + pad);

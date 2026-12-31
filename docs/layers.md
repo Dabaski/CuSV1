@@ -7940,6 +7940,19 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   libaom-av1 decode raw equal to encoder recon. FFmpeg acceptance
   includes `y444p12_cdef_64x64_q100.obu` and `y422p12_cdef_64x64_q100.obu`.
   Full CLI 70/70 cases, 950,918 assertions.
+- 12-bit restoration (2026-12-30): `restorationDriveFrameHighbd` takes a
+  trailing `bitDepth` (default 10) used for the 8-bit search downshift
+  (`>> (bitDepth - 8)`: 2 at 10-bit, 4 at 12-bit), `cm.bitDepth` and
+  `saverCm.bitDepth`; the highbd restore/search path already had 12-bit
+  arms. Both keyframe call sites pass `cfg.bit_depth`; create admits
+  `--restoration` and the full `--deblock --cdef --restoration` chain
+  for 12-bit keyframes and refuses only low-delay P. External probe over
+  12 cases (4:4:4/4:2:2; restoration and full chain): enc=0 base=0 dec=0
+  aom=0, filtered recon differs from unfiltered recon, FFmpeg/libdav1d and
+  libaom-av1 decode raw equal to encoder recon. FFmpeg acceptance includes
+  `y444p12_restoration_64x64_q100.obu`, `y444p12_full_64x64_q100.obu`,
+  `y422p12_restoration_64x64_q100.obu` and `y422p12_full_64x64_q100.obu`.
+  Full CLI 70/70 cases, 950,931 assertions.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

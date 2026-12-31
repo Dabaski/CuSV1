@@ -4012,15 +4012,17 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
             REQUIRE(readFile(rec.string(), &filt));
             REQUIRE(filt.size() == base.size());
             CHECK(filt != base);
-            // 12-bit CDEF and the deblock+CDEF chain: accepted, recon differs
-            // from the unfiltered recon.
-            for (int chain = 0; chain < 2; ++chain) {
+            // 12-bit CDEF, restoration and the deblock+CDEF+restoration
+            // chain: accepted, recon differs from the unfiltered recon.
+            for (int chain = 0; chain < 4; ++chain) {
                 std::filesystem::remove(out);
                 std::filesystem::remove(rec);
                 std::vector<std::string> cargs = {"av1_gpu_cli", "-i", in.string(),
                                                   "-o", out.string(), "--qp", "100",
-                                                  "--recon", rec.string(), "--cdef"};
-                if (chain == 1) cargs.push_back("--deblock");
+                                                  "--recon", rec.string()};
+                if (chain >= 2) cargs.push_back("--restoration");
+                if (chain == 1 || chain == 3) cargs.push_back("--deblock");
+                if (chain <= 1 || chain == 3) cargs.push_back("--cdef");
                 REQUIRE_EQ(runCli(cargs), 0);
                 std::vector<std::uint8_t> cf;
                 REQUIRE(readFile(rec.string(), &cf));
@@ -4030,14 +4032,10 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
         }
     }
     {
-        // Refusals: 12-bit low-delay P and 12-bit restoration.
+        // Refusal: 12-bit low-delay P.
         writeFile(in.string(), make444(64, 64, 2, nullptr));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
-                 4);
-        writeFile(in.string(), make422(64, 64, 1, nullptr));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--restoration"}),
                  4);
     }
     std::filesystem::remove(in);

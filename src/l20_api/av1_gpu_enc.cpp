@@ -977,7 +977,8 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0)) {
+        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0,
+        enc->cfg.bit_depth)) {
             return false;
         }
         std::vector<std::uint16_t> filteredY = recY;
@@ -1207,7 +1208,8 @@ nullptr : srcU.data(), monochrome ?
 nullptr : srcV.data(),
                 W, cw, cw, W, H, &restPc, restype, rsi, srcUnitInfo.data(),
                 monochrome ?
-        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0)) {
+        1 : 0, restPreY, restPreU, restPreV, chroma444 ? 1 : 0, chroma422 ? 1 : 0,
+        enc->cfg.bit_depth)) {
             return false;
         }
         std::vector<entropy::RestorationUnitInfo> dstUnitInfo[3];
@@ -1618,11 +1620,6 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
         if (cfg->gop_size > 1) {
             createError() = "12-bit low-delay P is not wired yet";
-            return nullptr;
-        }
-        if (cfg->restoration) {
-            createError() =
-                "12-bit restoration is not wired yet (12-bit keyframes: deblock and CDEF only)";
             return nullptr;
         }
     }
