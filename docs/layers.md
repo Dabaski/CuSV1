@@ -8612,8 +8612,36 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   767.6 s) matrix reruns 0 failures in isolated output dirs. Full
   Release CTest 25/25 in 281.15 s; full Debug ASan CTest 25/25 in
   1121.39 s; GATE unchanged; FATE PASS 32 / FAIL 0. 8-bit 4:4:4/4:2:2
-  GM explored and reverted (decoders rejected the changed streams);
-  4:4:4/4:2:2 and HBD stay identity GM.
+  GM was explored and reverted at P4-12l; P4-12m below enables it on
+  the verified grids (HBD stays identity GM).
+- Frame-level GM for 8-bit 4:4:4/4:2:2 low-delay P and the encoder
+  ref-MV stack global-MV default (P4-12m) (2026-12-31): the earlier
+  decode failure came from the decoder filling empty nearest/near MV
+  slots with the global MV when a GM header is present (aom
+  mvref_common.c lines 776-784), while gridAmvp built the stack under
+  identity. GridAmvpInput gains gmWmtype/gmWmmat; gridAmvp seeds
+  gmParams[LAST]; buildAmvp passes the explicit frame-level preset;
+  the driver's GM block and 4:4:4/4:2:2 proxy decision carry the
+  TRANSLATION model; F1FrameDecision reports GM for 4:4:4/4:2:2.
+  RED: l6 compile error C2039 gmWmtype not a member of GridAmvpInput;
+  l19 gmApplied 0 vs 1, gmWmtype 0 vs 1, mode not 15/13, mvX 30 vs 32,
+  mvY 14 vs 16 (16 assertions, 8 failed). GREEN: focused l6 1 case/6
+  assertions; l19 P4-12l:*,P4-12m:* 2 cases/23 assertions; full l6
+  579/579, 1,499,098; l19 62/62, 186,689; l15 312/312, 31,611; CLI
+  79/79, 958,189; probe_ldp_gm_444.py 16 cases ALL_OK (4:4:4 128x128
+  85,526 -> 31,632 B, 256x256 364,474 -> 126,357 B, 256x128 163,796
+  -> 63,289 B, 128x64 27,814 -> 15,860 B, restoration 85,420 ->
+  31,692 B; 4:2:2 128x128 55,925 -> 21,355 B, 256x256 236,747 ->
+  85,296 B, 256x128 106,805 -> 42,810 B, 128x64 18,080 -> 10,741 B,
+  restoration 55,958 -> 21,403 B; static, rotated and 192x128
+  unchanged; all new streams decode with libdav1d and libaom to the
+  encoder recon); probe_ldp_gm.py 14 cases ALL_OK; probe_ldp_gm_rest.py
+  4 cases ALL_OK; fixed-qp probes ALL_OK; part-3 (936 cases, 512.6 s)
+  and part-4 (1,392 cases, 767.7 s) matrix reruns 0 failures in
+  isolated output dirs. Full Release CTest 25/25 in 281.61 s; full
+  Debug ASan CTest 25/25 in 1123.53 s; GATE unchanged; FATE PASS 32 /
+  FAIL 0. The estimated-GM 2x2 artifact grid driver keeps its
+  pre-P4-12m stack behaviour (committed dtrace5 golden).
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

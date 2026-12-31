@@ -41,6 +41,7 @@
 #include <md_core.h>
 
 #include "inter_decision.h"
+#include "inter_grid_ctx.h"
 #include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
@@ -357,4 +358,47 @@ TEST_CASE("P2-14a GM toggle: enableGm=0 drops GLOBALMV and moves TL to NEWMV") {
     CHECK((int)on.leaves[0].trace.chosenIndex == 2);
     CHECK((int)on.leaves[0].trace.numCands == 3);
     CHECK((int)off.leaves[0].trace.cands[1].mv[0] == on.leaves[0].trace.cands[2].mv[0]);
+}
+
+// P4-12m: the encoder's ref-MV stack must fill the unused nearest/near slots
+// with the global MV, exactly like the decoder's setup_ref_mv_list (aom
+// mvref_common.c lines 776-784) and the reference encoder's scan_row_col_light
+// (adaptive_mv_pred.c lines 644-646). A fresh 64x64 tile has no neighbours, so
+// stack count is zero; without the fill the encoder's NEARESTMV candidate would
+// carry MV (0,0) while the decoder derives the global MV for the same symbol.
+TEST_CASE("P4-12m: gridAmvp fills empty LAST MV slots with the global MV") {
+    std::vector<motion::amvp::MbModeInfo> cells(256);
+    std::vector<motion::amvp::MbModeInfo*> rows(16);
+    for (int r = 0; r < 16; ++r) rows[(std::size_t)r] = &cells[(std::size_t)r * 16];
+    pipeline::gridctx::GridAmvpInput gi{};
+    gi.grid = rows.data();
+    gi.miRows = 16;
+    gi.miCols = 16;
+    gi.miStride = 16;
+    gi.miRow = 0;
+    gi.miCol = 0;
+    gi.leafMi = 16;
+    gi.bsize = (int)motion::amvp::BLOCK_64X64;
+    gi.blkOrgX = 0;
+    gi.blkOrgY = 0;
+    gi.sbSize = (int)motion::amvp::BLOCK_64X64;
+    gi.allowHighPrecisionMv = 1;
+    // Identity model: empty stack slots stay zero.
+    pipeline::gridctx::GridAmvpOutput id{};
+    pipeline::gridctx::gridAmvp(gi, &id);
+    CHECK((int)id.count[motion::amvp::kLastFrame] == 0);
+    CHECK((int)id.stack[motion::amvp::kLastFrame][0].this_mv.x == 0);
+    CHECK((int)id.stack[motion::amvp::kLastFrame][0].this_mv.y == 0);
+    // Translation +4/+2 luma px: field wmmat (131072, 262144) -> global MV
+    // (32, 16) in the decoder's MV units.
+    gi.gmWmtype = (int)motion::amvp::TRANSLATION;
+    gi.gmWmmat[0] = 131072;
+    gi.gmWmmat[1] = 262144;
+    gi.gmWmmat[2] = 65536;
+    gi.gmWmmat[5] = 65536;
+    pipeline::gridctx::GridAmvpOutput gm{};
+    pipeline::gridctx::gridAmvp(gi, &gm);
+    CHECK((int)gm.count[motion::amvp::kLastFrame] == 0);
+    CHECK((int)gm.stack[motion::amvp::kLastFrame][0].this_mv.x == 32);
+    CHECK((int)gm.stack[motion::amvp::kLastFrame][0].this_mv.y == 16);
 }

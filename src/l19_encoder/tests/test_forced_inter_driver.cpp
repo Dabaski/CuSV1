@@ -3207,9 +3207,12 @@ TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid an
 // P4-12l: the restoration pass-2 low-delay P re-decision must use the same
 // frame-level GM preset as pass 1 (the frame header carries the model). On the
 // 128x128 translated fixture with restoration enabled, pass 1 selects
-// GLOBALMV (gmApplied 1, gmWmtype 1) and pass 2 must re-decide to GLOBALMV
-// too (pass2GmApplied 1, pass2Mode 15). Before the fix pass 2 re-decided with
-// the identity model and picked a non-GLOBALMV mode.
+// GLOBALMV (gmApplied 1, gmWmtype 1) and pass 2 must re-decide to GLOBALMV or
+// its NEARESTMV twin at the same global MV (pass2GmApplied 1, pass2Mode 15 or
+// 13). P4-12m seeds the encoder's ref-MV stack with the global MV for empty
+// slots, so pass 2 now selects NEARESTMV (13) at the global MV where it
+// previously selected GLOBALMV (15). Before the P4-12l fix pass 2 re-decided
+// with the identity model and picked a non-GLOBALMV mode (16).
 TEST_CASE("P4-12l: restoration pass-2 low-delay P re-decision uses the frame-level GM model") {
     const int W = 128, H = 128;
     pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
@@ -3253,6 +3256,69 @@ TEST_CASE("P4-12l: restoration pass-2 low-delay P re-decision uses the frame-lev
     CHECK(d1.gmApplied == 1);
     CHECK(d1.gmWmtype == 1);
     CHECK(d1.pass2GmApplied == 1);
-    CHECK(d1.pass2Mode == 15);  // GLOBALMV
+    CHECK((d1.pass2Mode == 15 || d1.pass2Mode == 13));  // GLOBALMV or NEARESTMV at the global MV
     l19_encoder::lowDelayPDestroy(enc);
+}
+
+// P4-12m: frame-level GM for the 8-bit 4:4:4/4:2:2 low-delay P searched leaf on
+// the verified tile grids. With a GM header present the decoder fills empty
+// nearest/near MV slots with the global MV (aom mvref_common.c lines 776-784),
+// so the encoder's ref-MV stack must do the same (gridAmvp gmParams for LAST).
+// Otherwise a per-tile NEARESTMV candidate carries (0,0) while the decoder
+// predicts with the global MV. 128x128 translated noise -> translation model
+// (+4,+2) px -> global MV (32,16); the chosen decision must carry that MV.
+TEST_CASE("P4-12m: 8-bit 4:4:4/4:2:2 low-delay P carries frame-level GM at the global MV") {
+    const int W = 128, H = 128;
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        const bool is444 = (fmt == 0);
+        const int cw = is444 ? W : W / 2;
+        const int ch = H;
+        pixels::Plane f0Y(W, H, 8), f0U(cw, ch, 8), f0V(cw, ch, 8);
+        pixels::Plane f1Y(W, H, 8), f1U(cw, ch, 8), f1V(cw, ch, 8);
+        std::uint32_t s = 1357911u + (std::uint32_t)fmt;
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                s = s * 1664525u + 1013904223u;
+                f0U.at(x, y) = (std::uint8_t)(s >> 24);
+                s = s * 1664525u + 1013904223u;
+                f0V.at(x, y) = (std::uint8_t)(s >> 24);
+            }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                s = s * 1664525u + 1013904223u;
+                f0Y.at(x, y) = (std::uint8_t)(s >> 24);
+            }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int sx = (x + 4 < W) ? x + 4 : W - 1;
+                const int sy = (y + 2 < H) ? y + 2 : H - 1;
+                f1Y.at(x, y) = f0Y.at(sx, sy);
+            }
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                const int sx = is444 ? ((x + 4 < cw) ? x + 4 : cw - 1) : x;
+                const int sy = (y + 2 < ch) ? y + 2 : ch - 1;
+                f1U.at(x, y) = f0U.at(sx, sy);
+                f1V.at(x, y) = f0V.at(sx, sy);
+            }
+        l19_encoder::LowDelayPEncoder* enc =
+            l19_encoder::lowDelayPCreate(4, /*restoration*/ false, W, H, false, false, false,
+                                         false, is444, !is444, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> out(1u << 20, 0);
+        pixels::Plane recY(W, H, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f0Y, f0U, f0V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
+                    &recV, &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 1);  // TRANSLATION
+        CHECK((d1.mode == 15 || d1.mode == 13));  // GLOBALMV or NEARESTMV
+        CHECK(d1.mvX == 32);
+        CHECK(d1.mvY == 16);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
 }

@@ -2087,7 +2087,12 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     // diagnosed.
     const bool gmGridVerified = (sbCols == 2 && sbRows == 2) || (sbCols == 4 && sbRows == 4) ||
                                 (sbCols == 4 && sbRows == 2) || (sbCols == 2 && sbRows == 1);
-    if (!keyframe && !enc->chroma444 && !enc->chroma422 && gmGridVerified) {
+    // P4-12m: the 8-bit 4:4:4/4:2:2 searched leaf carries the same frame-level
+    // TRANSLATION model on the verified grids. Its per-tile proxy decision and
+    // real-plane re-rank use the preset, and the ref-MV stack fills empty
+    // slots with the global MV (gridAmvp), so NEARESTMV/GLOBALMV decisions
+    // match the decoder's MV derivation.
+    if (!keyframe && gmGridVerified) {
         std::int64_t totalSad = 0;
         for (int r = 0; r < H; ++r)
             for (int c = 0; c < W; ++c) {
@@ -2268,6 +2273,12 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12m: the frame-level TRANSLATION model preset for the
+                    // 4:4:4/4:2:2 proxy decision (and its real-plane re-rank).
+                    if (gmWmtype != 0) {
+                        in.gmPresetWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    }
                     pipeline::cl::ClBlk blk{};
                     pipeline::InterDecisionTrace tr{};
                     std::vector<pipeline::InterCarriedState> carried(1);
@@ -2355,6 +2366,11 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         result->mvY = blk.block_mi.mv[0][1];
                         result->skip = blk.block_mi.skip;
                         result->txDepth = blk.block_mi.tx_depth;
+                        // P4-12m: report the applied frame-level model for the
+                        // 8-bit 4:4:4/4:2:2 leaf too (was 4:2:0/mono only).
+                        result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
+                        result->gmWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
                     }
                 } else {
                 pipeline::InterDecisionInput in{};

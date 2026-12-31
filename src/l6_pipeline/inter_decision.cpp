@@ -1242,6 +1242,15 @@ void buildAmvp(DecisionState& s, const InterDecisionInput& in) {
     gi.blkOrgY = (std::int32_t)g.py;
     gi.sbSize = (int)amvp::BLOCK_64X64;
     gi.allowHighPrecisionMv = in.allowHighPrecisionMv;
+    // P4-12m: seed the ref-MV stack's LAST global-motion model so the empty
+    // stack slots take the global MV (the decoder's rule). Only the explicit
+    // frame-level preset does this: the 2x2 artifact grid driver's estimated-GM
+    // path keeps its pre-P4-12m stack behaviour, which the committed dtrace5
+    // rows measure (P2-14a leaves 0/1/2/3 refMvCount 0; leaf 0 NEARESTMV mv 0).
+    if (in.gmPresetWmtype != 0) {
+        gi.gmWmtype = in.gmPresetWmtype;
+        for (int k = 0; k < 6; ++k) gi.gmWmmat[k] = in.gmPresetWmmat[k];
+    }
     gridctx::GridAmvpOutput out{};
     gridctx::gridAmvp(gi, &out);
     s.mvp = out;

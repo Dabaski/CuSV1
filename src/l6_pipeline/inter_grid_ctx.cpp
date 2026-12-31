@@ -50,6 +50,16 @@ void gridAmvp(const GridAmvpInput& in, GridAmvpOutput* out) {
         gmParams[i].wmtype = motion::amvp::IDENTITY;
         for (int k = 0; k < 6; ++k) gmParams[i].wmmat[k] = 0;
     }
+    // P4-12m: the frame-level model for LAST_FRAME (slot 1). The reference
+    // encoder fills empty ref-MV stack slots with the global MV
+    // (adaptive_mv_pred.c lines 644-646); without it a fresh tile's NEARESTMV
+    // candidate carries (0,0) while the decoder predicts at the global MV.
+    if (in.gmWmtype != 0) {
+        gmParams[motion::amvp::kLastFrame].wmtype =
+            (motion::amvp::TransformationType)in.gmWmtype;
+        for (int k = 0; k < 6; ++k)
+            gmParams[motion::amvp::kLastFrame].wmmat[k] = in.gmWmmat[k];
+    }
 
     motion::amvp::MvRefSetup setup{};
     setup.sbSize = in.sbSize;

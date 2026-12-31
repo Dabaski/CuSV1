@@ -37,6 +37,12 @@ struct GridAmvpInput {
     std::int32_t blkOrgY;
     int sbSize;                       // seq_header.sb_size (BLOCK_64X64)
     std::uint8_t allowHighPrecisionMv;
+    // P4-12m: frame-level global-motion model for LAST_FRAME (ref slot 1);
+    // wmtype 0 = identity. gridAmvp seeds gmParams[1] with it so the reference
+    // MV stack fills unused nearest/near slots with the global MV, matching
+    // the decoder's setup_ref_mv_list (aom mvref_common.c lines 776-784).
+    std::int32_t gmWmtype;
+    std::int32_t gmWmmat[6];
 };
 
 struct GridAmvpOutput {
