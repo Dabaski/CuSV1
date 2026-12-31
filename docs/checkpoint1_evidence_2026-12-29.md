@@ -52,7 +52,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (slice 2): for lossy low-delay P (qindex > 0) on 4:2:0/mono, chooseInterHbdCandidate now scores each candidate on the real high-bit-depth fixed-emission chain: HBD forward transform (TX_64X64 luma in the 32x32 token domain, TX_32X32 chroma), quantizeFpHb with buildQuantTablesBd(qindex, bitDepth), inverse transform on the prediction (reconstruction SSE over luma and chroma), and the txbEstimateCoeffBits coefficient-bit estimate over the default inter rate tables (rate = fastLumaRate + luma/chroma coefficient bits), with cost RDCOST(full_lambda_md[1], rate, reconSse). Lossless qindex == 0 keeps the slice-1 prediction-SSE scoring and the 8-bit full-RD total rate. The candidate set and its trace still come from the 8-bit ME/injection/full-RD front-end, and the HBD scoring uses the fixed emission TX (no TX-mode search; named deviation). All probed 10/12-bit 4:2:0/mono lossy P streams decode to the exact encoder recon; slice-1-vs-slice-2 streams differ on 10-bit 128x128 checker full-chain and all five probed 12-bit cases.
 2026-12-31 update (steering item 3, slice 1): the zero-MV LAST leaf for 4:4:4/4:2:2 low-delay P is replaced by a searched P leaf for 8-bit and HBD (10/12-bit). The l19 inter prediction adapter now predicts chroma at the format's real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1 unchanged), and both 4:4:4/4:2:2 emitters (encodeFrameInterZeroMvChromaQ / encodeFrameInterZeroMvChromaHbd10Q) take an optional searched ClBlk + prediction callback: they predict at the searched mode/MV on the real 4:4:4/4:2:2 planes and emit the searched inter leaf symbols (mode, MV, predmv, DRL) with the residual chain unchanged. The low-delay P driver runs the real 64x64 inter decision (decideInterBlock64) for 8-bit on the real luma tile plus a 4:2:0 chroma proxy downsampled from the real 4:4:4/4:2:2 chroma, and for HBD on an 8-bit downshifted luma + proxy decision, then emits the searched leaf with real-format prediction/residual; restoration pass-2 uses the stored searched decisions. NAMED DEVIATION: the decision's chroma geometry (and HBD's decision bit depth) remains a 4:2:0/8-bit proxy; prediction and residual coding use the real formats at the searched MV.
 2026-12-31 update (steering item 3, slice 2): the 10/12-bit 4:4:4/4:2:2 low-delay P decision now runs the real-plane HBD re-rank instead of keeping only the 8-bit-downshifted proxy decision. InterHbdRerankInput gains chroma444/chroma422; HBD prediction uses the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); prediction SSE covers every real chroma sample; lossy scoring transforms/quantizes/inverse-reconstructs and coefficient-rate-estimates each TX_32X32 chroma TU (four for 4:4:4, two for 4:2:2, one for 4:2:0); and the 10/12-bit 4:4:4/4:2:2 driver branch calls chooseInterHbdCandidate on the real uint16 planes after the proxy decision, replacing the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner. NAMED DEVIATION: the candidate set still comes from the 8-bit downshifted 4:2:0-proxy decision, and 8-bit 4:4:4/4:2:2 still uses the proxy decision without a real-plane re-rank.
-2026-12-31 latest measured: full Release CTest 25/25 in 268.95 s; full Debug ASan CTest 25/25 in 1091.71 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 42/42 cases, 186,254 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 3, slice 3): 8-bit 4:4:4/4:2:2 low-delay P now runs the real-plane 8-bit re-rank after the 4:2:0-proxy decision. InterRerankInput / InterRerankResult and chooseInterCandidate re-evaluate every simple single-reference trace candidate on the real 8-bit planes: prediction through the l19 adapter at the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1); lossless qindex == 0 scores the real-plane prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32 token domain via quantizeFp64x64Token, TX_32X32 chroma DCT_DCT TUs: four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane, via quantizeFp32x32; inverse transform on the prediction for the reconstruction SSE; txbEstimateCoeffBits coefficient bits; rate = fastLumaRate + coeff bits) with cost RDCOST(full_lambda_md[0], rate, dist). The 8-bit driver branch calls chooseInterCandidate on the real luma/chroma planes after decideInterBlock64 and replaces the emitted ClBlk's mode/MV/ref/predmv/DRL with the winner (tileDecisions updated so restoration pass-2 uses it). NAMED DEVIATION: the candidate set still comes from the 4:2:0-proxy decision, and the lossless re-rank keeps the trace's totalRate (proxy chroma rate).
+2026-12-31 latest measured: full Release CTest 25/25 in 269.70 s; full Debug ASan CTest 25/25 in 1090.10 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 44/44 cases, 186,282 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2244,3 +2245,70 @@ real-plane re-rank yet). Full-resolution decision geometry remains open.
   `build/n2_ref_probe/l19_after_hbd_chroma_rerank.log`,
   `build/n2_ref_probe/probe_hbd_chroma_rerank.log`,
   `build/n2_ref_probe/probe_hbd_chroma_rerank_final.log`.
+
+## 8-bit 4:4:4/4:2:2 low-delay P re-rank on the real planes (steering item 3, slice 3) (2026-12-31)
+
+For 8-bit 4:4:4/4:2:2 low-delay P the searched leaf used the proxy decision's
+mode/MV. This slice adds the real-plane 8-bit candidate re-rank after the
+4:2:0-proxy decision:
+
+- `src/l6_pipeline/inter_decision.h`: `InterRerankInput` (real 8-bit src/ref
+  planes and strides, `fullLambda`, `chroma444`/`chroma422`, `qindex`,
+  `allowHighPrecisionMv`, `interPredictionFn`), `InterRerankResult`
+  (`chosenIndex`, `chosenCost`, `candCost`, `candSse`, `candRate`, `evaluated`)
+  and `chooseInterCandidate`.
+- `src/l6_pipeline/inter_decision.cpp`: `evaluateCandidate8` predicts through
+  the l19 adapter with the real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1)
+  into block-local byte planes (strides 64 / cw) and measures prediction SSE
+  over luma plus every real chroma sample. `evaluateLossy8` scores the
+  fixed-emission 8-bit chain: luma TX_64X64 DCT_DCT compacted to the 32x32
+  token domain with `quantizeFp64x64Token`; chroma per TX_32X32 DCT_DCT TU
+  (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane) with
+  `fwdTxfm2d32x32`, `quantizeFp32x32`, inverse transform on the prediction for
+  the reconstruction SSE, and `txbEstimateCoeffBits` for the coefficient bits.
+  Cost is RDCOST(`fullLambda`, rate, dist); lossless uses the real-plane
+  prediction SSE and the trace candidate's `totalRate`, lossy uses
+  `fastLumaRate + coeffBits`. Candidate buffers live in heap scratch
+  (`RerankScratch8`).
+- `src/l19_encoder/forced_inter_driver.cpp`: the 8-bit 4:4:4/4:2:2 branch
+  calls `chooseInterCandidate` on the real `srcYT/UT/VT` and padded
+  `refYT/UT/VT` planes after `decideInterBlock64`; the winning
+  mode/MV/ref/predmv/DRL replace the proxy winner on the emitted `ClBlk`, and
+  `tileDecisions` stores it so restoration pass-2 emits the same leaf.
+- Tests (`src/l19_encoder/tests/test_forced_inter_driver.cpp`): "8-bit
+  re-rank: 4:4:4/4:2:2 candidates are scored on all real chroma samples" (two
+  candidates, shifted real chroma; oracle prediction SSE = `candSse[0]`,
+  `candSse[1] == 0`) and "8-bit re-rank: 4:4:4/4:2:2 lossy chroma
+  reconstruction uses every TX_32X32 chroma TU" (per-TU textured-residual
+  reconstruction oracle for 4:4:4 and 4:2:2).
+
+NAMED DEVIATION (remaining for item 3): the candidate set still comes from the
+4:2:0-proxy decision (ME/injection/full-RD front-end), and the lossless
+qindex == 0 re-rank keeps the trace candidate's `totalRate` (the proxy chroma
+rate) while distortion is measured on the real planes. Full-resolution
+decision geometry remains open.
+
+- RED: two new tests failed to compile on the pre-implementation header:
+  `test_forced_inter_driver.cpp(1576,19): error C2039: 'InterRerankInput': is
+  not a member of 'pipeline'` (plus undeclared `in`/`chooseInterCandidate`).
+  Log: `build/n2_ref_probe/red_8bit_chroma_rerank_build.log`.
+- GREEN:
+  - Focused 8-bit re-rank tests: 2 cases / 28 assertions; full l19 suite 44/44
+    cases, 186,282 assertions (`build/n2_ref_probe/l19_after_8bit_rerank.log`).
+  - `probe_8bit_chroma_rerank.py` (pre-re-rank 6a6fd23 CLI vs new CLI): 10
+    cases (8-bit 4:4:4/4:2:2, 64x64, 128x128 and 192x128 full chain, low-move /
+    tiny-move / chroma-only patterns); all old and new streams decode to their
+    own encoder recon; 6 streams differ (all low-move cases: 64x64 4:4:4 and
+    4:2:2, 128x128 4:4:4 and 4:2:2 full chain, 192x128 4:4:4 and 4:2:2 full
+    chain), proving the re-rank changed the decision. Log:
+    `build/n2_ref_probe/probe_8bit_chroma_rerank.log`.
+  - `probe_hbd_chroma_rerank.py` (6a6fd23 CLI vs new CLI): 8 HBD cases, 0
+    stream differences - the 8-bit change leaves HBD decisions unchanged;
+    `probe_ldp_hbd_chroma.py` ALL_OK and `probe_12bit_ldp.py` ALL_OK.
+  - Full Release CTest 25/25 in 269.70 s; full Debug ASan CTest 25/25 in
+    1090.10 s; GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_8bit_chroma_rerank_build.log`,
+  `build/n2_ref_probe/l19_after_8bit_rerank.log`,
+  `build/n2_ref_probe/probe_8bit_chroma_rerank.log`.

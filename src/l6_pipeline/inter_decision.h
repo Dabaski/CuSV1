@@ -342,6 +342,60 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                       const InterHbdRerankInput& in,
                                       InterHbdRerankResult* out = nullptr);
 
+// Steering item 3: the 8-bit real-plane re-rank for the 4:4:4 / 4:2:2
+// low-delay P leaf. The 64x64 inter decision runs on the real luma tile and a
+// 4:2:0 chroma proxy; this re-evaluates every simple single-reference
+// candidate on the real 8-bit planes at the real chroma subsampling (4:4:4
+// 0/0, 4:2:2 1/0, 4:2:0 1/1). Lossless qindex == 0 scores the real-plane
+// prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores
+// the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32
+// token domain, TX_32X32 chroma TUs: four per 64x64 4:4:4 plane, two per
+// 32x64 4:2:2 plane), quantize with buildQuantTables(qindex), inverse
+// transform on the prediction for the reconstruction SSE, and the
+// txbEstimateCoeffBits coefficient-bit estimate (rate = fastLumaRate + coeff
+// bits). The candidate cost is RDCOST(full_lambda_md[0], rate, dist);
+// strict-< argmin in injection order is the decision.
+struct InterRerankInput {
+    const std::uint8_t* srcY;   // 64x64 luma source, stride srcStrideY
+    std::uint32_t srcStrideY;
+    const std::uint8_t* srcU;   // real chroma source (null when monochrome)
+    std::uint32_t srcStrideU;
+    const std::uint8_t* srcV;
+    std::uint32_t srcStrideV;
+    // Reference planes at the leaf origin with enough border for the candidate
+    // MVs (byte strides, the pixels::Plane convention).
+    const std::uint8_t* refY;
+    std::uint32_t refStrideY;
+    const std::uint8_t* refU;
+    std::uint32_t refStrideU;
+    const std::uint8_t* refV;
+    std::uint32_t refStrideV;
+    std::uint32_t fullLambda;  // av1LambdaAssignMd full_lambda_md[0] (8-bit)
+    int chroma444;
+    int chroma422;
+    std::int32_t qindex;
+    std::uint8_t allowHighPrecisionMv;  // 1 for the low-delay P cell
+    cl::InterPredictionFn interPredictionFn;
+};
+
+struct InterRerankResult {
+    std::uint32_t chosenIndex;       // kInterDecisionMaxCands when none evaluated
+    std::uint64_t chosenCost;
+    std::uint64_t candCost[kInterDecisionMaxCands];
+    std::uint64_t candSse[kInterDecisionMaxCands];   // distortion used in the cost
+    std::uint64_t candRate[kInterDecisionMaxCands];  // rate used in the cost
+    std::uint32_t evaluated;
+};
+
+// Re-evaluate trace.cands[0..numCands) on the real 8-bit planes. Single
+// reference, simple-translation, non-interintra candidates are evaluated; the
+// others (compound, warped, OBMC, inter-intra) are left at the max sentinel
+// and cannot win. Returns the chosen index, or kInterDecisionMaxCands when
+// nothing could be evaluated (the caller then keeps its proxy decision).
+std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
+                                   const InterRerankInput& in,
+                                   InterRerankResult* out = nullptr);
+
 // The reference av1LambdaAssignMd lambda pair for the ENC_MR base-inter
 // decision cell (the chain configureFullRd uses): full_lambda_md[0] and the
 // high-bit-depth full_lambda_md[1].

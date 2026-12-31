@@ -2187,6 +2187,64 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     pipeline::InterDecisionTrace tr{};
                     std::vector<pipeline::InterCarriedState> carried(1);
                     (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                    // Real 8-bit re-rank (steering item 3): the proxy decision
+                    // supplies the candidate trace; every simple single-reference
+                    // candidate is re-evaluated on the real 4:4:4/4:2:2 planes
+                    // with 8-bit prediction at the real subsampling, real-plane
+                    // prediction SSE (lossless; trace totalRate) or the 8-bit
+                    // reconstruction/coefficient-bit scoring (lossy) and
+                    // full_lambda_md[0]. The winner replaces the proxy
+                    // decision's mode/MV/ref/predmv/DRL on the emitted ClBlk.
+                    std::uint32_t rerankChosenIndex = tr.chosenIndex;
+                    std::uint64_t rerankChosenCost = tr.chosenCost;
+                    std::uint64_t rerankChosenDist = tr.fullDist;
+                    if (tr.numCands > 0) {
+                        pipeline::InterRerankInput rrIn{};
+                        rrIn.srcY = &srcYT.at(0, 0);
+                        rrIn.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
+                        rrIn.srcU = &srcUT.at(0, 0);
+                        rrIn.srcStrideU = static_cast<std::uint32_t>(srcUT.stride());
+                        rrIn.srcV = &srcVT.at(0, 0);
+                        rrIn.srcStrideV = static_cast<std::uint32_t>(srcVT.stride());
+                        rrIn.refY = &refYT.at(0, 0);
+                        rrIn.refStrideY = static_cast<std::uint32_t>(refYT.stride());
+                        rrIn.refU = &refUT.at(0, 0);
+                        rrIn.refStrideU = static_cast<std::uint32_t>(refUT.stride());
+                        rrIn.refV = &refVT.at(0, 0);
+                        rrIn.refStrideV = static_cast<std::uint32_t>(refVT.stride());
+                        rrIn.fullLambda = fullLambda;
+                        rrIn.chroma444 = enc->chroma444 ? 1 : 0;
+                        rrIn.chroma422 = enc->chroma422 ? 1 : 0;
+                        rrIn.qindex = baseQIdx;
+                        rrIn.allowHighPrecisionMv = 1;
+                        rrIn.interPredictionFn = &interPredictAdapter;
+                        pipeline::InterRerankResult rr{};
+                        const std::uint32_t chosen8 =
+                            pipeline::chooseInterCandidate(tr, rrIn, &rr);
+                        if (chosen8 < tr.numCands && rr.evaluated > 0) {
+                            const pipeline::InterDecisionCand& wc = tr.cands[chosen8];
+                            blk.block_mi.mode = static_cast<l16_rdo::PredictionMode>(wc.mode);
+                            blk.block_mi.mv[0][0] = static_cast<std::int32_t>(
+                                static_cast<std::int16_t>(wc.mv[0] & 0xFFFF));
+                            blk.block_mi.mv[0][1] = static_cast<std::int32_t>(
+                                static_cast<std::int16_t>((wc.mv[0] >> 16) & 0xFFFF));
+                            blk.block_mi.mv[1][0] = static_cast<std::int32_t>(
+                                static_cast<std::int16_t>(wc.mv[1] & 0xFFFF));
+                            blk.block_mi.mv[1][1] = static_cast<std::int32_t>(
+                                static_cast<std::int16_t>((wc.mv[1] >> 16) & 0xFFFF));
+                            blk.block_mi.ref_frame[0] = static_cast<std::uint8_t>(wc.refFrame[0]);
+                            blk.block_mi.ref_frame[1] = static_cast<std::uint8_t>(wc.refFrame[1]);
+                            blk.block_mi.interp_filters =
+                                static_cast<std::uint32_t>(wc.interpFilters);
+                            blk.block_mi.motion_mode = static_cast<std::uint8_t>(wc.motionMode);
+                            blk.predmv[0].as_int = static_cast<std::uint32_t>(wc.predMv[0]);
+                            blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
+                            blk.drl_index = wc.drlIndex;
+                            rerankChosenIndex = chosen8;
+                            rerankChosenCost = rr.chosenCost;
+                            rerankChosenDist = rr.candSse[chosen8];
+                        }
+                    }
                     blk.block_mi.skip = 0;
                     blk.block_mi.tx_depth = 0;
                     pipeline::encodeFrameInterZeroMvChromaQ(
@@ -2197,9 +2255,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         &interPredictAdapter);
                     tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
-                        result->chosenIndex = tr.chosenIndex;
-                        result->chosenCost = tr.chosenCost;
-                        result->fullDist = tr.fullDist;
+                        result->chosenIndex = rerankChosenIndex;
+                        result->chosenCost = rerankChosenCost;
+                        result->fullDist = rerankChosenDist;
                         result->totalRate = tr.totalRate;
                         result->mode = blk.block_mi.mode;
                         result->mvX = blk.block_mi.mv[0][0];

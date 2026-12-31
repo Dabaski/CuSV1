@@ -881,6 +881,26 @@ std::vector<std::uint16_t> makePaddedRef(const std::vector<std::uint16_t>& plane
     return out;
 }
 
+// Bordered uint8 reference plane for the 8-bit re-rank tests.
+std::vector<std::uint8_t> makeBytePaddedRef(const std::vector<std::uint8_t>& plane, int w, int h,
+                                            int pad, std::uint32_t* stride) {
+    const int sw = w + 2 * pad;
+    *stride = (std::uint32_t)sw;
+    std::vector<std::uint8_t> out((std::size_t)sw * (h + 2 * pad), 0);
+    for (int y = -pad; y < h + pad; ++y) {
+        int sy = y;
+        if (sy < 0) sy = 0;
+        if (sy >= h) sy = h - 1;
+        for (int x = -pad; x < w + pad; ++x) {
+            int sx = x;
+            if (sx < 0) sx = 0;
+            if (sx >= w) sx = w - 1;
+            out[(std::size_t)(y + pad) * sw + (x + pad)] = plane[(std::size_t)sy * w + sx];
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 TEST_CASE("HBD re-rank: zero-MV candidate is an exact reference copy on real uint16 planes") {
@@ -1506,5 +1526,175 @@ TEST_CASE("HBD re-rank: 4:4:4/4:2:2 lossy chroma reconstruction uses every TX_32
                                         (std::int64_t)rr.candHbdRate[0],
                                         (std::int64_t)rr.candHbdSse[0]));
         }
+    }
+}
+
+// Steering item 3 continuation: the 8-bit 4:4:4/4:2:2 low-delay P re-rank on
+// the real planes. Candidate prediction uses the real chroma subsampling;
+// lossless scoring is the real-plane prediction SSE, lossy scoring the real
+// 8-bit reconstruction/coefficient-bit chain.
+TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 candidates are scored on all real chroma samples") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        const int mvX = chroma444 ? 8 : 16;  // +1 chroma px in both formats
+        const std::uint8_t base = 120;
+        std::vector<std::uint8_t> srcY(64 * 64, base), refYv(64 * 64, base);
+        std::vector<std::uint8_t> refU(cw * ch), refV(cw * ch), srcU(cw * ch), srcV(cw * ch);
+        for (int r = 0; r < ch; ++r) {
+            for (int c = 0; c < cw; ++c) {
+                refU[r * cw + c] = static_cast<std::uint8_t>(base + ((r + c) & 3));
+                refV[r * cw + c] = static_cast<std::uint8_t>(base + ((r * 3 + c) & 3));
+            }
+        }
+        for (int r = 0; r < ch; ++r) {
+            for (int c = 0; c < cw; ++c) {
+                const int sc = std::min(cw - 1, c + 1);
+                srcU[r * cw + c] = refU[r * cw + sc];
+                srcV[r * cw + c] = refV[r * cw + sc];
+            }
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refU, cw, ch, 16, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refV, cw, ch, 16, &strideC);
+        // Oracle prediction SSE: NEARESTMV copies ref, NEWMV at +1 chroma px
+        // copies src; luma is flat so only the real chroma samples contribute.
+        std::uint64_t oracle0 = 0;
+        for (int r = 0; r < ch; ++r) {
+            for (int c = 0; c < cw; ++c) {
+                int d = (int)refU[r * cw + c] - (int)srcU[r * cw + c];
+                oracle0 += (std::uint64_t)(d * d);
+                d = (int)refV[r * cw + c] - (int)srcV[r * cw + c];
+                oracle0 += (std::uint64_t)(d * d);
+            }
+        }
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 2;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        tr.cands[1] = makeHbdCand(15 /* NEWMV */, mvX, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = static_cast<std::uint32_t>(cw);
+        in.srcV = srcV.data();
+        in.srcStrideV = static_cast<std::uint32_t>(cw);
+        in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 0;  // lossless: real-plane prediction SSE
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        pipeline::InterRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterCandidate(tr, in, &rr);
+        CAPTURE(chroma444);
+        REQUIRE(chosen == 1u);
+        CHECK(rr.evaluated == 2u);
+        CHECK(rr.candSse[0] == oracle0);
+        CHECK(rr.candSse[1] == 0u);
+        CHECK(rr.candRate[0] == tr.cands[0].totalRate);
+        CHECK(rr.candRate[1] == tr.cands[1].totalRate);
+        for (std::uint32_t i = 0; i < 2; ++i) {
+            CHECK(rr.candCost[i] ==
+                  (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                        (std::int64_t)rr.candRate[i],
+                                        (std::int64_t)rr.candSse[i]));
+        }
+    }
+}
+
+TEST_CASE("8-bit re-rank: 4:4:4/4:2:2 lossy chroma reconstruction uses every TX_32X32 chroma TU") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        const std::uint8_t base = 100;
+        const int aU = 40, aV = 30;
+        std::vector<std::uint8_t> srcY(64 * 64, base), refYv(64 * 64, base);
+        std::vector<std::uint8_t> srcU(cw * ch), srcV(cw * ch);
+        std::vector<std::uint8_t> refU(cw * ch, base);
+        std::vector<std::uint8_t> refV(cw * ch, base);
+        for (int r = 0; r < ch; ++r) {
+            for (int c = 0; c < cw; ++c) {
+                srcU[r * cw + c] = static_cast<std::uint8_t>(base + aU + ((r * 5 + c * 3) & 15));
+                srcV[r * cw + c] = static_cast<std::uint8_t>(base + aV + ((r * 3 + c * 7) & 15));
+            }
+        }
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, 16, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refU, cw, ch, 16, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refV, cw, ch, 16, &strideC);
+        transforms::QuantTables qt{};
+        transforms::buildQuantTables(100, qt);
+        std::int16_t scan32[1024];
+        transforms::defaultScan32x32(scan32);
+        std::uint64_t oracleSse = 0;
+        // Per-TU reconstruction oracle over every chroma TX_32X32 TU.
+        for (int plane = 0; plane < 2; ++plane) {
+            const std::vector<std::uint8_t>& srcC = plane ? srcV : srcU;
+            for (int ty = 0; ty < ch; ty += 32) {
+                for (int tx = 0; tx < cw; tx += 32) {
+                    std::int16_t cres[1024];
+                    for (int r = 0; r < 32; ++r)
+                        for (int c = 0; c < 32; ++c)
+                            cres[r * 32 + c] = static_cast<std::int16_t>(
+                                (int)srcC[(ty + r) * cw + tx + c] - (int)base);
+                    std::int32_t cCb[1024] = {0}, cQc[1024] = {0}, cDq[1024] = {0};
+                    std::uint16_t ceob = 0;
+                    transforms::fwdTxfm2d32x32(cres, cCb, 32, transforms::TxType::DCT_DCT);
+                    transforms::quantizeFp32x32(cCb, qt, scan32, cQc, cDq, &ceob);
+                    std::uint8_t rec[1024];
+                    for (int i = 0; i < 1024; ++i) rec[i] = base;
+                    if (ceob > 0)
+                        transforms::invTxfm2dAdd32x32(cDq, rec, 32, transforms::TxType::DCT_DCT);
+                    for (int r = 0; r < 32; ++r)
+                        for (int c = 0; c < 32; ++c) {
+                            const int d = (int)rec[r * 32 + c] -
+                                          (int)srcC[(ty + r) * cw + tx + c];
+                            oracleSse += (std::uint64_t)(d * d);
+                        }
+                }
+            }
+        }
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = srcY.data();
+        in.srcStrideY = 64;
+        in.srcU = srcU.data();
+        in.srcStrideU = static_cast<std::uint32_t>(cw);
+        in.srcV = srcV.data();
+        in.srcStrideV = static_cast<std::uint32_t>(cw);
+        in.refY = padY.data() + (std::size_t)16 * strideY + 16;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)16 * strideC + 16;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 100;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        pipeline::InterRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterCandidate(tr, in, &rr);
+        CAPTURE(chroma444);
+        REQUIRE(chosen == 0u);
+        CHECK(rr.evaluated == 1u);
+        CHECK(rr.candSse[0] == oracleSse);
+        CHECK(oracleSse > 0u);
+        CHECK(rr.candRate[0] > tr.cands[0].fastLumaRate);
+        CHECK(rr.candCost[0] ==
+              (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                    (std::int64_t)rr.candRate[0],
+                                    (std::int64_t)rr.candSse[0]));
     }
 }

@@ -3345,7 +3345,350 @@ bool evaluateHbdLossy(const InterDecisionCand& c, const InterHbdRerankInput& in,
     return true;
 }
 
+// Steering item 3: the 8-bit real-plane re-rank helpers. The prediction
+// carrier mirrors evaluateHbdCandidate with byte samples: 64x64 luma and the
+// real chroma geometry (64x64 4:4:4, 32x64 4:2:2), prediction through the
+// wall with the real subsampling and block-local byte planes at strides 64/cw.
+bool evaluateCandidate8(const InterDecisionCand& c, const InterRerankInput& in,
+                        std::uint8_t* predY, std::uint8_t* predU, std::uint8_t* predV,
+                        std::uint64_t* sseOut) {
+    const int cw = in.chroma444 ? 64 : 32;
+    const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
+    cl::ClEdCtx ed{};
+    ed.bsize = entropy::BLOCK_64X64;
+    ed.bwidth = 64;
+    ed.bheight = 64;
+    ed.bwidth_uv = static_cast<std::uint16_t>(cw);
+    ed.bheight_uv = static_cast<std::uint16_t>(ch);
+    ed.sq_size = 64;
+    ed.blk_org_x = 0;
+    ed.blk_org_y = 0;
+    cl::ClBlk blk{};
+    blk.block_mi.mode = (l16_rdo::PredictionMode)c.mode;
+    blk.block_mi.mv[0][0] = (std::int32_t)(std::int16_t)(c.mv[0] & 0xFFFF);
+    blk.block_mi.mv[0][1] = (std::int32_t)(std::int16_t)((c.mv[0] >> 16) & 0xFFFF);
+    blk.block_mi.mv[1][0] = (std::int32_t)(std::int16_t)(c.mv[1] & 0xFFFF);
+    blk.block_mi.mv[1][1] = (std::int32_t)(std::int16_t)((c.mv[1] >> 16) & 0xFFFF);
+    blk.block_mi.ref_frame[0] = (std::uint8_t)c.refFrame[0];
+    blk.block_mi.ref_frame[1] = (std::uint8_t)c.refFrame[1];
+    blk.block_mi.interp_filters = (std::uint32_t)c.interpFilters;
+    blk.block_mi.motion_mode = (std::uint8_t)c.motionMode;
+    blk.numProjRef = c.numProjRef;
+    blk.block_mi.skip = 0;
+    blk.block_mi.tx_depth = 0;
+
+    cl::InterPredictionArgs ia{};
+    ia.blk = &blk;
+    ia.bsize = entropy::BLOCK_64X64;
+    ia.shape = 0;
+    ia.blk_org_x = 0;
+    ia.blk_org_y = 0;
+    ia.component_mask = cl::kPictureBufferDescFullMask;
+    ia.encoder_bit_depth = 8;
+    ia.is_16bit = 0;
+    ia.ref_pic_l0 = in.refY;
+    ia.ref_l0_stride = in.refStrideY;
+    ia.ref_pic_l1 = nullptr;
+    ia.ref_l1_stride = 0;
+    ia.ref_pic_u = in.refU;
+    ia.ref_u_stride = in.refStrideU;
+    ia.ref_pic_v = in.refV;
+    ia.ref_v_stride = in.refStrideV;
+    ia.ref_pic_u1 = nullptr;
+    ia.ref_u1_stride = 0;
+    ia.ref_pic_v1 = nullptr;
+    ia.ref_v1_stride = 0;
+    ia.frame_width = 64;
+    ia.frame_height = 64;
+    ia.super_block_size = 64;
+    ia.mb_to_left_edge = 0;
+    ia.mb_to_right_edge = 0;
+    ia.mb_to_top_edge = 0;
+    ia.mb_to_bottom_edge = 0;
+    ia.subsampling_x = static_cast<std::uint8_t>(in.chroma444 ? 0 : 1);
+    ia.subsampling_y = static_cast<std::uint8_t>((in.chroma444 || in.chroma422) ? 0 : 1);
+    in.interPredictionFn(ed, ia, nullptr, nullptr, nullptr, predY, 64, predU,
+                         static_cast<std::uint32_t>(cw), predV,
+                         static_cast<std::uint32_t>(cw));
+
+    std::uint64_t sse = 0;
+    for (int r = 0; r < 64; ++r) {
+        for (int cc = 0; cc < 64; ++cc) {
+            const int d = (int)predY[r * 64 + cc] -
+                          (int)in.srcY[(std::size_t)r * in.srcStrideY + cc];
+            sse += (std::uint64_t)(d * d);
+        }
+    }
+    for (int r = 0; r < ch; ++r) {
+        for (int cc = 0; cc < cw; ++cc) {
+            int d = (int)predU[r * cw + cc] -
+                    (int)in.srcU[(std::size_t)r * in.srcStrideU + cc];
+            sse += (std::uint64_t)(d * d);
+            d = (int)predV[r * cw + cc] -
+                (int)in.srcV[(std::size_t)r * in.srcStrideV + cc];
+            sse += (std::uint64_t)(d * d);
+        }
+    }
+    *sseOut = sse;
+    return true;
+}
+
+// Heap scratch for the 8-bit re-rank (the prediction planes plus the
+// fixed-emission 8-bit lossy chain buffers); kept off the stack for the same
+// reason as HbdRerankScratch.
+struct RerankScratch8 {
+    std::uint8_t predY[64 * 64];
+    std::uint8_t predU[64 * 64];
+    std::uint8_t predV[64 * 64];
+    std::int16_t scan32[1024];
+    std::int16_t res[4096];
+    std::int32_t coeff[4096];
+    std::int32_t tok[1024];
+    std::int32_t qc[1024];
+    std::int32_t dq[1024];
+    std::int32_t dqFull[4096];
+    std::uint8_t rec[4096];
+    std::uint8_t levelsBuf[(64 + 4) * (64 + 4) + 16];
+    std::int8_t coeffContexts[l16_rdo::kMaxTxSquare];
+};
+
+// Lossy 8-bit scoring on the real fixed-emission chain of the 4:4:4/4:2:2 inter
+// leaf: TX_64X64 luma DCT_DCT compacted to the 32x32 token domain and
+// TX_32X32 chroma DCT_DCT TUs (four per 64x64 4:4:4 plane, two per 32x64
+// 4:2:2 plane), quantizeFp64x64Token / quantizeFp32x32 with the 8-bit quant
+// tables, inverse transform on the prediction, and the txbEstimateCoeffBits
+// coefficient-bit estimate over the default inter rate tables.
+bool evaluateLossy8(const InterDecisionCand& c, const InterRerankInput& in,
+                    const std::uint8_t* predY, const std::uint8_t* predU,
+                    const std::uint8_t* predV, const transforms::QuantTables& qt,
+                    const std::int16_t* scan32,
+                    const l16_rdo::MdRateEstimationContext& me,
+                    RerankScratch8* scratch, std::uint64_t* reconSseOut,
+                    std::uint64_t* coeffBitsOut) {
+    // ---- luma: TX_64X64 DCT_DCT on the compacted 32x32 token domain ----
+    for (int r = 0; r < 64; ++r) {
+        for (int cc = 0; cc < 64; ++cc) {
+            scratch->res[r * 64 + cc] = static_cast<std::int16_t>(
+                static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]) -
+                static_cast<int>(predY[r * 64 + cc]));
+        }
+    }
+    std::int32_t cb[4096];
+    std::memset(cb, 0, sizeof(cb));
+    transforms::fwdTxfm2d64x64(scratch->res, cb, 64, transforms::TxType::DCT_DCT);
+    std::memset(scratch->tok, 0, sizeof(scratch->tok));
+    for (int r = 0; r < 32; ++r)
+        for (int cc = 0; cc < 32; ++cc) scratch->tok[r * 32 + cc] = cb[r * 64 + cc];
+    std::memset(scratch->qc, 0, sizeof(scratch->qc));
+    std::memset(scratch->dq, 0, sizeof(scratch->dq));
+    std::uint16_t eob = 0;
+    transforms::quantizeFp64x64Token(scratch->tok, qt, scan32, scratch->qc, scratch->dq, &eob);
+    std::memcpy(scratch->rec, predY, 4096);
+    if (eob > 0) {
+        std::memset(scratch->dqFull, 0, sizeof(scratch->dqFull));
+        for (int r = 0; r < 32; ++r)
+            for (int cc = 0; cc < 32; ++cc) scratch->dqFull[r * 64 + cc] = scratch->dq[r * 32 + cc];
+        transforms::invTxfm2dAdd64x64(scratch->dqFull, scratch->rec, 64,
+                                      transforms::TxType::DCT_DCT);
+    }
+    std::uint64_t reconSse = 0;
+    for (int r = 0; r < 64; ++r) {
+        for (int cc = 0; cc < 64; ++cc) {
+            const int d = static_cast<int>(scratch->rec[r * 64 + cc]) -
+                          static_cast<int>(in.srcY[(std::size_t)r * in.srcStrideY + cc]);
+            reconSse += static_cast<std::uint64_t>(d * d);
+        }
+    }
+
+    l16_rdo::TxbEstimateCtx tc{};
+    tc.me = &me;
+    tc.mdsSubresStep = 0;
+    tc.mdsFastCoeffEstLevel = 1;
+    tc.levelsBuf = scratch->levelsBuf;
+    tc.coeffContexts = scratch->coeffContexts;
+    tc.lumaMode = c.mode;
+    tc.filterIntraMode = 5;
+    tc.isInter = true;
+    tc.reducedTxSet = true;
+    tc.lumaTxbSkipCtx = 0;
+    tc.cbTxbSkipCtx = 0;
+    tc.crTxbSkipCtx = 0;
+    tc.lumaDcSignCtx = 0;
+    tc.cbDcSignCtx = 0;
+    tc.crDcSignCtx = 0;
+    tc.allowUpdateCdf = 0;
+    tc.fc = nullptr;
+    tc.fcSyntax = nullptr;
+
+    std::uint64_t coeffBits = 0;
+    {
+        l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(scratch->qc), nullptr,
+                                   nullptr};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = eob;
+        tin.cbEob = 0;
+        tin.crEob = 0;
+        tin.txSize = static_cast<std::int32_t>(entropy::TX_64X64);
+        tin.txSizeUv = 0;
+        tin.txType = 0;
+        tin.txTypeUv = 0;
+        tin.componentType = l16_rdo::kComponentLuma;
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        coeffBits += tout.y;
+    }
+    // ---- chroma: TX_32X32 DCT_DCT TUs on the real geometry ----
+    const int cw = in.chroma444 ? 64 : 32;
+    const int ch = (in.chroma444 || in.chroma422) ? 64 : 32;
+    for (int plane = 0; plane < 2; ++plane) {
+        const std::uint8_t* csrc = plane ? in.srcV : in.srcU;
+        const std::uint32_t cstride = plane ? in.srcStrideV : in.srcStrideU;
+        const std::uint8_t* cpred = plane ? predV : predU;
+        for (int ty = 0; ty < ch; ty += 32) {
+            for (int tx = 0; tx < cw; tx += 32) {
+                for (int r = 0; r < 32; ++r) {
+                    for (int cc = 0; cc < 32; ++cc) {
+                        scratch->res[r * 32 + cc] = static_cast<std::int16_t>(
+                            static_cast<int>(csrc[(std::size_t)(ty + r) * cstride + tx + cc]) -
+                            static_cast<int>(cpred[(ty + r) * cw + tx + cc]));
+                    }
+                }
+                std::int32_t cCb[1024];
+                std::memset(cCb, 0, sizeof(cCb));
+                transforms::fwdTxfm2d32x32(scratch->res, cCb, 32, transforms::TxType::DCT_DCT);
+                std::memset(scratch->qc, 0, sizeof(scratch->qc));
+                std::memset(scratch->dq, 0, sizeof(scratch->dq));
+                std::uint16_t ceob = 0;
+                transforms::quantizeFp32x32(cCb, qt, scan32, scratch->qc, scratch->dq, &ceob);
+                if (ceob > 0) {
+                    for (int r = 0; r < 32; ++r)
+                        for (int cc = 0; cc < 32; ++cc)
+                            scratch->rec[r * 32 + cc] = cpred[(ty + r) * cw + tx + cc];
+                    transforms::invTxfm2dAdd32x32(scratch->dq, scratch->rec, 32,
+                                                  transforms::TxType::DCT_DCT);
+                    for (int r = 0; r < 32; ++r) {
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(scratch->rec[r * 32 + cc]) -
+                                          static_cast<int>(
+                                              csrc[(std::size_t)(ty + r) * cstride + tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                    }
+                } else {
+                    for (int r = 0; r < 32; ++r) {
+                        for (int cc = 0; cc < 32; ++cc) {
+                            const int d = static_cast<int>(cpred[(ty + r) * cw + tx + cc]) -
+                                          static_cast<int>(
+                                              csrc[(std::size_t)(ty + r) * cstride + tx + cc]);
+                            reconSse += static_cast<std::uint64_t>(d * d);
+                        }
+                    }
+                }
+                l16_rdo::TxbCoeffBufs bufs{
+                    nullptr,
+                    plane == 0 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr,
+                    plane == 1 ? reinterpret_cast<const std::uint8_t*>(scratch->qc) : nullptr};
+                l16_rdo::TxbEstimateIn tin{};
+                tin.ctx = &tc;
+                tin.bufs = &bufs;
+                tin.yOrigin = 0;
+                tin.cbOrigin = 0;
+                tin.yEob = 0;
+                tin.cbEob = plane == 0 ? ceob : 0;
+                tin.crEob = plane == 1 ? ceob : 0;
+                tin.txSize = static_cast<std::int32_t>(entropy::TX_32X32);
+                tin.txSizeUv = static_cast<std::int32_t>(entropy::TX_32X32);
+                tin.txType = 0;
+                tin.txTypeUv = 0;
+                tin.componentType =
+                    plane == 0 ? l16_rdo::kComponentChromaCb : l16_rdo::kComponentChromaCr;
+                l16_rdo::TxbEstimateOut tout{};
+                l16_rdo::txbEstimateCoeffBits(tin, &tout);
+                coeffBits += plane == 0 ? tout.cb : tout.cr;
+            }
+        }
+    }
+    *reconSseOut = reconSse;
+    *coeffBitsOut = coeffBits;
+    return true;
+}
+
 }  // namespace
+
+std::uint32_t chooseInterCandidate(const InterDecisionTrace& trace,
+                                   const InterRerankInput& in,
+                                   InterRerankResult* out) {
+    InterRerankResult local{};
+    local.chosenIndex = kInterDecisionMaxCands;
+    local.chosenCost = (std::uint64_t)~0;
+    for (int i = 0; i < (int)kInterDecisionMaxCands; ++i) {
+        local.candCost[i] = (std::uint64_t)~0;
+        local.candRate[i] = (std::uint64_t)~0;
+    }
+    if (in.srcY == nullptr || in.refY == nullptr || in.interPredictionFn == nullptr ||
+        trace.numCands == 0 || trace.numCands > kInterDecisionMaxCands) {
+        if (out != nullptr) *out = local;
+        return kInterDecisionMaxCands;
+    }
+    if (in.srcU == nullptr || in.srcV == nullptr || in.refU == nullptr || in.refV == nullptr) {
+        if (out != nullptr) *out = local;
+        return kInterDecisionMaxCands;
+    }
+
+    std::unique_ptr<RerankScratch8> scratch(new RerankScratch8());
+    const bool lossy = in.qindex > 0;
+    std::unique_ptr<InterRateTables> rateTables;
+    transforms::QuantTables qt{};
+    if (lossy) {
+        rateTables.reset(new InterRateTables());
+        buildDefaultInterRateTables(rateTables.get(), in.qindex, in.allowHighPrecisionMv);
+        transforms::buildQuantTables(in.qindex, qt);
+        transforms::defaultScan32x32(scratch->scan32);
+    }
+    std::uint32_t bestIdx = kInterDecisionMaxCands;
+    std::uint64_t bestCost = (std::uint64_t)~0;
+    for (std::uint32_t ci = 0; ci < trace.numCands; ++ci) {
+        const InterDecisionCand& c = trace.cands[ci];
+        // The simple single-reference candidates the low-delay P cell injects;
+        // compound / inter-intra / warped / OBMC candidates cannot win here.
+        if (l16_rdo::isInterCompoundMode((l16_rdo::PredictionMode)c.mode) != 0) continue;
+        if (c.isInterintraUsed != 0 || c.motionMode != 0 || c.numProjRef != 0) continue;
+        std::uint64_t sse = 0;
+        if (!evaluateCandidate8(c, in, scratch->predY, scratch->predU, scratch->predV, &sse))
+            continue;
+        std::uint64_t rate = c.totalRate;
+        if (lossy) {
+            std::uint64_t reconSse = 0, coeffBits = 0;
+            if (!evaluateLossy8(c, in, scratch->predY, scratch->predU, scratch->predV, qt,
+                                scratch->scan32, rateTables->me, scratch.get(), &reconSse,
+                                &coeffBits))
+                continue;
+            sse = reconSse;
+            rate = static_cast<std::uint64_t>(c.fastLumaRate) + coeffBits;
+        }
+        const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambda,
+                                                         (std::int64_t)rate,
+                                                         (std::int64_t)sse);
+        local.candSse[ci] = sse;
+        local.candRate[ci] = rate;
+        local.candCost[ci] = cost;
+        ++local.evaluated;
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestIdx = ci;
+        }
+    }
+    if (bestIdx != kInterDecisionMaxCands) {
+        local.chosenIndex = bestIdx;
+        local.chosenCost = bestCost;
+    }
+    if (out != nullptr) *out = local;
+    return local.chosenIndex;
+}
 
 std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
                                       const InterHbdRerankInput& in,

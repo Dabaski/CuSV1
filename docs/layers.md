@@ -8119,6 +8119,26 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   assertions; probe_hbd_chroma_rerank.py 8 old-vs-new cases all dec ==
   recon with 4 stream differences; probe_ldp_hbd_chroma.py and
   probe_12bit_ldp.py ALL_OK.
+- 8-bit 4:4:4/4:2:2 low-delay P re-rank on the real planes (2026-12-31):
+  `InterRerankInput`/`InterRerankResult` and `chooseInterCandidate`
+  re-evaluate each simple single-reference trace candidate on the real
+  8-bit planes: prediction through the l19 adapter at the real
+  subsampling (4:4:4 0/0, 4:2:2 1/0); lossless qindex == 0 scores the
+  real-plane prediction SSE with the trace candidate's totalRate; lossy
+  qindex > 0 scores the fixed-emission 8-bit chain (TX_64X64 luma
+  compacted to the 32x32 token domain via quantizeFp64x64Token, per-
+  TX_32X32-TU chroma via quantizeFp32x32: four TUs per 64x64 4:4:4
+  plane, two per 32x64 4:2:2 plane; inverse recon SSE;
+  txbEstimateCoeffBits; rate = fastLumaRate + coeff bits) with
+  RDCOST(full_lambda_md[0], rate, dist). The 8-bit driver branch runs
+  chooseInterCandidate on the real luma/chroma planes after
+  decideInterBlock64 and emits the winner (tileDecisions updated for
+  pass-2). NAMED DEVIATION: candidate set from the 4:2:0-proxy
+  decision; lossless re-rank keeps the trace totalRate. Focused 8-bit
+  re-rank tests 2 cases/28 assertions; full l19 44/44 cases, 186,282
+  assertions; probe_8bit_chroma_rerank.py 10 old-vs-new cases all dec ==
+  recon with 6 stream differences; HBD cases unchanged vs 6a6fd23;
+  probe_ldp_hbd_chroma.py and probe_12bit_ldp.py ALL_OK.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
