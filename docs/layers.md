@@ -8046,6 +8046,28 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   restorationDriveFrameHighbd (no 8-bit downshift; the 8-bit drive is
   unchanged). Focused l10 tests 2 cases/7 assertions; 10/12-bit restoration
   and filter probes ALL_OK with decoded raw == encoder recon.
+- High-bit-depth low-delay P decision, slice 1 (2026-12-31):
+  `chooseInterHbdCandidate` in `src/l6_pipeline/inter_decision.h/.cpp`
+  re-evaluates the 8-bit-decision trace's simple single-reference candidates
+  on the real high-bit-depth planes: HBD prediction through the landed wall
+  (`l19_encoder::interPredictAdapter`) with the `encodeHbd10InterLeaf`
+  carrier geometry (64x64 luma / 32x32 4:2:0 chroma, widened bit depth,
+  EIGHTAP_REGULAR), real uint16 SSE over luma plus both chroma planes
+  (luma only for monochrome), cost
+  `RDCOST(full_lambda_md[1], 8-bit full-RD total rate, hbdSse)`, strict-<
+  argmin in injection order. `interDecisionLambdas` exposes the
+  `av1LambdaAssignMd` pair (q100: full_lambda_md[0]=33,847,
+  full_lambda_md[1]=511,088); `configureFullRd` shares the extracted
+  `makeDecisionMdCfgOut`/`assignDecisionLambdas` helpers. The 4:2:0/mono
+  branch of `lowDelayPEncodeFrame10` re-ranks with the live `enc->bitDepth`
+  and replaces the emitted ClBlk's mode/MV/ref/predmv/drl with the winner
+  (tileDecisions updated, so pass-2 uses it). NAMED DEVIATION: the full-RD
+  stage (MDS1..MDS3/productFullModeDecision, quant/tx) and the ME/injection
+  front-end remain 8-bit; the rate term is the 8-bit full-RD total rate.
+  Focused l19 tests 4 cases/22 assertions; full l19 37/37 cases, 145,236
+  assertions; `probe_hbd_rerank_diff.py` 12 old-vs-new cases with 8 stream
+  differences and dec == recon; 10/12-bit 4:2:0 and mono filter/restoration
+  probes ALL_OK.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

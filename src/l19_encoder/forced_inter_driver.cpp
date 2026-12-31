@@ -3227,6 +3227,68 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     refUT.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
                 const std::uint16_t* refVc =
                     refVT.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
+                // Steering item 1: high-bit-depth re-rank of the 8-bit
+                // decision's injected candidate set on the real high-bit-depth
+                // planes. The 8-bit decision above is the mechanical front-end
+                // (ME / candidate generation, mirroring the reference's 8-bit
+                // ME); chooseInterHbdCandidate re-predicts every injected
+                // candidate on srcYT/refYc (and the chroma planes) through
+                // interPredictAdapter, measures real uint16 distortion and
+                // selects with full_lambda_md[1]. The winner replaces the
+                // mode/MV/predmv fields the HBD emitter encodes.
+                if (tr.numCands > 0) {
+                    std::uint32_t hbdLambda0 = 0, hbdLambda1 = 0;
+                    pipeline::interDecisionLambdas(baseQIdx, &hbdLambda0, &hbdLambda1);
+                    (void)hbdLambda0;
+                    pipeline::InterHbdRerankInput hrIn{};
+                    hrIn.srcY = srcYT;
+                    hrIn.srcStrideY = 64;
+                    hrIn.srcU = mono ? nullptr : srcUT;
+                    hrIn.srcStrideU = 32;
+                    hrIn.srcV = mono ? nullptr : srcVT;
+                    hrIn.srcStrideV = 32;
+                    hrIn.refY = refYc;
+                    hrIn.refStrideY = static_cast<std::uint32_t>(strideYPad);
+                    hrIn.refU = mono ? nullptr : refUc;
+                    hrIn.refStrideU = static_cast<std::uint32_t>(strideCPad);
+                    hrIn.refV = mono ? nullptr : refVc;
+                    hrIn.refStrideV = static_cast<std::uint32_t>(strideCPad);
+                    hrIn.fullLambdaHbd = hbdLambda1;
+                    hrIn.bitDepth = enc->bitDepth;
+                    hrIn.monochrome = mono;
+                    hrIn.interPredictionFn = &interPredictAdapter;
+                    pipeline::InterHbdRerankResult hr{};
+                    const std::uint32_t hbdChosen =
+                        pipeline::chooseInterHbdCandidate(tr, hrIn, &hr);
+                    if (hbdChosen < tr.numCands && hr.evaluated > 0) {
+                        const pipeline::InterDecisionCand& wc = tr.cands[hbdChosen];
+                        blk.block_mi.mode = static_cast<l16_rdo::PredictionMode>(wc.mode);
+                        blk.block_mi.mv[0][0] = static_cast<std::int32_t>(
+                            static_cast<std::int16_t>(wc.mv[0] & 0xFFFF));
+                        blk.block_mi.mv[0][1] = static_cast<std::int32_t>(
+                            static_cast<std::int16_t>((wc.mv[0] >> 16) & 0xFFFF));
+                        blk.block_mi.mv[1][0] = static_cast<std::int32_t>(
+                            static_cast<std::int16_t>(wc.mv[1] & 0xFFFF));
+                        blk.block_mi.mv[1][1] = static_cast<std::int32_t>(
+                            static_cast<std::int16_t>((wc.mv[1] >> 16) & 0xFFFF));
+                        blk.block_mi.ref_frame[0] = static_cast<std::uint8_t>(wc.refFrame[0]);
+                        blk.block_mi.ref_frame[1] = static_cast<std::uint8_t>(wc.refFrame[1]);
+                        blk.block_mi.interp_filters = static_cast<std::uint32_t>(wc.interpFilters);
+                        blk.block_mi.motion_mode = static_cast<std::uint8_t>(wc.motionMode);
+                        blk.predmv[0].as_int = static_cast<std::uint32_t>(wc.predMv[0]);
+                        blk.predmv[1].as_int = static_cast<std::uint32_t>(wc.predMv[1]);
+                        blk.drl_index = wc.drlIndex;
+                        tileDecisions[(std::size_t)tileIndex] = blk;
+                        if (tileIndex == 0 && result != nullptr) {
+                            result->chosenIndex = hbdChosen;
+                            result->chosenCost = hr.chosenCost;
+                            result->fullDist = hr.candHbdSse[hbdChosen];
+                            result->mode = blk.block_mi.mode;
+                            result->mvX = blk.block_mi.mv[0][0];
+                            result->mvY = blk.block_mi.mv[0][1];
+                        }
+                    }
+                }
                 entropy::DcSignLevelCoeffNa naY, naU, naV;
                 std::memset(&naY, 0xFF, sizeof(naY));
                 std::memset(&naU, 0xFF, sizeof(naU));

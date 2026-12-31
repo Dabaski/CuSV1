@@ -48,7 +48,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: 10-bit (HBD) low-delay P is now wired for 4:4:4 and 4:2:2 with the same zero-MV LAST leaf. New encodeFrameInterZeroMvChromaHbd10Q codes HBD lossless 4x4 WHT residual TUs or HBD lossy TX_64X64 luma (compacted token domain, quantizeFpHb log_scale 2) and TX_32X32 chroma TUs (four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), with the TX_MODE_SELECT tx-size symbol and optional restoration block. lowDelayPEncodeFrame10 gained chroma-format-aware tile/plane geometry, keyframe-restoration and P pass-2 paths, deblock/CDEF/restoration chroma flags, and StreamConfig HIGH/PROFESSIONAL profile fields. Fixed during the slice: copyReconToPrev16 still used W/2,H/2 strides and dimensions for prevU16/prevV16, so 10-bit 4:4:4/4:2:2 P frames encoded chroma residuals against a misplaced reference; generalizing it made FFmpeg/libdav1d and libaom-av1 decode exact recon for all 14 probe cases. The full HBD low-delay P decision for 4:2:0/mono remains open.
 2026-12-30 update: 12-bit keyframes are now wired for 4:4:4 (C444p12) and 4:2:2 (C422p12), lossless and lossy, single-tile and multi-tile, on the generic keyframe grid (including partial-edge 16x16/8x8 leaves). The HBD keyframe walk and lossless TU emitter take a bit-depth parameter (bd=12), y4m parsing accepts 444p12/422p12, and the stream writer admits PROFESSIONAL profile 12-bit 4:4:4/4:2:2 (high_bitdepth=1, twelve_bit=1, subsampling 0/0 or 1/0). 12-bit deblock is now wired as well: applyDeblockToRecon10 and keyframeDeblock10 thread the live bit depth into the deblock filter-level derivation (acQuantQtx(qindex, 0, bitDepth)), the pick bit depth and the HBD deblock kernels (bd=12); lossy 12-bit 4:4:4/4:2:2 keyframes accept --deblock on the 64-multiple and generic partial-edge grids. 12-bit CDEF is now wired too: applyCdefToRecon10 threads the live bit depth into PickQpParams.bitDepth and ctx.encoderBitDepth so the CDEF driver derives coeffShift = bitDepth - 8 (4 at 12-bit) and reads the 12-bit CDEF quant table; lossy 12-bit 4:4:4/4:2:2 keyframes accept --cdef and --deblock --cdef on the 64-multiple and generic partial-edge grids. 12-bit restoration is now wired too: restorationDriveFrameHighbd takes a trailing bitDepth (default 10) used for the 8-bit search downshift (>> (bitDepth - 8): 2 at 10-bit, 4 at 12-bit), cm.bitDepth and saverCm.bitDepth; the highbd restoration/search path (clipPixelHighbd, computeStatsHighbd 12-bit divider, wiener/sgr highbd apply) already had 12-bit arms. Lossy 12-bit 4:4:4/4:2:2 keyframes accept --restoration and the full --deblock --cdef --restoration chain on the 64-multiple and generic partial-edge grids. 12-bit low-delay P for 4:4:4/4:2:2 is now wired as well: encodeFrameInterZeroMvChromaHbd10Q takes a trailing bitDepth (default 10) used for the lossless inter WHT inverse, quant tables, highbd transforms and recon (emitHbdLosslessInter4x4TU takes bd); LowDelayPEncoder carries bitDepth and lowDelayPEncodeFrame10 threads it through the keyframe walk, the zero-MV P leaf, deblock, CDEF, restoration and the pass-2 calls; the 10-bit StreamConfig block now sets encoderBitDepth = enc->bitDepth and PROFESSIONAL profile for 12-bit 4:4:4 (the external probe caught a 10-bit/HIGH SPS that made both decoders produce a 10-bit interpretation). 12-bit 4:2:0 keyframes are now wired as well (C420p12 input, PROFESSIONAL profile for every 12-bit format): lossless and lossy, single-frame and all-intra multi-frame, single/multi-tile on the generic grid with deblock/CDEF/restoration; 12-bit 4:2:0 low-delay P is now wired as well: encodeHbd10InterLeaf and encodeFrameInterHbd10Q take a trailing bitDepth (default 10) used for the inter prediction carrier bit depth, the quant tables, the HBD forward/inverse transforms and the lossless WHT; the 4:2:0 branch of lowDelayPEncodeFrame10 shifts 16-bit planes to 8-bit decision planes by >> (bitDepth - 8) and passes enc->bitDepth to the HBD inter leaf; the low-delay P driver StreamConfig selects PROFESSIONAL profile for 12-bit 4:2:0 (with profile 0 frame assembly failed with rc=-4). 12-bit 4:2:0 P keeps the named 8-bit-downshifted P decision. 12-bit monochrome is now wired as well: Cmono12 input, PROFESSIONAL profile, keyframes and low-delay P through the HBD 4:2:0/mono walker and leaf with monochrome plane count and the deblock/CDEF/restoration chain. The create bit-depth check is tightened to exactly 8, 10 or 12 (hbd10 = bit_depth >= 10 had admitted 11/13-bit, caught by the stale ABI bad-config test). FFmpeg/libdav1d and libaom-av1 decode every probed 12-bit stream (unfiltered, deblocked, CDEF, restoration, full chain, 4:2:0 keyframes and low-delay P, monochrome keyframes and low-delay P) to the exact encoder recon. The full HBD low-delay P decision for 4:2:0/mono remains open.
 2026-12-30 update: the 10-bit and 12-bit restoration search now runs on the real bit-depth planes. The pinned reference's normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the port now wires the highbd branches the earlier slices had left unwired: getPixelProjError dispatches to highbdPixelProjError, searchWienerSeg computes highbd Wiener statistics (computeStatsHighbd with the live bit-depth divider), searchSgrprojSeg offsets uint16 planes in element units, the drive threads a highbd SSE walker (driveSsePartHighbd) and the highbd convolve wall into trial filtering, and restorationDriveFrameHighbd runs a full highbd search (restorationSearchFrameHbd) instead of downshifting to an 8-bit drive. The named 8-bit-downshifted restoration-search limitation is removed for 10/12-bit; the 8-bit drive is unchanged.
-2026-12-30 latest measured: full Release CTest 25/25 in 252.41 s; full Debug ASan CTest 25/25 in 1054.74 s; FATE PASS 32 / FAIL 0; `av1_cli_tests` 74/74 cases, 951,267 assertions; bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-31 update: low-delay P on 4:2:0/mono (10-bit and 12-bit) now re-ranks the injected inter candidates on the real high-bit-depth planes: chooseInterHbdCandidate re-predicts each simple single-reference candidate through the HBD prediction wall on real uint16 source/reference planes, measures luma+chroma HBD SSE and selects with RDCOST(full_lambda_md[1], 8-bit full-RD total rate, hbdSse); the winner drives the HBD inter leaf. The full-RD stage and the ME/injection front-end remain 8-bit (named deviation; the full HBD full-RD decision remains open). FFmpeg/libdav1d and libaom-av1 decode every probed 10/12-bit 4:2:0/mono P stream to the exact encoder recon; old-vs-new streams differ on 10-bit checker and all 12-bit cases.
+2026-12-31 latest measured: full Release CTest 25/25 in 265.25 s; full Debug ASan CTest 25/25 in 1071.18 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 37/37 cases, 145,236 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -1948,3 +1949,81 @@ ran the search on 8-bit downshifted planes. This slice wires them:
   `build/n2_ref_probe/green_hbd_restoration_search.log`,
   `build/n2_ref_probe/probe_12bit_restoration_hbdsearch.log`,
   `build/n2_ref_probe/impl_hbd_restoration_search.patch`.
+
+## High-bit-depth low-delay P decision, slice 1: HBD candidate re-rank for 4:2:0/mono (2026-12-31)
+
+The pinned reference's hierarchical/full-pel motion estimation has no
+high-bit-depth path (`me_context.h`, `motion_estimation.c`, `me_process.c`); it
+searches 8-bit pictures even for HBD content. The reference's HBD switch is the
+mode-decision arm (`SVT_EFFECTIVE_HBD_MD` in `mode_decision.c`: `input_frame16bit`
+as the uint16 source, the high-bit-depth lambda and highbd distortion). This
+slice lands the decision half of that twin for the 64x64 low-delay P leaf while
+keeping the 8-bit mechanical front-end:
+
+- `InterHbdRerankInput` / `InterHbdRerankResult` / `chooseInterHbdCandidate`
+  (`src/l6_pipeline/inter_decision.h/.cpp`): every injected candidate of the
+  8-bit decision trace is re-predicted on the real high-bit-depth reference
+  planes through the landed prediction wall (`cl::InterPredictionFn`, supplied
+  by l19 as `l19_encoder::interPredictAdapter`) with the same carrier geometry
+  `encodeHbd10InterLeaf` uses (64x64 luma / 32x32 4:2:0 chroma, element
+  strides, widened bit depth, EIGHTAP_REGULAR). Distortion is the real uint16
+  SSE over luma plus both chroma planes (monochrome: luma only). Candidate cost
+  is `RDCOST(full_lambda_md[1], totalRate, hbdSse)`, using the candidate's
+  8-bit full-RD total rate as the rate proxy, with strict-< argmin in injection
+  order. Compound, inter-intra, warped and OBMC candidates are not wired into
+  the HBD wall and keep the max sentinel, so only the simple single-reference
+  candidates the 4:2:0/mono P cell injects are decidable.
+- `interDecisionLambdas` (same files): the `av1LambdaAssignMd` pair for the
+  ENC_MR base-inter decision cell; `configureFullRd` now shares the extracted
+  `makeDecisionMdCfgOut` / `assignDecisionLambdas` helpers. Measured at qindex
+  100: `full_lambda_md[0] = 33,847` and `full_lambda_md[1] = 511,088`.
+- `lowDelayPEncodeFrame10` 4:2:0/mono branch
+  (`src/l19_encoder/forced_inter_driver.cpp`): after the 8-bit decision and the
+  real high-bit-depth reference tile are built, the trace is re-ranked on
+  `srcYT`/`refYc` (and the chroma planes when not monochrome) with the live
+  `enc->bitDepth` (10 or 12). The winner's mode/MV/ref/predmv/drl fields
+  replace the 8-bit winner on the emitted `ClBlk` (stored in `tileDecisions`,
+  so pass-2 uses it too).
+- Tests (`src/l19_encoder/tests/test_forced_inter_driver.cpp`), four new cases:
+  "HBD re-rank: zero-MV candidate is an exact reference copy on real uint16
+  planes"; "HBD re-rank: selects on the real high-bit-depth planes, not the
+  8-bit downshift" (10-bit and 12-bit: the 8-bit downshift is flat, the low
+  bits decide); "HBD re-rank: chroma planes take part in the high-bit-depth
+  cost"; "interDecisionLambdas: the high-bit-depth decision lambda is
+  full_lambda_md[1]".
+
+NAMED DEVIATION (remaining part of steering item 1): the HBD decision is the
+candidate re-rank above. The full-RD stage (MDS1..MDS3 /
+`productFullModeDecision` and the quant/tx chain) still runs on the 8-bit
+downshifted buffers; the rate term is the 8-bit full-RD total rate; and the
+ME/injection front-end stays 8-bit as in the reference. Wiring the full-RD
+stage on uint16 planes remains open.
+
+- RED: four new tests in `test_forced_inter_driver.cpp` referencing the new API;
+  the l19 test build failed with C2039/C3861 (`InterHbdRerankInput`,
+  `chooseInterHbdCandidate`, `interDecisionLambdas` not members of `pipeline`).
+  Log: `build/n2_ref_probe/red_hbd_rerank_build.log`.
+- GREEN:
+  - Focused l19 tests: 4 cases / 22 assertions; full l19 suite 37/37 cases,
+    145,236 assertions (`build/n2_ref_probe/l19_after_hbd_rerank.log`).
+  - `probe_hbd_rerank_diff.py` (pre-slice CLI vs new CLI): 12 cases, 10-bit and
+    12-bit 4:2:0 and monochrome, 64x64/128x128, 4/8 frames, plain and full
+    filter chain. Old and new streams both decode to their own encoder recon
+    with FFmpeg/libdav1d; 8 cases differ old-vs-new (10-bit 420/mono checker
+    and all 12-bit cases), proving the decision changed. libaom-av1 also
+    decodes the new 10-bit checker streams to the encoder recon. Log:
+    `build/n2_ref_probe/probe_hbd_rerank_diff.log`.
+  - `probe_hbd_ldp_filters.py` ALL_OK; `probe_12bit_420_ldp.py` ALL_OK;
+    `probe_mono12.py` ALL_OK; `probe_ldp_hbd_chroma.py` ALL_OK;
+    `probe_12bit_420.py` ALL_OK; `probe_hbd_rest.py`, `probe_hbd_rest_long.py`
+    and `probe_mono_rest.py` ALL_OK; the 10-bit and monochrome probe batch
+    (`build/n2_ref_probe/probe_hbd_batch_after_rerank.log`) all decoded to
+    encoder recon.
+  - Full Release CTest 25/25 in 265.25 s; full Debug ASan CTest 25/25 in
+    1071.18 s; GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_hbd_rerank_build.log`,
+  `build/n2_ref_probe/l19_after_hbd_rerank.log`,
+  `build/n2_ref_probe/probe_hbd_rerank_diff.log`,
+  `build/n2_ref_probe/probe_hbd_batch_after_rerank.log`.

@@ -272,6 +272,66 @@ struct InterCarriedState {
     int reconStrideU = 32, reconStrideV = 32;
 };
 
+// Steering item 1: the high-bit-depth re-rank of the 64x64 low-delay P leaf.
+// The 8-bit mechanical front-end (runMeB64 / refineLeafMe / injection) still
+// proposes the candidate MVs, which is faithful to the pinned reference: its
+// hierarchical/full-pel ME has no high-bit-depth path and runs on 8-bit
+// pictures even for HBD content (me_context.h / motion_estimation.c /
+// me_process.c). The reference's HBD switch is the mode-decision arm
+// (SVT_EFFECTIVE_HBD_MD in mode_decision.c: input_frame16bit as the uint16
+// source, the high-bit-depth lambda and highbd distortion). This re-rank is
+// that decision half for the leaf: every injected candidate is re-predicted on
+// the real high-bit-depth reference planes through the landed inter prediction
+// wall (cl::InterPredictionFn, l19 l19_encoder::interPredictAdapter), its
+// distortion is measured on the real uint16 source planes (luma + 4:2:0 chroma
+// when !monochrome), and it is scored as RDCOST(full_lambda_md[1], totalRate,
+// hbdSse) with the candidate's full-RD total rate (the 8-bit full-loop rate
+// is the rate proxy until the full-RD stage itself runs on HBD planes; named
+// deviation). The strict-< argmin in injection order is the decision.
+struct InterHbdRerankInput {
+    const std::uint16_t* srcY;   // 64x64 luma source, stride srcStrideY
+    std::uint32_t srcStrideY;
+    const std::uint16_t* srcU;   // 32x32 chroma source (null when monochrome)
+    std::uint32_t srcStrideU;
+    const std::uint16_t* srcV;
+    std::uint32_t srcStrideV;
+    // Reference planes at the leaf origin with enough border for the candidate
+    // MVs. Strides are element (uint16) strides, the real-address convention.
+    const std::uint16_t* refY;
+    std::uint32_t refStrideY;
+    const std::uint16_t* refU;
+    std::uint32_t refStrideU;
+    const std::uint16_t* refV;
+    std::uint32_t refStrideV;
+    std::uint32_t fullLambdaHbd;  // av1LambdaAssignMd full_lambda_md[1]
+    int bitDepth;                 // 10 or 12
+    bool monochrome;
+    cl::InterPredictionFn interPredictionFn;
+};
+
+struct InterHbdRerankResult {
+    std::uint32_t chosenIndex;       // kInterDecisionMaxCands when none evaluated
+    std::uint64_t chosenCost;
+    std::uint64_t candCost[kInterDecisionMaxCands];
+    std::uint64_t candHbdSse[kInterDecisionMaxCands];
+    std::uint32_t evaluated;
+};
+
+// Re-evaluate trace.cands[0..numCands) on the high-bit-depth planes. Single
+// reference, simple-translation, non-interintra candidates are evaluated; the
+// others (compound, warped, OBMC, inter-intra) are left at kMaxCost and cannot
+// win. Returns the chosen index, or kInterDecisionMaxCands when nothing could
+// be evaluated (the caller then keeps its 8-bit decision).
+std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
+                                      const InterHbdRerankInput& in,
+                                      InterHbdRerankResult* out = nullptr);
+
+// The reference av1LambdaAssignMd lambda pair for the ENC_MR base-inter
+// decision cell (the chain configureFullRd uses): full_lambda_md[0] and the
+// high-bit-depth full_lambda_md[1].
+void interDecisionLambdas(std::int32_t qindex, std::uint32_t* fullLambda0,
+                          std::uint32_t* fullLambda1);
+
 // The full decision driver for the single 64x64 searched leaf. Fills *blk
 // (the ClBlk carrier) and, when non-null, *trace. Returns the chosen index
 // (or kInterDecisionMaxCands on failure: null planes, wrong geometry).

@@ -178,7 +178,7 @@ this inventory:
 
 ## Known open behavior limits still relevant to checkpoint 4
 
-- 10-bit low-delay P is supported on 64x64 tile grids up to 128 tiles (2026-12-30) through the HBD inter leaf path with an 8-bit downshifted decision; deblock, CDEF and restoration are supported (CDEF-4d R4b-10), and the full HBD full-RD decision remains open.
+- Low-delay P on 4:2:0/monochrome (10-bit and 12-bit) is supported on 64x64 tile grids up to 128 tiles through the HBD inter leaf path; deblock, CDEF and restoration are supported (CDEF-4d R4b-10). NAMED DEVIATION (2026-12-31): the P decision re-ranks the injected simple single-reference candidates on the real high-bit-depth planes (HBD prediction through interPredictAdapter, HBD luma+chroma SSE, full_lambda_md[1], the 8-bit full-RD total rate as rate proxy); the full-RD stage (MDS1..MDS3 / productFullModeDecision, quant/tx) and the ME/injection front-end still run 8-bit, so the full HBD full-RD decision remains open.
 - Low-delay P supports grids of 64x64 tiles up to 128 tiles (8-bit 4:2:0 or monochrome; e.g.
 128x128, 128x64, 64x128), level 0..63, SPS max within single-tile limits; as of 2026-12-29 qp 0..255 and any positive fps are accepted (P-frame lambda derives from qp; at q100 it remains 33,847).
 - Loop restoration is supported on single-frame keyframes, all-intra multi-frame and explicit multi-tile keyframes/all-intra grids, and on low-delay P, for 8-bit and 10-bit 4:2:0 or monochrome (2026-12-30); lossless frames accept the flag and bypass restoration (CDEF-4d R4b-11).

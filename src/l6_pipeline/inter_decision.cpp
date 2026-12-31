@@ -18,6 +18,7 @@
 #include <me_drivers.h>
 #include <motion.h>
 #include <motion_search.h>
+#include <packunpack.h>
 #include <subpel.h>
 #include <subpel_tree.h>
 #include <transform.h>
@@ -2084,10 +2085,11 @@ void updateTxfmContextLeaf(DecisionState& s, std::uint8_t txDepth) {
     neighborArrayUnitModeWritePu(&s.txfmNa, &bh, s.leaf.px, s.leaf.py, s.leaf.bw, s.leaf.bh, kNaLeftMask);
 }
 
-// P3-10 config composition + lambda + full-loop control fields.
-void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
+// The ENC_MR base-inter decision cell's config composition (mode_cfg case 0
+// inputs; mcBase with ENC_MR). Shared by configureFullRd and the exported
+// interDecisionLambdas so the HBD re-rank uses the exact same lambda chain.
+void makeDecisionMdCfgOut(std::int32_t qindex, l16_rdo::mode_config::MdCfgOut* out) {
     using namespace l16_rdo::mode_config;
-    // ENC_MR base inter cell (mode_cfg case 0 inputs; mcBase with ENC_MR).
     MdCfgPcs pcs{};
     pcs.encMode = ENC_MR;
     pcs.isISlice = false;
@@ -2104,7 +2106,7 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
     pcs.errorResilientMode = false;
     pcs.segmentationEnabled = false;
     pcs.allowIntrabc = false;
-    pcs.baseQIdx = (std::uint8_t)in.qindex;
+    pcs.baseQIdx = (std::uint8_t)qindex;
     pcs.refHpPercentage = 40;
     pcs.refIntraPercentage = 60;
     pcs.refSkipPercentage = 10;
@@ -2132,8 +2134,43 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
     pcs.pictureSbHeight = 1;
     pcs.refL0MfmvUsed = false;
     pcs.refL1MfmvUsed = false;
+    *out = MdCfgOut{};
+    deriveMdCfgDefault(pcs, out);
+}
+
+// The reference av1LambdaAssignMd pair for the ENC_MR base-inter decision cell
+// (the lambda chain configureFullRd and the HBD re-rank share).
+void assignDecisionLambdas(std::int32_t qindex, const l16_rdo::mode_config::MdCfgOut& out,
+                           LambdaAssignCtx* lam) {
+    using namespace l16_rdo::mode_config;
+    // Lambda: av1LambdaAssignMd over the config's lambda weight and the
+    // q100 8-bit inter-frame update chain. ENC_MR lambda_weight = 0 so the
+    // derived full_lambda_md[0] is 33,847 (the fixture lambda).
+    LambdaAssignPcs apcs{};
+    apcs.rtc = 0;
+    apcs.stats_based_sb_lambda_modulation = 0;
+    apcs.pcs_temporal_layer_index = 2;
+    apcs.ref_intra_percentage = 60;
+    apcs.lambda_weight = out.lambdaWeight;
+    apcs.lambda_scale_factor = 128;
+    apcs.update_type = (std::uint8_t)SVT_AV1_INTNL_ARF_UPDATE;
+    apcs.ppcs_frame_type = (std::uint8_t)INTER_FRAME;
+    apcs.ppcs_temporal_layer_index = 2;
+    apcs.ppcs_hierarchical_levels = 3;
+    apcs.delta_q_present = 0;
+    apcs.r0_delta_qp_md = 0;
+    apcs.base_q_idx = (std::uint8_t)qindex;
+    *lam = LambdaAssignCtx{};
+    lam->qp_index = (std::uint8_t)qindex;
+    lam->me_q_index = (std::uint8_t)qindex;
+    av1LambdaAssignMd(apcs, lam);
+}
+
+// P3-10 config composition + lambda + full-loop control fields.
+void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
+    using namespace l16_rdo::mode_config;
     MdCfgOut out{};
-    deriveMdCfgDefault(pcs, &out);
+    makeDecisionMdCfgOut(in.qindex, &out);
 
     s.subpelCtrls = deriveInterDecisionSubpelCtrls(out.meSubpelLevel);
 
@@ -2146,27 +2183,8 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
     MdRateEstCtrls rec{};
     setRateEstCtrls(rec, out.rateEstLevel);
 
-    // Lambda: av1LambdaAssignMd over the config's lambda weight and the
-    // q100 8-bit inter-frame update chain. ENC_MR lambda_weight = 0 so the
-    // derived full_lambda_md[0] is 33,847 (the fixture lambda).
-    LambdaAssignPcs apcs{};
-    apcs.rtc = 0;
-    apcs.stats_based_sb_lambda_modulation = 0;
-    apcs.pcs_temporal_layer_index = pcs.temporalLayerIndex;
-    apcs.ref_intra_percentage = pcs.refIntraPercentage;
-    apcs.lambda_weight = out.lambdaWeight;
-    apcs.lambda_scale_factor = 128;
-    apcs.update_type = (std::uint8_t)SVT_AV1_INTNL_ARF_UPDATE;
-    apcs.ppcs_frame_type = (std::uint8_t)INTER_FRAME;
-    apcs.ppcs_temporal_layer_index = pcs.temporalLayerIndex;
-    apcs.ppcs_hierarchical_levels = pcs.hierarchicalLevels;
-    apcs.delta_q_present = 0;
-    apcs.r0_delta_qp_md = 0;
-    apcs.base_q_idx = (std::uint8_t)in.qindex;
     LambdaAssignCtx lam{};
-    lam.qp_index = (std::uint8_t)in.qindex;
-    lam.me_q_index = (std::uint8_t)in.qindex;
-    av1LambdaAssignMd(apcs, &lam);
+    assignDecisionLambdas(in.qindex, out, &lam);
 
     mdc::FlCtx& fl = s.fl;
     fl.full_lambda_md[0] = lam.full_lambda_md[0];
@@ -3012,6 +3030,176 @@ std::uint32_t chooseBestInterCandidate(const std::uint64_t* fastCosts, std::uint
         }
     }
     return bestIdx;
+}
+
+void interDecisionLambdas(std::int32_t qindex, std::uint32_t* fullLambda0,
+                          std::uint32_t* fullLambda1) {
+    l16_rdo::mode_config::MdCfgOut out{};
+    makeDecisionMdCfgOut(qindex, &out);
+    LambdaAssignCtx lam{};
+    assignDecisionLambdas(qindex, out, &lam);
+    if (fullLambda0 != nullptr) *fullLambda0 = lam.full_lambda_md[0];
+    if (fullLambda1 != nullptr) *fullLambda1 = lam.full_lambda_md[1];
+}
+
+namespace {
+
+// The high-bit-depth prediction + distortion of one trace candidate. The
+// carrier contract mirrors encodeHbd10InterLeaf: 64x64 luma / 32x32 4:2:0
+// chroma, block origin (0, 0), widened bit depth, EIGHTAP_REGULAR (pack 0).
+// The destination planes are the block-local uint16 buffers at stride 64/32.
+bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput& in,
+                          std::uint16_t* predY, std::uint16_t* predU, std::uint16_t* predV,
+                          std::uint64_t* sseOut) {
+    cl::ClPcs pcs{};
+    pcs.aligned_width = 64;
+    pcs.aligned_height = 64;
+    pcs.sb_size = 64;
+    cl::ClEdCtx ed{};
+    ed.bsize = entropy::BLOCK_64X64;
+    ed.bwidth = 64;
+    ed.bheight = 64;
+    ed.bwidth_uv = 32;
+    ed.bheight_uv = 32;
+    ed.sq_size = 64;
+    ed.blk_org_x = 0;
+    ed.blk_org_y = 0;
+    cl::ClBlk blk{};
+    blk.block_mi.mode = (l16_rdo::PredictionMode)c.mode;
+    blk.block_mi.mv[0][0] = (std::int32_t)(std::int16_t)(c.mv[0] & 0xFFFF);
+    blk.block_mi.mv[0][1] = (std::int32_t)(std::int16_t)((c.mv[0] >> 16) & 0xFFFF);
+    blk.block_mi.mv[1][0] = (std::int32_t)(std::int16_t)(c.mv[1] & 0xFFFF);
+    blk.block_mi.mv[1][1] = (std::int32_t)(std::int16_t)((c.mv[1] >> 16) & 0xFFFF);
+    blk.block_mi.ref_frame[0] = (std::uint8_t)c.refFrame[0];
+    blk.block_mi.ref_frame[1] = (std::uint8_t)c.refFrame[1];
+    blk.block_mi.interp_filters = (std::uint32_t)c.interpFilters;
+    blk.block_mi.motion_mode = (std::uint8_t)c.motionMode;
+    blk.numProjRef = c.numProjRef;
+    blk.block_mi.skip = 0;
+    blk.block_mi.tx_depth = 0;
+
+    cl::InterCodingLoopCarrier carrier{};
+    carrier.pcs = &pcs;
+    carrier.ed = &ed;
+    carrier.blk = &blk;
+    carrier.bsize = entropy::BLOCK_64X64;
+    carrier.blk_org_x = 0;
+    carrier.blk_org_y = 0;
+    carrier.bwidth = 64;
+    carrier.bheight = 64;
+    carrier.bwidth_uv = 32;
+    carrier.bheight_uv = 32;
+    carrier.shape = 0;
+    carrier.txb_itr = 0;
+    carrier.coded_area_sb = 64;
+    carrier.coded_area_sb_uv = 16;
+    carrier.is_16bit = 1;
+    carrier.bit_depth = (std::uint8_t)in.bitDepth;
+    carrier.encoder_bit_depth = (std::uint8_t)in.bitDepth;
+    carrier.has_uv = in.monochrome ? 0 : 1;
+    carrier.sb_size = 64;
+    carrier.ref_pic_l0 = reinterpret_cast<const std::uint8_t*>(in.refY);
+    carrier.ref_l0_stride = in.refStrideY;
+    carrier.ref_pic_l1 = nullptr;
+    carrier.ref_l1_stride = 0;
+    carrier.ref_pic_u1 = nullptr;
+    carrier.ref_u1_stride = 0;
+    carrier.ref_pic_v1 = nullptr;
+    carrier.ref_v1_stride = 0;
+    carrier.ref_pic_u = reinterpret_cast<const std::uint8_t*>(in.refU);
+    carrier.ref_u_stride = in.refStrideU;
+    carrier.ref_pic_v = reinterpret_cast<const std::uint8_t*>(in.refV);
+    carrier.ref_v_stride = in.refStrideV;
+    carrier.recon_y = reinterpret_cast<std::uint8_t*>(predY);
+    carrier.recon_y_stride = 64;
+    carrier.recon_u = reinterpret_cast<std::uint8_t*>(predU);
+    carrier.recon_u_stride = 32;
+    carrier.recon_v = reinterpret_cast<std::uint8_t*>(predV);
+    carrier.recon_v_stride = 32;
+    carrier.interPredictionFn = in.interPredictionFn;
+    cl::InterPredictionArgs ia{};
+    cl::buildInterPredictionArgs(carrier, ia);
+    in.interPredictionFn(ed, ia, nullptr, nullptr, nullptr,
+                         reinterpret_cast<std::uint8_t*>(predY), 64,
+                         reinterpret_cast<std::uint8_t*>(predU), 32,
+                         reinterpret_cast<std::uint8_t*>(predV), 32);
+
+    // Distortion on the real uint16 planes: luma SSE on 64x64 plus both 4:2:0
+    // chroma planes on 32x32 (the reference full-loop full_dist sums all
+    // three planes). Element strides, the real-address convention.
+    std::uint64_t sse = 0;
+    for (int r = 0; r < 64; ++r) {
+        for (int cc = 0; cc < 64; ++cc) {
+            const int d = (int)predY[r * 64 + cc] - (int)in.srcY[(std::size_t)r * in.srcStrideY + cc];
+            sse += (std::uint64_t)(d * d);
+        }
+    }
+    if (!in.monochrome) {
+        for (int r = 0; r < 32; ++r) {
+            for (int cc = 0; cc < 32; ++cc) {
+                int d = (int)predU[r * 32 + cc] - (int)in.srcU[(std::size_t)r * in.srcStrideU + cc];
+                sse += (std::uint64_t)(d * d);
+                d = (int)predV[r * 32 + cc] - (int)in.srcV[(std::size_t)r * in.srcStrideV + cc];
+                sse += (std::uint64_t)(d * d);
+            }
+        }
+    }
+    *sseOut = sse;
+    return true;
+}
+
+}  // namespace
+
+std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
+                                      const InterHbdRerankInput& in,
+                                      InterHbdRerankResult* out) {
+    InterHbdRerankResult local{};
+    local.chosenIndex = kInterDecisionMaxCands;
+    local.chosenCost = (std::uint64_t)~0;
+    for (int i = 0; i < (int)kInterDecisionMaxCands; ++i) local.candCost[i] = (std::uint64_t)~0;
+    if (in.srcY == nullptr || in.refY == nullptr || in.interPredictionFn == nullptr ||
+        trace.numCands == 0 || trace.numCands > kInterDecisionMaxCands) {
+        if (out != nullptr) *out = local;
+        return kInterDecisionMaxCands;
+    }
+    if (!in.monochrome &&
+        (in.srcU == nullptr || in.srcV == nullptr || in.refU == nullptr || in.refV == nullptr)) {
+        if (out != nullptr) *out = local;
+        return kInterDecisionMaxCands;
+    }
+
+    std::uint16_t predY[64 * 64];
+    std::uint16_t predU[32 * 32];
+    std::uint16_t predV[32 * 32];
+    std::uint32_t bestIdx = kInterDecisionMaxCands;
+    std::uint64_t bestCost = (std::uint64_t)~0;
+    for (std::uint32_t ci = 0; ci < trace.numCands; ++ci) {
+        const InterDecisionCand& c = trace.cands[ci];
+        // The HBD re-rank evaluates the simple single-reference candidates the
+        // low-delay P cell injects. Compound / inter-intra / warped / OBMC
+        // prediction is not wired into the HBD wall; such candidates keep the
+        // max sentinel and cannot win.
+        if (l16_rdo::isInterCompoundMode((l16_rdo::PredictionMode)c.mode) != 0) continue;
+        if (c.isInterintraUsed != 0 || c.motionMode != 0 || c.numProjRef != 0) continue;
+        std::uint64_t sse = 0;
+        if (!evaluateHbdCandidate(c, in, predY, predU, predV, &sse)) continue;
+        const std::uint64_t cost = (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd,
+                                                         (std::int64_t)c.totalRate,
+                                                         (std::int64_t)sse);
+        local.candHbdSse[ci] = sse;
+        local.candCost[ci] = cost;
+        ++local.evaluated;
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestIdx = ci;
+        }
+    }
+    if (bestIdx != kInterDecisionMaxCands) {
+        local.chosenIndex = bestIdx;
+        local.chosenCost = bestCost;
+    }
+    if (out != nullptr) *out = local;
+    return local.chosenIndex;
 }
 
 void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out) {

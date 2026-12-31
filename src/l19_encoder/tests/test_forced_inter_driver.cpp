@@ -820,3 +820,210 @@ TEST_CASE("P4-6 F0: 4-frame all-intra stream - TU == artifact, per-frame recon =
     }
     CHECK(pos == tu.size());
 }
+
+// ---------------------------------------------------------------------------
+// Steering item 1: the high-bit-depth re-rank of the 64x64 low-delay P
+// decision. chooseInterHbdCandidate re-evaluates the injected candidate set on
+// the real high-bit-depth planes: HBD prediction through the landed inter
+// prediction wall (l19 interPredictAdapter), HBD distortion on the real uint16
+// planes, and the high-bit-depth full lambda (av1LambdaAssignMd
+// full_lambda_md[1]). The 8-bit mechanical front-end (ME / injection) still
+// proposes the MVs, as the pinned reference's ME is an 8-bit search; this is
+// the decision half of the reference's SVT_EFFECTIVE_HBD_MD arm.
+// ---------------------------------------------------------------------------
+namespace {
+
+// q100 inter-frame full_lambda_md[1] measured from interDecisionLambdas(100)
+// (av1LambdaAssignMd's high-bit-depth lambda slot; full_lambda_md[0] is 33847).
+constexpr std::uint32_t kHbdTestLambda = 511088u;
+
+pipeline::InterDecisionCand makeHbdCand(std::int32_t mode, int mvx, int mvy,
+                                        std::uint64_t fastLumaRate, std::uint64_t totalRate) {
+    pipeline::InterDecisionCand c{};
+    c.mode = mode;
+    c.refFrame[0] = 1;   // LAST_FRAME
+    c.refFrame[1] = -1;  // NONE_FRAME (single reference)
+    c.mv[0] = (std::int32_t)((std::uint32_t)(std::uint16_t)(std::int16_t)mvx |
+                             ((std::uint32_t)(std::uint16_t)(std::int16_t)mvy << 16));
+    c.mv[1] = 0;
+    c.predMv[0] = c.mv[0];
+    c.predMv[1] = 0;
+    c.drlIndex = 0;
+    c.candClass = 1;
+    c.fastLumaRate = fastLumaRate;
+    c.fastChromaRate = 0;
+    c.totalRate = totalRate;
+    return c;
+}
+
+// Bordered uint16 reference plane: the w x h payload sits at (pad, pad) and is
+// edge-replicated into the border. Returns the padded buffer and the stride in
+// uint16 elements; the caller points at payload (0, 0) as pad*stride + pad.
+std::vector<std::uint16_t> makePaddedRef(const std::vector<std::uint16_t>& plane, int w, int h,
+                                         int pad, std::uint32_t* stride) {
+    const int sw = w + 2 * pad;
+    *stride = (std::uint32_t)sw;
+    std::vector<std::uint16_t> out((std::size_t)sw * (h + 2 * pad), 0);
+    for (int y = -pad; y < h + pad; ++y) {
+        int sy = y;
+        if (sy < 0) sy = 0;
+        if (sy >= h) sy = h - 1;
+        for (int x = -pad; x < w + pad; ++x) {
+            int sx = x;
+            if (sx < 0) sx = 0;
+            if (sx >= w) sx = w - 1;
+            out[(std::size_t)(y + pad) * sw + (x + pad)] = plane[(std::size_t)sy * w + sx];
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("HBD re-rank: zero-MV candidate is an exact reference copy on real uint16 planes") {
+    std::vector<std::uint16_t> src(64 * 64), ref(64 * 64);
+    for (int r = 0; r < 64; ++r) {
+        for (int c = 0; c < 64; ++c) {
+            src[(std::size_t)r * 64 + c] = (std::uint16_t)((r * 13 + c * 7 + 100) & 1023);
+            ref[(std::size_t)r * 64 + c] = src[(std::size_t)r * 64 + c];
+        }
+    }
+    std::uint32_t refStride = 0;
+    const std::vector<std::uint16_t> pad = makePaddedRef(ref, 64, 64, 16, &refStride);
+    const std::uint16_t* refY = pad.data() + (std::size_t)16 * refStride + 16;
+
+    pipeline::InterDecisionTrace tr{};
+    tr.numCands = 1;
+    tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+    pipeline::InterHbdRerankInput in{};
+    in.srcY = src.data();
+    in.srcStrideY = 64;
+    in.refY = refY;
+    in.refStrideY = refStride;
+    in.fullLambdaHbd = kHbdTestLambda;
+    in.bitDepth = 10;
+    in.monochrome = true;
+    in.interPredictionFn = &l19_encoder::interPredictAdapter;
+    pipeline::InterHbdRerankResult rr{};
+    const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+    REQUIRE(chosen == 0u);
+    CHECK(rr.evaluated == 1u);
+    CHECK(rr.candHbdSse[0] == 0u);
+    const std::uint64_t wantCost =
+        (std::uint64_t)RDCOST((std::int64_t)in.fullLambdaHbd, 2000, 0);
+    CHECK(rr.candCost[0] == wantCost);
+}
+
+TEST_CASE("HBD re-rank: selects on the real high-bit-depth planes, not the 8-bit downshift") {
+    for (int bitDepth : {10, 12}) {
+        const int shift = bitDepth - 8;
+        const std::uint16_t base = (std::uint16_t)(128 << shift);
+        std::vector<std::uint16_t> ref(64 * 64), src(64 * 64);
+        for (int r = 0; r < 64; ++r) {
+            for (int c = 0; c < 64; ++c) {
+                // The 8-bit downshift (>> shift) of every pixel is a flat 128:
+                // the 8-bit decision sees no signal at all. The low bits differ
+                // per column and are the only signal the HBD decision can use.
+                ref[(std::size_t)r * 64 + c] = (std::uint16_t)(base + ((r + c) & 3));
+            }
+        }
+        for (int r = 0; r < 64; ++r) {
+            for (int c = 0; c < 64; ++c) {
+                const int sc = c + 1 < 64 ? c + 1 : 63;
+                src[(std::size_t)r * 64 + c] = ref[(std::size_t)r * 64 + sc];
+            }
+        }
+        std::uint32_t refStride = 0;
+        const std::vector<std::uint16_t> pad = makePaddedRef(ref, 64, 64, 16, &refStride);
+        const std::uint16_t* refY = pad.data() + (std::size_t)16 * refStride + 16;
+
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 2;
+        tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+        tr.cands[1] = makeHbdCand(15 /* NEWMV */, 8 /* +1 pixel, q3 */, 0, 1000, 2000);
+        pipeline::InterHbdRerankInput in{};
+        in.srcY = src.data();
+        in.srcStrideY = 64;
+        in.refY = refY;
+        in.refStrideY = refStride;
+        in.fullLambdaHbd = kHbdTestLambda;
+        in.bitDepth = bitDepth;
+        in.monochrome = true;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        pipeline::InterHbdRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+        CAPTURE(bitDepth);
+        CHECK(rr.evaluated == 2u);
+        CHECK(rr.candHbdSse[0] > 0u);
+        CHECK(rr.candHbdSse[1] == 0u);
+        CHECK(chosen == 1u);
+        CHECK(rr.chosenIndex == 1u);
+        CHECK(rr.chosenCost == rr.candCost[1]);
+    }
+}
+
+TEST_CASE("HBD re-rank: chroma planes take part in the high-bit-depth cost") {
+    // Luma is flat and identical in source and reference, so the luma SSE is
+    // zero for both candidates; only the U/V planes distinguish them. An 8-bit
+    // downshift of the chroma is a flat 128, so only the real HBD chroma
+    // prediction and distortion can pick candidate 1.
+    std::vector<std::uint16_t> srcY(64 * 64, 512), refYv(64 * 64, 512);
+    std::vector<std::uint16_t> refU(32 * 32), refV(32 * 32), srcU(32 * 32), srcV(32 * 32);
+    for (int r = 0; r < 32; ++r) {
+        for (int c = 0; c < 32; ++c) {
+            refU[(std::size_t)r * 32 + c] = (std::uint16_t)(512 + ((r + c) & 3));
+            refV[(std::size_t)r * 32 + c] = (std::uint16_t)(512 + ((r * 3 + c) & 3));
+        }
+    }
+    for (int r = 0; r < 32; ++r) {
+        for (int c = 0; c < 32; ++c) {
+            const int sc = c + 1 < 32 ? c + 1 : 31;
+            srcU[(std::size_t)r * 32 + c] = refU[(std::size_t)r * 32 + sc];
+            srcV[(std::size_t)r * 32 + c] = refV[(std::size_t)r * 32 + sc];
+        }
+    }
+    std::uint32_t strideY = 0, strideC = 0;
+    const std::vector<std::uint16_t> padY = makePaddedRef(refYv, 64, 64, 16, &strideY);
+    const std::vector<std::uint16_t> padU = makePaddedRef(refU, 32, 32, 16, &strideC);
+    const std::vector<std::uint16_t> padV = makePaddedRef(refV, 32, 32, 16, &strideC);
+    const std::uint16_t* refY = padY.data() + (std::size_t)16 * strideY + 16;
+    const std::uint16_t* refUc = padU.data() + (std::size_t)16 * strideC + 16;
+    const std::uint16_t* refVc = padV.data() + (std::size_t)16 * strideC + 16;
+
+    pipeline::InterDecisionTrace tr{};
+    tr.numCands = 2;
+    tr.cands[0] = makeHbdCand(13 /* NEARESTMV */, 0, 0, 1000, 2000);
+    // +2 luma pixels (q3 16) = +1 chroma pixel in 4:2:0.
+    tr.cands[1] = makeHbdCand(15 /* NEWMV */, 16, 0, 1000, 2000);
+    pipeline::InterHbdRerankInput in{};
+    in.srcY = srcY.data();
+    in.srcStrideY = 64;
+    in.srcU = srcU.data();
+    in.srcStrideU = 32;
+    in.srcV = srcV.data();
+    in.srcStrideV = 32;
+    in.refY = refY;
+    in.refStrideY = strideY;
+    in.refU = refUc;
+    in.refStrideU = strideC;
+    in.refV = refVc;
+    in.refStrideV = strideC;
+    in.fullLambdaHbd = kHbdTestLambda;
+    in.bitDepth = 10;
+    in.monochrome = false;
+    in.interPredictionFn = &l19_encoder::interPredictAdapter;
+    pipeline::InterHbdRerankResult rr{};
+    const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+    CHECK(rr.evaluated == 2u);
+    CHECK(rr.candHbdSse[0] > 0u);
+    CHECK(rr.candHbdSse[1] == 0u);
+    CHECK(chosen == 1u);
+}
+
+TEST_CASE("interDecisionLambdas: the high-bit-depth decision lambda is full_lambda_md[1]") {
+    std::uint32_t l0 = 0, l1 = 0;
+    pipeline::interDecisionLambdas(100, &l0, &l1);
+    CHECK(l0 == 33847u);
+    CHECK(l1 == kHbdTestLambda);
+    pipeline::interDecisionLambdas(0, nullptr, nullptr);  // null outputs are allowed
+}
