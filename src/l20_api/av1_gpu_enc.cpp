@@ -881,7 +881,8 @@ static bool keyframeCdef10(Av1GpuEnc* enc, std::uint16_t* y, std::uint16_t* u,
     std::int32_t strength[2] = {0, 0};
     if (!pipeline::applyCdefToRecon10(y, cdefU, cdefV, enc->cfg.width, enc->cfg.height,
                                       enc->cfg.width, chroma444 ? enc->cfg.width : enc->cfg.width / 2,
-                                      enc->effQ, strength, monochrome, chroma444, chroma422))
+                                      enc->effQ, strength, monochrome, chroma444, chroma422,
+                                      enc->cfg.bit_depth))
         return false;
     enc->cdefStrength[0] = strength[0];
     enc->cdefStrength[1] = strength[1];
@@ -1619,9 +1620,9 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "12-bit low-delay P is not wired yet";
             return nullptr;
         }
-        if (cfg->cdef || cfg->restoration) {
+        if (cfg->restoration) {
             createError() =
-                "12-bit CDEF/restoration are not wired yet (12-bit keyframes: deblock only)";
+                "12-bit restoration is not wired yet (12-bit keyframes: deblock and CDEF only)";
             return nullptr;
         }
     }

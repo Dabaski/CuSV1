@@ -162,7 +162,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
 bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, int width,
                         int height, int yStride, int cStride, int qindex,
                         std::int32_t strengthOut[2], bool monochrome, bool chroma444,
-                        bool chroma422) {
+                        bool chroma422, int bitDepth) {
     if (y == nullptr || strengthOut == nullptr) return false;
     if (!monochrome && (u == nullptr || v == nullptr)) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
@@ -172,7 +172,7 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
 
     l10_filters::cdef_driver::PickQpParams pq{};
     pq.baseQIdx = qindex;
-    pq.bitDepth = 10;
+    pq.bitDepth = bitDepth;
     pq.isKeyFrame = true;
     pq.intraOnly = true;
     pq.isScreenContent = false;
@@ -239,7 +239,7 @@ bool applyCdefToRecon10(std::uint16_t* y, std::uint16_t* u, std::uint16_t* v, in
     ctx.useReferenceCdefFs = false;
     ctx.useQpStrength = true;
     ctx.sbSize = 64;
-    ctx.encoderBitDepth = 10;
+    ctx.encoderBitDepth = bitDepth;
     ctx.is16bit = true;
     ctx.numPlanes = monochrome ?
 1 : 3;

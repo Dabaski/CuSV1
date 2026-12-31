@@ -4012,18 +4012,30 @@ TEST_CASE("Checkpoint 1: 12-bit 4:4:4 and 4:2:2 keyframes") {
             REQUIRE(readFile(rec.string(), &filt));
             REQUIRE(filt.size() == base.size());
             CHECK(filt != base);
+            // 12-bit CDEF and the deblock+CDEF chain: accepted, recon differs
+            // from the unfiltered recon.
+            for (int chain = 0; chain < 2; ++chain) {
+                std::filesystem::remove(out);
+                std::filesystem::remove(rec);
+                std::vector<std::string> cargs = {"av1_gpu_cli", "-i", in.string(),
+                                                  "-o", out.string(), "--qp", "100",
+                                                  "--recon", rec.string(), "--cdef"};
+                if (chain == 1) cargs.push_back("--deblock");
+                REQUIRE_EQ(runCli(cargs), 0);
+                std::vector<std::uint8_t> cf;
+                REQUIRE(readFile(rec.string(), &cf));
+                REQUIRE(cf.size() == base.size());
+                CHECK(cf != base);
+            }
         }
     }
     {
-        // Refusals: 12-bit low-delay P, 12-bit CDEF and 12-bit restoration.
+        // Refusals: 12-bit low-delay P and 12-bit restoration.
         writeFile(in.string(), make444(64, 64, 2, nullptr));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
                          "--gop", "4"}),
                  4);
         writeFile(in.string(), make422(64, 64, 1, nullptr));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
-                         "--cdef"}),
-                 4);
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
                          "--restoration"}),
                  4);
