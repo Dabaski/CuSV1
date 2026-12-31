@@ -50,7 +50,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-30 update: the 10-bit and 12-bit restoration search now runs on the real bit-depth planes. The pinned reference's normal build has CONFIG_ENABLE_HIGH_BIT_DEPTH=1, so the port now wires the highbd branches the earlier slices had left unwired: getPixelProjError dispatches to highbdPixelProjError, searchWienerSeg computes highbd Wiener statistics (computeStatsHighbd with the live bit-depth divider), searchSgrprojSeg offsets uint16 planes in element units, the drive threads a highbd SSE walker (driveSsePartHighbd) and the highbd convolve wall into trial filtering, and restorationDriveFrameHighbd runs a full highbd search (restorationSearchFrameHbd) instead of downshifting to an 8-bit drive. The named 8-bit-downshifted restoration-search limitation is removed for 10/12-bit; the 8-bit drive is unchanged.
 2026-12-31 update: low-delay P on 4:2:0/mono (10-bit and 12-bit) now re-ranks the injected inter candidates on the real high-bit-depth planes: chooseInterHbdCandidate re-predicts each simple single-reference candidate through the HBD prediction wall on real uint16 source/reference planes, measures luma+chroma HBD SSE and selects with RDCOST(full_lambda_md[1], 8-bit full-RD total rate, hbdSse); the winner drives the HBD inter leaf. The full-RD stage and the ME/injection front-end remain 8-bit (named deviation; the full HBD full-RD decision remains open). FFmpeg/libdav1d and libaom-av1 decode every probed 10/12-bit 4:2:0/mono P stream to the exact encoder recon; old-vs-new streams differ on 10-bit checker and all 12-bit cases.
 2026-12-31 update (slice 2): for lossy low-delay P (qindex > 0) on 4:2:0/mono, chooseInterHbdCandidate now scores each candidate on the real high-bit-depth fixed-emission chain: HBD forward transform (TX_64X64 luma in the 32x32 token domain, TX_32X32 chroma), quantizeFpHb with buildQuantTablesBd(qindex, bitDepth), inverse transform on the prediction (reconstruction SSE over luma and chroma), and the txbEstimateCoeffBits coefficient-bit estimate over the default inter rate tables (rate = fastLumaRate + luma/chroma coefficient bits), with cost RDCOST(full_lambda_md[1], rate, reconSse). Lossless qindex == 0 keeps the slice-1 prediction-SSE scoring and the 8-bit full-RD total rate. The candidate set and its trace still come from the 8-bit ME/injection/full-RD front-end, and the HBD scoring uses the fixed emission TX (no TX-mode search; named deviation). All probed 10/12-bit 4:2:0/mono lossy P streams decode to the exact encoder recon; slice-1-vs-slice-2 streams differ on 10-bit 128x128 checker full-chain and all five probed 12-bit cases.
-2026-12-31 latest measured: full Release CTest 25/25 in 267.77 s; full Debug ASan CTest 25/25 in 1071.02 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 38/38 cases, 145,252 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
+2026-12-31 update (steering item 3, slice 1): the zero-MV LAST leaf for 4:4:4/4:2:2 low-delay P is replaced by a searched P leaf for 8-bit and HBD (10/12-bit). The l19 inter prediction adapter now predicts chroma at the format's real subsampling (4:4:4 0/0, 4:2:2 1/0, 4:2:0 1/1 unchanged), and both 4:4:4/4:2:2 emitters (encodeFrameInterZeroMvChromaQ / encodeFrameInterZeroMvChromaHbd10Q) take an optional searched ClBlk + prediction callback: they predict at the searched mode/MV on the real 4:4:4/4:2:2 planes and emit the searched inter leaf symbols (mode, MV, predmv, DRL) with the residual chain unchanged. The low-delay P driver runs the real 64x64 inter decision (decideInterBlock64) for 8-bit on the real luma tile plus a 4:2:0 chroma proxy downsampled from the real 4:4:4/4:2:2 chroma, and for HBD on an 8-bit downshifted luma + proxy decision, then emits the searched leaf with real-format prediction/residual; restoration pass-2 uses the stored searched decisions. NAMED DEVIATION: the decision's chroma geometry (and HBD's decision bit depth) remains a 4:2:0/8-bit proxy; prediction and residual coding use the real formats at the searched MV.
+2026-12-31 latest measured: full Release CTest 25/25 in 269.99 s; full Debug ASan CTest 25/25 in 1091.29 s; FATE PASS 32 / FAIL 0; full l19 encoder suite 40/40 cases, 186,214 assertions; `av1_cli_tests` 74/74 cases, 951,267 assertions (last recorded); bounded size-matrix probe 13,680 decoder-verified cases, 0 failures.
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -2106,3 +2107,75 @@ lossless `qindex == 0` keeps prediction-SSE scoring.
   scoring chain into the heap `HbdRerankScratch` (~75 KB) fixed the crash;
   the focused and full l19 suites, GATE and FATE were re-run on the fixed
   code and the full CTest gates below are from the fixed code.
+
+## Searched 4:4:4/4:2:2 low-delay P leaf (steering item 3, slice 1) (2026-12-31)
+
+The 4:4:4/4:2:2 low-delay P leaf was a simplified zero-MV LAST leaf
+(`encodeFrameInterZeroMvChromaQ` / `encodeFrameInterZeroMvChromaHbd10Q`). This
+slice replaces it with a searched P leaf for 8-bit and HBD (10/12-bit):
+
+- `src/l19_encoder/inter_prediction_adapter.cpp`: the simple single-reference
+  chroma arm now uses `a.subsampling_x/y` and `ROUND_UV(origin) >> ssX/ssY`
+  instead of the hardcoded 4:2:0 (1,1). Supported subsampling is 4:2:0 (1,1,
+  unchanged), 4:2:2 (1,0) and 4:4:4 (0,0); the existing legacy a3 arm is
+  unchanged. The prediction unit test pins luma + both chroma planes for
+  4:4:4 (+1 luma px MV) and 4:2:2 (+2 luma px MV = +1 chroma px).
+- `src/l6_pipeline/pipeline.h/.cpp`: `predictInterSearchedChroma` builds the
+  searched 64x64 4:4:4/4:2:2 prediction through the prediction wall
+  (subsampling, ref/recon strides, HBD is16bit and bit depth).
+  `encodeFrameInterZeroMvChromaQ` gains trailing
+  `searchedDecision` + `interPredictionFn`; `encodeFrameInterZeroMvChromaHbd10Q`
+  gains the same plus explicit reference plane strides (element units) so the
+  driver can pass padded uint16 references. When searched, both emit the
+  searched mode/MV/predmv/DRL symbols and the residual chain (lossless WHT or
+  TX_64X64/TX_32X32 DCT_DCT chroma TUs, restoration block) is unchanged. Zero-MV
+  callers keep the old path byte-identical.
+- `src/l19_encoder/forced_inter_driver.cpp`:
+  - 8-bit 4:4:4/4:2:2 P: build a 4:2:0 chroma proxy (2x2 average for 4:4:4, 1x2
+    vertical average for 4:2:2) from the real chroma, run
+    `decideInterBlock64` on the real luma tile + proxy chroma, and emit the
+    searched leaf on the real 4:4:4/4:2:2 planes at the decided mode/MV.
+  - 10/12-bit 4:4:4/4:2:2 P: build 8-bit downshifted luma + proxy chroma
+    planes, run `decideInterBlock64`, build padded real uint16 reference planes
+    (kF1Border), and emit the searched HBD leaf with real-format HBD prediction
+    and residual at the decided mode/MV.
+  - restoration pass-2 re-emits from the stored `tileDecisions` through the
+    searched emitter instead of the zero-MV one.
+- Tests (`src/l19_encoder/tests/test_forced_inter_driver.cpp`):
+  "4:4:4/4:2:2 inter prediction: searched MV predicts luma and chroma at real
+  subsampling" and "4:4:4/4:2:2 searched inter leaf: searched-MV prediction and
+  lossless residual" (searched NEWMV prediction equals the source on luma and
+  both chroma planes, lossless residual zero, recon == source).
+
+NAMED DEVIATION (remaining for item 3): the searched decision still uses the
+4:2:0-proxy chroma geometry (8-bit) and an 8-bit downshifted decision (HBD);
+the chroma distortion/rate inside the decision are proxy values, not
+full-resolution 4:4:4/4:2:2. Prediction, symbols and residual coding use the
+real chroma format and the searched mode/MV. A full-resolution 4:4:4/4:2:2
+decision geometry (and HBD re-rank for those formats) remains open.
+
+- RED: the adapter test failed on the pre-implementation adapter with 8,155 of
+  20,480 assertions failing for 4:4:4 chroma (`CHECK( recU.at(c,r) == pat(...) )`
+  values 46 == 49 etc.), because the chroma arm hardcoded 4:2:0 subsampling.
+  Log: `build/n2_ref_probe/red_chroma_pred.log`.
+- GREEN:
+  - Focused l19 tests: 2 cases / 40,962 assertions; full l19 suite 40/40 cases,
+    186,214 assertions (`build/n2_ref_probe/l19_after_chroma_search.log`).
+  - `probe_ldp_chroma_search.py` (zero-MV slice-1 CLI vs searched CLI): 12 cases
+    (8-bit 4:4:4/4:2:2 lossless, lossy, full filter chain, 128x128 and 192x128
+    3x2; 10-bit and 12-bit 4:4:4/4:2:2); all old and new streams decode to their
+    own encoder recon with FFmpeg/libdav1d, and all 12 streams differ
+    old-vs-new, proving the searched leaf changed the decisions.
+  - `probe_ldp_hbd_chroma.py` ALL_OK and `probe_12bit_ldp.py` ALL_OK;
+    `probe_ldp_chroma_search.py` ALL_OK.
+  - CLI test "Checkpoint 1: low-delay P 4:4:4 and 4:2:2 (8-bit and 10-bit)"
+    passed 1 case / 188 assertions.
+  - Full Release CTest 25/25 in 269.99 s; full Debug ASan CTest 25/25 in
+    1091.29 s; GATE unchanged (920,796 B / 442 lines, SHA-256
+    6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C);
+    FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_chroma_pred.log`,
+  `build/n2_ref_probe/green_chroma_search_tests.log`,
+  `build/n2_ref_probe/l19_after_chroma_search.log`,
+  `build/n2_ref_probe/probe_ldp_chroma_search.log`,
+  `build/n2_ref_probe/probe_ldp_chroma_after_search.log`.

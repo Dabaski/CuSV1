@@ -587,12 +587,18 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                     nullptr);                                // pack2d
             }
         } else {
-            assert(a.subsampling_x == 1 && a.subsampling_y == 1);      // 4:2:0 only in M1
+            // 4:2:0 (ss 1,1), 4:2:2 (ss 1,0) and 4:4:4 (ss 0,0) chroma prediction:
+            // the tested subsampling scales the chroma MV and places the chroma
+            // origin (ROUND_UV(origin) >> ssX/ssY). The 4:2:0 contract is
+            // unchanged; 4:2:2/4:4:4 are the searched low-delay P chroma formats.
+            const std::uint8_t ssX = a.subsampling_x != 0 ? 1 : 0;
+            const std::uint8_t ssY = a.subsampling_y != 0 ? 1 : 0;
+            assert((ssX == 1 && ssY == 1) || (ssX == 1 && ssY == 0) || (ssX == 0 && ssY == 0));
             assert(a.ref_pic_u != nullptr && a.ref_pic_v != nullptr);  // never predict chroma from luma
-            const std::int16_t cx =
-                static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> 1);
-            const std::int16_t cy =
-                static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> 1);
+            const std::int16_t cx = static_cast<std::int16_t>(
+                inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> ssX);
+            const std::int16_t cy = static_cast<std::int16_t>(
+                inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> ssY);
             const std::uint8_t intrabc = static_cast<std::uint8_t>(a.blk->block_mi.use_intrabc ? 1 : 0);
             if (recon_u != nullptr) {
                 std::uint8_t* const dst_u =
@@ -601,8 +607,8 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                     a.super_block_size, a.ref_pic_u, nullptr, dst_u, cy, cx, mv, &sf, &cp, interpFilters, nullptr,
                     nullptr, a.frame_width, a.frame_height, blkWuv, blkHuv, (int)a.bsize, a.mb_to_left_edge,
                     a.mb_to_right_edge, a.mb_to_top_edge, a.mb_to_bottom_edge, (std::int32_t)a.ref_u_stride,
-                    (std::int32_t)recon_u_stride, 1 /* Cb */, 1, 1, a.encoder_bit_depth, intrabc, 0, a.is_16bit, false,
-                    nullptr, nullptr);
+                    (std::int32_t)recon_u_stride, 1 /* Cb */, ssY, ssX, a.encoder_bit_depth, intrabc, 0,
+                    a.is_16bit, false, nullptr, nullptr);
             }
             if (recon_v != nullptr) {
                 std::uint8_t* const dst_v =
@@ -611,8 +617,8 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                     a.super_block_size, a.ref_pic_v, nullptr, dst_v, cy, cx, mv, &sf, &cp, interpFilters, nullptr,
                     nullptr, a.frame_width, a.frame_height, blkWuv, blkHuv, (int)a.bsize, a.mb_to_left_edge,
                     a.mb_to_right_edge, a.mb_to_top_edge, a.mb_to_bottom_edge, (std::int32_t)a.ref_v_stride,
-                    (std::int32_t)recon_v_stride, 2 /* Cr */, 1, 1, a.encoder_bit_depth, intrabc, 0, a.is_16bit, false,
-                    nullptr, nullptr);
+                    (std::int32_t)recon_v_stride, 2 /* Cr */, ssY, ssX, a.encoder_bit_depth, intrabc, 0,
+                    a.is_16bit, false, nullptr, nullptr);
             }
         }
     }

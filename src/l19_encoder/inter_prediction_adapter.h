@@ -34,13 +34,15 @@ namespace l19_encoder {
 // CHROMA CONTRACT (a3c4): two arms selected before any l17 call. The legacy arm
 // serves pre-a3c direct callers only (args zero-initialized: subsampling 0/0 AND
 // both U/V refs null) and keeps the a3 dispatch (ref_pic_l0 at the luma origin,
-// a3 constants). The new 4:2:0 arm requires ss=(1,1) and BOTH U/V refs non-null
-// (assert; never silently predict chroma from luma), and dispatches per plane:
-// dst = recon_u/v + cx + cy*stride with cx/cy = ROUND_UV(blk_org_x/y) >> 1;
-// preY/preX = cy/cx; per-plane refs/strides; UV dims from ed.bwidth_uv/ed.bheight_uv;
-// luma frame dims; true mb edges; plane 1/2; ss 1,1. The driver fill always sets
-// ss=1,1, so a missing U/V ref trips the assert instead of falling back to luma.
-// Compound/warp/masked arms and the 4:4:4 carrier source remain named deferrals.
+// a3 constants). The searched arm requires BOTH U/V refs non-null (assert; never
+// silently predict chroma from luma), accepts 4:2:0 ss=(1,1), 4:2:2 ss=(1,0) and
+// 4:4:4 ss=(0,0), and dispatches per plane: dst = recon_u/v + cx + cy*stride
+// with cx/cy = ROUND_UV(blk_org_x/y) >> ssX/ssY; preY/preX = cy/cx; per-plane
+// refs/strides; UV dims from ed.bwidth_uv/ed.bheight_uv; luma frame dims; true
+// mb edges; plane 1/2; ssY/ssX from the args. The 4:2:0 driver fill keeps
+// ss=1,1. Compound/warp/masked arms and a 4:4:4 carrier source through the l17
+// dispatcher remain named deferrals; the searched 4:4:4/4:2:2 low-delay P leaf
+// calls this adapter's simple path directly.
 void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          const pipeline::cl::InterPredictionArgs& a,
                          pipeline::cl::NeighborArrayUnit* ep_luma_recon_na,

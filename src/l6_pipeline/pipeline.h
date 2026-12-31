@@ -514,7 +514,11 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // symbol for the restoration pass-2 emission. The caller restores the carried
 // inter CDFs and passes the tile's carried luma CDF; this function begins and
 // ends the inter CDF frame around the tile. Returns without writing on
-// plane-shape mismatches.
+// plane-shape mismatches. Steering item 3: when searchedDecision is non-null
+// and interPredictionFn is set, the zero-MV reference copy is replaced by the
+// searched mode/MV prediction through the wall with the real 4:4:4/4:2:2
+// subsampling, and the searched leaf symbols (mode, MV, predmv, DRL) are
+// written; the residual chain is unchanged.
 void encodeFrameInterZeroMvChromaQ(
     const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
     const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
@@ -524,7 +528,9 @@ void encodeFrameInterZeroMvChromaQ(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst = nullptr);
+    const KeyframeRestorationState* rst = nullptr,
+    const cl::ClBlk* searchedDecision = nullptr,
+    cl::InterPredictionFn interPredictionFn = nullptr);
 
 // Checkpoint 1: 10-bit (HBD) twin of encodeFrameInterZeroMvChromaQ for one
 // 64x64 tile at 4:4:4 / 4:2:2. Planes are contiguous uint16 samples: luma
@@ -532,6 +538,11 @@ void encodeFrameInterZeroMvChromaQ(
 // WHT residual TUs; qindex != 0 codes TX_64X64 luma (compacted token domain)
 // and TX_32X32 chroma TUs. The optional rst state emits the tile restoration
 // block for pass-2 emission. Returns without writing on shape mismatch.
+// Steering item 3: when searchedDecision is non-null and interPredictionFn is
+// set, the zero-MV copy is replaced by searched mode/MV prediction through the
+// HBD wall with the real subsampling and explicit reference plane strides
+// (refStrideY/U/V in uint16 elements; 0 selects the flat 64/uvW layout), and
+// the searched leaf symbols are written; the residual chain is unchanged.
 void encodeFrameInterZeroMvChromaHbd10Q(
     const std::uint16_t* srcY, const std::uint16_t* srcU, const std::uint16_t* srcV,
     const std::uint16_t* refY, const std::uint16_t* refU, const std::uint16_t* refV,
@@ -539,7 +550,11 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10);
+    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10,
+    const cl::ClBlk* searchedDecision = nullptr,
+    cl::InterPredictionFn interPredictionFn = nullptr,
+    std::uint32_t refStrideY = 64, std::uint32_t refStrideU = 0,
+    std::uint32_t refStrideV = 0);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

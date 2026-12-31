@@ -5300,6 +5300,70 @@ naV : naU;
     return true;
 }
 
+namespace {
+
+// Searched 4:4:4 / 4:2:2 inter prediction through the l19 prediction wall:
+// block origin (0,0), luma 64x64, chroma 64x64 (4:4:4) or 32x64 (4:2:2),
+// single reference LAST at the searched MV with the format's real subsampling.
+bool predictInterSearchedChroma(
+    const cl::ClBlk& decision, cl::InterPredictionFn fn,
+    const std::uint8_t* refY, std::uint32_t refStrideY,
+    const std::uint8_t* refU, std::uint32_t refStrideU,
+    const std::uint8_t* refV, std::uint32_t refStrideV,
+    std::uint8_t* reconY, std::uint32_t reconStrideY,
+    std::uint8_t* reconU, std::uint32_t reconStrideU,
+    std::uint8_t* reconV, std::uint32_t reconStrideV,
+    int chroma444, int chroma422, int bitDepth, int is16bit) {
+    if (fn == nullptr) return false;
+    cl::ClEdCtx ed{};
+    ed.bsize = entropy::BLOCK_64X64;
+    ed.bwidth = 64;
+    ed.bheight = 64;
+    ed.bwidth_uv = static_cast<std::uint16_t>(chroma444 ? 64 : 32);
+    ed.bheight_uv = static_cast<std::uint16_t>((chroma444 || chroma422) ? 64 : 32);
+    ed.sq_size = 64;
+    ed.blk_org_x = 0;
+    ed.blk_org_y = 0;
+    cl::ClBlk blk = decision;
+    blk.block_mi.skip = 0;
+    blk.block_mi.tx_depth = 0;
+    cl::InterPredictionArgs ia{};
+    ia.blk = &blk;
+    ia.bsize = entropy::BLOCK_64X64;
+    ia.shape = 0;
+    ia.blk_org_x = 0;
+    ia.blk_org_y = 0;
+    ia.component_mask = cl::kPictureBufferDescFullMask;
+    ia.encoder_bit_depth = static_cast<std::uint8_t>(bitDepth);
+    ia.is_16bit = static_cast<std::uint8_t>(is16bit ? 1 : 0);
+    ia.ref_pic_l0 = refY;
+    ia.ref_l0_stride = refStrideY;
+    ia.ref_pic_l1 = nullptr;
+    ia.ref_l1_stride = 0;
+    ia.ref_pic_u = refU;
+    ia.ref_u_stride = refStrideU;
+    ia.ref_pic_v = refV;
+    ia.ref_v_stride = refStrideV;
+    ia.ref_pic_u1 = nullptr;
+    ia.ref_u1_stride = 0;
+    ia.ref_pic_v1 = nullptr;
+    ia.ref_v1_stride = 0;
+    ia.frame_width = 64;
+    ia.frame_height = 64;
+    ia.super_block_size = 64;
+    ia.mb_to_left_edge = 0;
+    ia.mb_to_right_edge = 0;
+    ia.mb_to_top_edge = 0;
+    ia.mb_to_bottom_edge = 0;
+    ia.subsampling_x = static_cast<std::uint8_t>(chroma444 ? 0 : 1);
+    ia.subsampling_y = static_cast<std::uint8_t>((chroma444 || chroma422) ? 0 : 1);
+    fn(ed, ia, nullptr, nullptr, nullptr, reconY, reconStrideY, reconU, reconStrideU, reconV,
+       reconStrideV);
+    return true;
+}
+
+}  // namespace
+
 void encodeFrameInterZeroMvChromaQ(
     const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
     const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
@@ -5309,7 +5373,8 @@ void encodeFrameInterZeroMvChromaQ(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst) {
+    const KeyframeRestorationState* rst, const cl::ClBlk* searchedDecision,
+    cl::InterPredictionFn interPredictionFn) {
     if (w == nullptr || fc == nullptr) return;
     if (srcY.width() != 64 || srcY.height() != 64) return;
     const int cw = chroma444 ? 64 : 32;
@@ -5331,15 +5396,28 @@ void encodeFrameInterZeroMvChromaQ(
     entropy::odEcEncReset(&w->ec);
     w->allow_update_cdf = 1;
     w->pos = 0;
-    // Zero-MV single-reference LAST prediction: the reference tile is copied
-    // into the reconstruction planes; the residual then adds the source.
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x) reconY.at(x, y) = refY.at(x, y);
-    for (int y = 0; y < ch; ++y)
-        for (int x = 0; x < cw; ++x) {
-            reconU.at(x, y) = refU.at(x, y);
-            reconV.at(x, y) = refV.at(x, y);
-        }
+    const bool searched = searchedDecision != nullptr && interPredictionFn != nullptr;
+    if (searched) {
+        if (!predictInterSearchedChroma(
+                *searchedDecision, interPredictionFn, &refY.at(0, 0),
+                static_cast<std::uint32_t>(refY.stride()), &refU.at(0, 0),
+                static_cast<std::uint32_t>(refU.stride()), &refV.at(0, 0),
+                static_cast<std::uint32_t>(refV.stride()), &reconY.at(0, 0),
+                static_cast<std::uint32_t>(reconY.stride()), &reconU.at(0, 0),
+                static_cast<std::uint32_t>(reconU.stride()), &reconV.at(0, 0),
+                static_cast<std::uint32_t>(reconV.stride()), chroma444, chroma422, 8, 0))
+            return;
+    } else {
+        // Zero-MV single-reference LAST prediction: the reference tile is copied
+        // into the reconstruction planes; the residual then adds the source.
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) reconY.at(x, y) = refY.at(x, y);
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                reconU.at(x, y) = refU.at(x, y);
+                reconV.at(x, y) = refV.at(x, y);
+            }
+    }
     if (rst != nullptr) {
         emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
                                   static_cast<int>(entropy::BLOCK_64X64),
@@ -5349,7 +5427,16 @@ void encodeFrameInterZeroMvChromaQ(
     // [is_inter=1][single ref LAST][NEARESTMV] block; use the searched form
     // with the zero-MV carrier so the bitstream matches the low-delay P path's
     // TX_MODE_SELECT leaf plan.
-    writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+    if (searched) {
+        writeSearchedInterLeafSymbols(
+            w, fc, static_cast<int>(searchedDecision->block_mi.mode),
+            searchedDecision->block_mi.mv[0][0], searchedDecision->block_mi.mv[0][1],
+            static_cast<std::int32_t>(searchedDecision->predmv[0].x),
+            static_cast<std::int32_t>(searchedDecision->predmv[0].y),
+            searchedDecision->drl_index, 1, 0);
+    } else {
+        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+    }
     if (qindex != 0)
         writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
     std::int16_t lscan[1024], scan4[16];
@@ -5452,7 +5539,9 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     std::int32_t qindex, entropy::AomWriter* w, entropy::EcFrameContext* fc,
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
-    const KeyframeRestorationState* rst, int bitDepth) {
+    const KeyframeRestorationState* rst, int bitDepth,
+    const cl::ClBlk* searchedDecision, cl::InterPredictionFn interPredictionFn,
+    std::uint32_t refStrideY, std::uint32_t refStrideU, std::uint32_t refStrideV) {
     if (w == nullptr || fc == nullptr || srcY == nullptr || refY == nullptr ||
         reconY == nullptr)
         return;
@@ -5464,24 +5553,50 @@ void encodeFrameInterZeroMvChromaHbd10Q(
         return;
     const int bd = bitDepth;
     const int uvW = cw, uvH = ch;
+    const std::uint32_t rSY = refStrideY != 0 ? refStrideY : 64u;
+    const std::uint32_t rSU = refStrideU != 0 ? refStrideU : static_cast<std::uint32_t>(uvW);
+    const std::uint32_t rSV = refStrideV != 0 ? refStrideV : static_cast<std::uint32_t>(uvW);
+    const bool searched = searchedDecision != nullptr && interPredictionFn != nullptr;
     interCdfBeginFrame(1);
     entropy::odEcEncReset(&w->ec);
     w->allow_update_cdf = 1;
     w->pos = 0;
-    // Zero-MV single-reference LAST prediction: copy the reference tile.
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x) reconY[y * 64 + x] = refY[y * 64 + x];
-    for (int y = 0; y < uvH; ++y)
-        for (int x = 0; x < uvW; ++x) {
-            reconU[y * uvW + x] = refU[y * uvW + x];
-            reconV[y * uvW + x] = refV[y * uvW + x];
-        }
+    if (searched) {
+        if (!predictInterSearchedChroma(
+                *searchedDecision, interPredictionFn,
+                reinterpret_cast<const std::uint8_t*>(refY), rSY,
+                reinterpret_cast<const std::uint8_t*>(refU), rSU,
+                reinterpret_cast<const std::uint8_t*>(refV), rSV,
+                reinterpret_cast<std::uint8_t*>(reconY), 64u,
+                reinterpret_cast<std::uint8_t*>(reconU), static_cast<std::uint32_t>(uvW),
+                reinterpret_cast<std::uint8_t*>(reconV), static_cast<std::uint32_t>(uvW),
+                chroma444, chroma422, bd, 1))
+            return;
+    } else {
+        // Zero-MV single-reference LAST prediction: copy the reference tile.
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) reconY[y * 64 + x] = refY[(std::size_t)y * rSY + x];
+        for (int y = 0; y < uvH; ++y)
+            for (int x = 0; x < uvW; ++x) {
+                reconU[y * uvW + x] = refU[(std::size_t)y * rSU + x];
+                reconV[y * uvW + x] = refV[(std::size_t)y * rSV + x];
+            }
+    }
     if (rst != nullptr) {
         emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
                                   static_cast<int>(entropy::BLOCK_64X64),
                                   static_cast<int>(entropy::BLOCK_64X64), w);
     }
-    writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+    if (searched) {
+        writeSearchedInterLeafSymbols(
+            w, fc, static_cast<int>(searchedDecision->block_mi.mode),
+            searchedDecision->block_mi.mv[0][0], searchedDecision->block_mi.mv[0][1],
+            static_cast<std::int32_t>(searchedDecision->predmv[0].x),
+            static_cast<std::int32_t>(searchedDecision->predmv[0].y),
+            searchedDecision->drl_index, 1, 0);
+    } else {
+        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+    }
     if (qindex != 0)
         writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, 0, 16, 16);
     std::int16_t scan32[1024], scan4[16];

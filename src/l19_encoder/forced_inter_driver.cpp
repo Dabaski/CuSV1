@@ -1,6 +1,7 @@
 // l19_encoder - the M1-a4b forced-inter 2-frame driver (see the header).
 #include "forced_inter_driver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -2129,20 +2130,80 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 std::memset(&naU, 0xFF, sizeof(naU));
                 std::memset(&naV, 0xFF, sizeof(naV));
                 if (enc->chroma444 || enc->chroma422) {
+                    // Steering item 3: real searched P path for 8-bit 4:4:4 /
+                    // 4:2:2 low-delay P. The 64x64 inter decision runs on the
+                    // real luma tile and a 4:2:0 chroma proxy downsampled from
+                    // the real 4:4:4/4:2:2 chroma (named deviation: the
+                    // decision chroma geometry is the 4:2:0 proxy). Prediction
+                    // and residual coding use the real 4:4:4/4:2:2 planes at
+                    // the searched mode/MV.
+                    constexpr int kProxyBorder = 16;
+                    pixels::Plane srcProxyU(32, 32, kProxyBorder), srcProxyV(32, 32, kProxyBorder);
+                    pixels::Plane refProxyU(32, 32, kProxyBorder), refProxyV(32, 32, kProxyBorder);
+                    auto proxyFill = [&](const pixels::Plane& real, int realW, int realH,
+                                         pixels::Plane& dst) {
+                        for (int py8 = -kProxyBorder; py8 < 32 + kProxyBorder; ++py8) {
+                            for (int px8 = -kProxyBorder; px8 < 32 + kProxyBorder; ++px8) {
+                                const int rx = enc->chroma444 ? px8 * 2 : px8;
+                                const int ry = py8 * 2;
+                                auto sample = [&](int x, int y) {
+                                    const int cx = std::max(0, std::min(realW - 1, x));
+                                    const int cy = std::max(0, std::min(realH - 1, y));
+                                    return static_cast<int>(real.at(cx, cy));
+                                };
+                                if (enc->chroma444) {
+                                    const int sum = sample(rx, ry) + sample(rx + 1, ry) +
+                                                    sample(rx, ry + 1) + sample(rx + 1, ry + 1);
+                                    dst.at(px8, py8) = static_cast<std::uint8_t>((sum + 2) >> 2);
+                                } else {
+                                    const int sum = sample(rx, ry) + sample(rx, ry + 1);
+                                    dst.at(px8, py8) = static_cast<std::uint8_t>((sum + 1) >> 1);
+                                }
+                            }
+                        }
+                    };
+                    proxyFill(srcUT, tcw, tch, srcProxyU);
+                    proxyFill(srcVT, tcw, tch, srcProxyV);
+                    proxyFill(refUT, tcw, tch, refProxyU);
+                    proxyFill(refVT, tcw, tch, refProxyV);
+                    pipeline::InterDecisionInput in{};
+                    in.srcY = &srcYT.at(0, 0);
+                    in.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
+                    in.srcU = &srcProxyU.at(0, 0);
+                    in.srcStrideU = static_cast<std::uint32_t>(srcProxyU.stride());
+                    in.srcV = &srcProxyV.at(0, 0);
+                    in.srcStrideV = static_cast<std::uint32_t>(srcProxyV.stride());
+                    in.refY = &refYT.at(0, 0);
+                    in.refStrideY = static_cast<std::uint32_t>(refYT.stride());
+                    in.refU = &refProxyU.at(0, 0);
+                    in.refStrideU = static_cast<std::uint32_t>(refProxyU.stride());
+                    in.refV = &refProxyV.at(0, 0);
+                    in.refStrideV = static_cast<std::uint32_t>(refProxyV.stride());
+                    in.qindex = baseQIdx;
+                    in.fullLambda = fullLambda;
+                    in.allowHighPrecisionMv = 1;
+                    in.distToCostTh = 0xFFFF;
+                    pipeline::cl::ClBlk blk{};
+                    pipeline::InterDecisionTrace tr{};
+                    std::vector<pipeline::InterCarriedState> carried(1);
+                    (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                    blk.block_mi.skip = 0;
+                    blk.block_mi.tx_depth = 0;
                     pipeline::encodeFrameInterZeroMvChromaQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0);
-                    auto& mi = tileDecisions[(std::size_t)tileIndex].block_mi;
-                    mi.mode = static_cast<l16_rdo::PredictionMode>(13);  // NEARESTMV
-                    mi.ref_frame[0] = 1;  // LAST_FRAME
-                    mi.tx_depth = 0;
-                    mi.skip = 0;
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, &blk,
+                        &interPredictAdapter);
+                    tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
-                        result->mode = mi.mode;
-                        result->mvX = 0;
-                        result->mvY = 0;
+                        result->chosenIndex = tr.chosenIndex;
+                        result->chosenCost = tr.chosenCost;
+                        result->fullDist = tr.fullDist;
+                        result->totalRate = tr.totalRate;
+                        result->mode = blk.block_mi.mode;
+                        result->mvX = blk.block_mi.mv[0][0];
+                        result->mvY = blk.block_mi.mv[0][1];
                         result->skip = 0;
                         result->txDepth = 0;
                     }
@@ -2425,11 +2486,13 @@ entUnits[p].data()
                     std::memset(&naU, 0xFF, sizeof(naU));
                     std::memset(&naV, 0xFF, sizeof(naV));
                     if (enc->chroma444 || enc->chroma422) {
+                        const pipeline::cl::ClBlk& blk = tileDecisions[(std::size_t)t];
                         pipeline::encodeFrameInterZeroMvChromaQ(
                             srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                             coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU,
                             eobsV, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile);
+                            enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile, &blk,
+                            &interPredictAdapter);
                     } else {
                     pipeline::InterDecisionInput in{};
                     in.srcY = &srcYT.at(0, 0);
@@ -3066,57 +3129,167 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     nullptr, enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, enc->bitDepth);
             } else {
                 if (enc->chroma444 || enc->chroma422) {
+                    // Steering item 3: real searched P path for 10/12-bit
+                    // 4:4:4 / 4:2:2 low-delay P (8-bit downshifted 4:2:0-proxy
+                    // decision for the mode/MV; real HBD 4:4:4/4:2:2 prediction
+                    // and residual coding at the searched MV).
                     const int strideYFull = W + 2 * kF1Border;
                     const int strideCFull = cw + 2 * kF1Border;
-                    std::uint16_t refYT[64 * 64], refUT[64 * 64], refVT[64 * 64];
-                    for (int r = 0; r < 64; ++r) {
-                        int fy = py + r;
-                        if (fy < 0) fy = 0;
-                        if (fy >= H) fy = H - 1;
-                        for (int c = 0; c < 64; ++c) {
-                            int fx = px + c;
-                            if (fx < 0) fx = 0;
-                            if (fx >= W) fx = W - 1;
-                            refYT[r * 64 + c] =
+                    const int sh = enc->bitDepth - 8;
+                    constexpr int kProxyBorder = 16;
+                    pixels::Plane src8Y(64, 64, 8), src8U(32, 32, kProxyBorder),
+                        src8V(32, 32, kProxyBorder);
+                    pixels::Plane ref8Y(64, 64, kProxyBorder), ref8U(32, 32, kProxyBorder),
+                        ref8V(32, 32, kProxyBorder);
+                    for (int y = -8; y < 64 + 8; ++y) {
+                        const int sy = std::max(0, std::min(63, y));
+                        for (int x = -8; x < 64 + 8; ++x) {
+                            const int sx = std::max(0, std::min(63, x));
+                            src8Y.at(x, y) =
+                                static_cast<std::uint8_t>(srcYT[sy * 64 + sx] >> sh);
+                        }
+                    }
+                    for (int y = -kProxyBorder; y < 64 + kProxyBorder; ++y) {
+                        const int fy = std::max(0, std::min(H - 1, py + y));
+                        for (int x = -kProxyBorder; x < 64 + kProxyBorder; ++x) {
+                            const int fx = std::max(0, std::min(W - 1, px + x));
+                            ref8Y.at(x, y) = static_cast<std::uint8_t>(
+                                enc->prevY16[(std::size_t)(fy + kF1Border) * strideYFull +
+                                             fx + kF1Border] >> sh);
+                        }
+                    }
+                    auto fillSrcProxy = [&](const std::uint16_t* real, int realW, int realH,
+                                            pixels::Plane& dst) {
+                        for (int py8 = -kProxyBorder; py8 < 32 + kProxyBorder; ++py8) {
+                            for (int px8 = -kProxyBorder; px8 < 32 + kProxyBorder; ++px8) {
+                                const int rx = enc->chroma444 ? px8 * 2 : px8;
+                                const int ry = py8 * 2;
+                                auto sample = [&](int x, int y) -> int {
+                                    const int cx = std::max(0, std::min(realW - 1, x));
+                                    const int cy = std::max(0, std::min(realH - 1, y));
+                                    return static_cast<int>(real[cy * realW + cx]);
+                                };
+                                if (enc->chroma444) {
+                                    const int sum = sample(rx, ry) + sample(rx + 1, ry) +
+                                                    sample(rx, ry + 1) + sample(rx + 1, ry + 1);
+                                    dst.at(px8, py8) =
+                                        static_cast<std::uint8_t>((sum + 2) >> (2 + sh));
+                                } else {
+                                    const int sum = sample(rx, ry) + sample(rx, ry + 1);
+                                    dst.at(px8, py8) =
+                                        static_cast<std::uint8_t>((sum + 1) >> (1 + sh));
+                                }
+                            }
+                        }
+                    };
+                    fillSrcProxy(srcUT, tcw, tch, src8U);
+                    fillSrcProxy(srcVT, tcw, tch, src8V);
+                    auto fillRefProxy = [&](const std::uint16_t* prev, pixels::Plane& dst) {
+                        for (int py8 = -kProxyBorder; py8 < 32 + kProxyBorder; ++py8) {
+                            for (int px8 = -kProxyBorder; px8 < 32 + kProxyBorder; ++px8) {
+                                const int rx = enc->chroma444 ? px8 * 2 : px8;
+                                const int ry = py8 * 2;
+                                auto sample = [&](int x, int y) -> int {
+                                    const int fx = std::max(0, std::min(cw - 1, cx0 + x));
+                                    const int fy = std::max(0, std::min(ch - 1, cy0 + y));
+                                    return static_cast<int>(
+                                        prev[(std::size_t)(fy + kF1Border) * strideCFull +
+                                             fx + kF1Border]);
+                                };
+                                if (enc->chroma444) {
+                                    const int sum = sample(rx, ry) + sample(rx + 1, ry) +
+                                                    sample(rx, ry + 1) + sample(rx + 1, ry + 1);
+                                    dst.at(px8, py8) =
+                                        static_cast<std::uint8_t>((sum + 2) >> (2 + sh));
+                                } else {
+                                    const int sum = sample(rx, ry) + sample(rx, ry + 1);
+                                    dst.at(px8, py8) =
+                                        static_cast<std::uint8_t>((sum + 1) >> (1 + sh));
+                                }
+                            }
+                        }
+                    };
+                    fillRefProxy(enc->prevU16.data(), ref8U);
+                    fillRefProxy(enc->prevV16.data(), ref8V);
+                    pipeline::InterDecisionInput in{};
+                    in.srcY = &src8Y.at(0, 0);
+                    in.srcStrideY = static_cast<std::uint32_t>(src8Y.stride());
+                    in.srcU = &src8U.at(0, 0);
+                    in.srcStrideU = static_cast<std::uint32_t>(src8U.stride());
+                    in.srcV = &src8V.at(0, 0);
+                    in.srcStrideV = static_cast<std::uint32_t>(src8V.stride());
+                    in.refY = &ref8Y.at(0, 0);
+                    in.refStrideY = static_cast<std::uint32_t>(ref8Y.stride());
+                    in.refU = &ref8U.at(0, 0);
+                    in.refStrideU = static_cast<std::uint32_t>(ref8U.stride());
+                    in.refV = &ref8V.at(0, 0);
+                    in.refStrideV = static_cast<std::uint32_t>(ref8V.stride());
+                    in.qindex = baseQIdx;
+                    in.fullLambda = fullLambda;
+                    in.allowHighPrecisionMv = 1;
+                    in.distToCostTh = 0xFFFF;
+                    pipeline::cl::ClBlk blk{};
+                    pipeline::InterDecisionTrace tr{};
+                    std::vector<pipeline::InterCarriedState> carried(1);
+                    (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                    blk.block_mi.skip = 0;
+                    blk.block_mi.tx_depth = 0;
+                    const int strideYPad = 64 + 2 * kF1Border;
+                    const int strideCPad = tcw + 2 * kF1Border;
+                    std::vector<std::uint16_t> refYTp(
+                        (std::size_t)strideYPad * (64 + 2 * kF1Border), 0);
+                    std::vector<std::uint16_t> refUTp(
+                        (std::size_t)strideCPad * (tch + 2 * kF1Border), 0);
+                    std::vector<std::uint16_t> refVTp(
+                        (std::size_t)strideCPad * (tch + 2 * kF1Border), 0);
+                    for (int yy = -kF1Border; yy < 64 + kF1Border; ++yy) {
+                        const int fy = std::max(0, std::min(H - 1, py + yy));
+                        for (int xx = -kF1Border; xx < 64 + kF1Border; ++xx) {
+                            const int fx = std::max(0, std::min(W - 1, px + xx));
+                            refYTp[(std::size_t)(yy + kF1Border) * strideYPad + xx + kF1Border] =
                                 enc->prevY16[(std::size_t)(fy + kF1Border) * strideYFull +
                                              fx + kF1Border];
                         }
                     }
-                    for (int r = 0; r < tch; ++r) {
-                        int fy = cy0 + r;
-                        if (fy < 0) fy = 0;
-                        if (fy >= ch) fy = ch - 1;
-                        for (int c = 0; c < tcw; ++c) {
-                            int fx = cx0 + c;
-                            if (fx < 0) fx = 0;
-                            if (fx >= cw) fx = cw - 1;
-                            refUT[r * tcw + c] =
+                    for (int yy = -kF1Border; yy < tch + kF1Border; ++yy) {
+                        const int fy = std::max(0, std::min(ch - 1, cy0 + yy));
+                        for (int xx = -kF1Border; xx < tcw + kF1Border; ++xx) {
+                            const int fx = std::max(0, std::min(cw - 1, cx0 + xx));
+                            refUTp[(std::size_t)(yy + kF1Border) * strideCPad + xx + kF1Border] =
                                 enc->prevU16[(std::size_t)(fy + kF1Border) * strideCFull +
                                              fx + kF1Border];
-                            refVT[r * tcw + c] =
+                            refVTp[(std::size_t)(yy + kF1Border) * strideCPad + xx + kF1Border] =
                                 enc->prevV16[(std::size_t)(fy + kF1Border) * strideCFull +
                                              fx + kF1Border];
                         }
                     }
+                    const std::uint16_t* refYc =
+                        refYTp.data() + (std::size_t)kF1Border * strideYPad + kF1Border;
+                    const std::uint16_t* refUc =
+                        refUTp.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
+                    const std::uint16_t* refVc =
+                        refVTp.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
                     entropy::DcSignLevelCoeffNa naY, naU, naV;
                     std::memset(&naY, 0xFF, sizeof(naY));
                     std::memset(&naU, 0xFF, sizeof(naU));
                     std::memset(&naV, 0xFF, sizeof(naV));
                     pipeline::interCdfRestore(baseInter);
                     pipeline::encodeFrameInterZeroMvChromaHbd10Q(
-                        srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
+                        srcYT, srcUT, srcVT, refYc, refUc, refVc, recYT, recUT, recVT,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr,
-                        enc->bitDepth);
-                    auto& mi = tileDecisions[(std::size_t)tileIndex].block_mi;
-                    mi.mode = static_cast<l16_rdo::PredictionMode>(13);
-                    mi.ref_frame[0] = 1;
-                    mi.tx_depth = 0;
-                    mi.skip = 0;
+                        enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, enc->bitDepth,
+                        &blk, &interPredictAdapter, static_cast<std::uint32_t>(strideYPad),
+                        static_cast<std::uint32_t>(strideCPad),
+                        static_cast<std::uint32_t>(strideCPad));
+                    tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
-                        result->mode = mi.mode;
-                        result->mvX = 0;
-                        result->mvY = 0;
+                        result->chosenIndex = tr.chosenIndex;
+                        result->chosenCost = tr.chosenCost;
+                        result->fullDist = tr.fullDist;
+                        result->totalRate = tr.totalRate;
+                        result->mode = blk.block_mi.mode;
+                        result->mvX = blk.block_mi.mv[0][0];
+                        result->mvY = blk.block_mi.mv[0][1];
                         result->skip = 0;
                         result->txDepth = 0;
                     }
@@ -3529,36 +3702,44 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     if (enc->chroma444 || enc->chroma422) {
                         const int strideYFull = W + 2 * kF1Border;
                         const int strideCFull = cw + 2 * kF1Border;
-                        std::uint16_t refYT[64 * 64], refUT[64 * 64], refVT[64 * 64];
-                        for (int r = 0; r < 64; ++r) {
-                            int fy = py + r;
-                            if (fy < 0) fy = 0;
-                            if (fy >= H) fy = H - 1;
-                            for (int c = 0; c < 64; ++c) {
-                                int fx = px + c;
-                                if (fx < 0) fx = 0;
-                                if (fx >= W) fx = W - 1;
-                                refYT[r * 64 + c] =
+                        const int strideYPad = 64 + 2 * kF1Border;
+                        const int strideCPad = tcw + 2 * kF1Border;
+                        std::vector<std::uint16_t> refYTp(
+                            (std::size_t)strideYPad * (64 + 2 * kF1Border), 0);
+                        std::vector<std::uint16_t> refUTp(
+                            (std::size_t)strideCPad * (tch + 2 * kF1Border), 0);
+                        std::vector<std::uint16_t> refVTp(
+                            (std::size_t)strideCPad * (tch + 2 * kF1Border), 0);
+                        for (int yy = -kF1Border; yy < 64 + kF1Border; ++yy) {
+                            const int fy = std::max(0, std::min(H - 1, py + yy));
+                            for (int xx = -kF1Border; xx < 64 + kF1Border; ++xx) {
+                                const int fx = std::max(0, std::min(W - 1, px + xx));
+                                refYTp[(std::size_t)(yy + kF1Border) * strideYPad + xx +
+                                       kF1Border] =
                                     enc->prevY16[(std::size_t)(fy + kF1Border) * strideYFull +
                                                  fx + kF1Border];
                             }
                         }
-                        for (int r = 0; r < tch; ++r) {
-                            int fy = cy0 + r;
-                            if (fy < 0) fy = 0;
-                            if (fy >= ch) fy = ch - 1;
-                            for (int c = 0; c < tcw; ++c) {
-                                int fx = cx0 + c;
-                                if (fx < 0) fx = 0;
-                                if (fx >= cw) fx = cw - 1;
-                                refUT[r * tcw + c] =
+                        for (int yy = -kF1Border; yy < tch + kF1Border; ++yy) {
+                            const int fy = std::max(0, std::min(ch - 1, cy0 + yy));
+                            for (int xx = -kF1Border; xx < tcw + kF1Border; ++xx) {
+                                const int fx = std::max(0, std::min(cw - 1, cx0 + xx));
+                                refUTp[(std::size_t)(yy + kF1Border) * strideCPad + xx +
+                                       kF1Border] =
                                     enc->prevU16[(std::size_t)(fy + kF1Border) * strideCFull +
                                                  fx + kF1Border];
-                                refVT[r * tcw + c] =
+                                refVTp[(std::size_t)(yy + kF1Border) * strideCPad + xx +
+                                       kF1Border] =
                                     enc->prevV16[(std::size_t)(fy + kF1Border) * strideCFull +
                                                  fx + kF1Border];
                             }
                         }
+                        const std::uint16_t* refYc =
+                            refYTp.data() + (std::size_t)kF1Border * strideYPad + kF1Border;
+                        const std::uint16_t* refUc =
+                            refUTp.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
+                        const std::uint16_t* refVc =
+                            refVTp.data() + (std::size_t)kF1Border * strideCPad + kF1Border;
                         entropy::DcSignLevelCoeffNa naY, naU, naV;
                         std::memset(&naY, 0xFF, sizeof(naY));
                         std::memset(&naU, 0xFF, sizeof(naU));
@@ -3566,11 +3747,16 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         std::uint16_t recYT[64 * 64] = {0}, recUT[64 * 64] = {0},
                                      recVT[64 * 64] = {0};
                         pipeline::interCdfRestore(baseInter);
+                        const pipeline::cl::ClBlk& blk =
+                            tileDecisions[(std::size_t)tileIndex];
                         pipeline::encodeFrameInterZeroMvChromaHbd10Q(
-                            srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT,
+                            srcYT, srcUT, srcVT, refYc, refUc, refVc, recYT, recUT,
                             recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                             enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile,
-                        enc->bitDepth);
+                            enc->bitDepth, &blk, &interPredictAdapter,
+                            static_cast<std::uint32_t>(strideYPad),
+                            static_cast<std::uint32_t>(strideCPad),
+                            static_cast<std::uint32_t>(strideCPad));
                     } else {
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = 32 + 2 * kF1Border;

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -1165,5 +1166,180 @@ TEST_CASE("HBD re-rank: lossy scoring uses HBD reconstruction distortion and coe
                                                       (std::int64_t)rr.candHbdRate[0],
                                                       (std::int64_t)rr.candHbdSse[0]));
         CHECK(rr.chosenCost == rr.candCost[0]);
+    }
+}
+
+// Steering item 3: searched 4:4:4 / 4:2:2 low-delay P. The l19 prediction wall
+// must predict luma and both chroma planes at the searched MV with the real
+// chroma subsampling: 4:4:4 subsampling (0,0); 4:2:2 subsampling (1,0), where
+// one chroma pixel is 2 luma pixels horizontally and 1 vertically.
+TEST_CASE("4:4:4/4:2:2 inter prediction: searched MV predicts luma and chroma at real subsampling") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        const std::uint8_t ssX = chroma444 ? 0 : 1;
+        const std::uint8_t ssY = 0;
+        const int mvX = chroma444 ? 8 : 16;  // q3: +1 luma px (444) / +2 luma px (422)
+        // Reference planes with a border so the +MV read is in bounds.
+        const int kPad = 16;
+        pixels::Plane refY(64, 64, kPad), refU(cw, ch, kPad), refV(cw, ch, kPad);
+        auto pat = [](int r, int c, int salt) {
+            return static_cast<std::uint8_t>((r * 13 + c * 7 + salt * 29 + 40) & 0xFF);
+        };
+        for (int y = -kPad; y < 64 + kPad; ++y) {
+            const int sy = std::max(0, std::min(63, y));
+            for (int x = -kPad; x < 64 + kPad; ++x) {
+                const int sx = std::max(0, std::min(63, x));
+                refY.at(x, y) = pat(sy, sx, 0);
+            }
+        }
+        for (int y = -kPad; y < ch + kPad; ++y) {
+            const int sy = std::max(0, std::min(ch - 1, y));
+            for (int x = -kPad; x < cw + kPad; ++x) {
+                const int sx = std::max(0, std::min(cw - 1, x));
+                refU.at(x, y) = pat(sy, sx, 1);
+                refV.at(x, y) = pat(sy, sx, 2);
+            }
+        }
+
+        pipeline::cl::ClEdCtx ed{};
+        ed.bsize = entropy::BLOCK_64X64;
+        ed.bwidth = 64;
+        ed.bheight = 64;
+        ed.bwidth_uv = static_cast<std::uint16_t>(cw);
+        ed.bheight_uv = static_cast<std::uint16_t>(ch);
+        ed.sq_size = 64;
+        pipeline::cl::ClBlk blk{};
+        blk.block_mi.mode = static_cast<l16_rdo::PredictionMode>(15);  // NEWMV
+        blk.block_mi.ref_frame[0] = 1;  // LAST_FRAME
+        blk.block_mi.interp_filters = 0;  // EIGHTAP_REGULAR
+        blk.block_mi.motion_mode = 0;
+        blk.block_mi.mv[0][0] = mvX;
+        blk.block_mi.mv[0][1] = 0;
+        pipeline::cl::InterPredictionArgs a{};
+        a.blk = &blk;
+        a.bsize = entropy::BLOCK_64X64;
+        a.shape = 0;
+        a.blk_org_x = 0;
+        a.blk_org_y = 0;
+        a.component_mask = pipeline::cl::kPictureBufferDescFullMask;
+        a.encoder_bit_depth = 8;
+        a.is_16bit = 0;
+        a.ref_pic_l0 = &refY.at(0, 0);
+        a.ref_l0_stride = static_cast<std::uint32_t>(refY.stride());
+        a.ref_pic_u = &refU.at(0, 0);
+        a.ref_u_stride = static_cast<std::uint32_t>(refU.stride());
+        a.ref_pic_v = &refV.at(0, 0);
+        a.ref_v_stride = static_cast<std::uint32_t>(refV.stride());
+        a.frame_width = 64;
+        a.frame_height = 64;
+        a.super_block_size = 64;
+        a.mb_to_left_edge = 0;
+        a.mb_to_right_edge = 0;
+        a.mb_to_top_edge = 0;
+        a.mb_to_bottom_edge = 0;
+        a.subsampling_x = ssX;
+        a.subsampling_y = ssY;
+        pixels::Plane recY(64, 64, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        l19_encoder::interPredictAdapter(
+            ed, a, nullptr, nullptr, nullptr, &recY.at(0, 0),
+            static_cast<std::uint32_t>(recY.stride()), &recU.at(0, 0),
+            static_cast<std::uint32_t>(recU.stride()), &recV.at(0, 0),
+            static_cast<std::uint32_t>(recV.stride()));
+        CAPTURE(chroma444);
+        const int lumaShift = chroma444 ? 1 : 2;
+        for (int r = 0; r < 64; ++r) {
+            for (int c = 0; c < 64; ++c) {
+                const int sc = std::min(63, c + lumaShift);
+                CHECK((int)recY.at(c, r) == (int)pat(r, sc, 0));
+            }
+        }
+        const int chromaShift = 1;
+        for (int r = 0; r < ch; ++r) {
+            for (int c = 0; c < cw; ++c) {
+                const int sc = std::min(cw - 1, c + chromaShift);
+                CHECK((int)recU.at(c, r) == (int)pat(r, sc, 1));
+                CHECK((int)recV.at(c, r) == (int)pat(r, sc, 2));
+            }
+        }
+    }
+}
+
+// Steering item 3: the searched 4:4:4 / 4:2:2 inter leaf predicts at the
+// searched mode/MV, writes the searched symbols and codes the residual against
+// that prediction. With a full-pel searched MV and a source equal to the
+// prediction, the lossless residual is exactly zero and the recon equals the
+// source on all planes.
+TEST_CASE("4:4:4/4:2:2 searched inter leaf: searched-MV prediction and lossless residual") {
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        const int mvX = chroma444 ? 8 : 16;  // +1 luma px (444) / +2 luma px (422)
+        const int lumaShift = chroma444 ? 1 : 2;
+        const int chromaShift = 1;
+        const int kPad = 16;
+        pixels::Plane refY(64, 64, kPad), refU(cw, ch, kPad), refV(cw, ch, kPad);
+        auto pat = [](int r, int c, int salt) {
+            return static_cast<std::uint8_t>((r * 13 + c * 7 + salt * 29 + 40) & 0xFF);
+        };
+        for (int y = -kPad; y < 64 + kPad; ++y) {
+            const int sy = std::max(0, std::min(63, y));
+            for (int x = -kPad; x < 64 + kPad; ++x) {
+                const int sx = std::max(0, std::min(63, x));
+                refY.at(x, y) = pat(sy, sx, 0);
+            }
+        }
+        for (int y = -kPad; y < ch + kPad; ++y) {
+            const int sy = std::max(0, std::min(ch - 1, y));
+            for (int x = -kPad; x < cw + kPad; ++x) {
+                const int sx = std::max(0, std::min(cw - 1, x));
+                refU.at(x, y) = pat(sy, sx, 1);
+                refV.at(x, y) = pat(sy, sx, 2);
+            }
+        }
+        // Source equals the searched-MV prediction (border-clamped at the tile edge).
+        pixels::Plane srcY(64, 64, 8), srcU(cw, ch, 8), srcV(cw, ch, 8);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                srcY.at(c, r) = pat(r, std::min(63, c + lumaShift), 0);
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                srcU.at(c, r) = pat(r, std::min(cw - 1, c + chromaShift), 1);
+                srcV.at(c, r) = pat(r, std::min(cw - 1, c + chromaShift), 2);
+            }
+        pixels::Plane recY(64, 64, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+        pipeline::cl::ClBlk blk{};
+        blk.block_mi.mode = static_cast<l16_rdo::PredictionMode>(15);  // NEWMV
+        blk.block_mi.ref_frame[0] = 1;  // LAST_FRAME
+        blk.block_mi.interp_filters = 0;  // EIGHTAP_REGULAR
+        blk.block_mi.motion_mode = 0;
+        blk.block_mi.mv[0][0] = mvX;
+        blk.block_mi.mv[0][1] = 0;
+        blk.predmv[0].as_int = 0;
+        blk.predmv[1].as_int = 0;
+        blk.drl_index = 0;
+        std::vector<std::uint8_t> tile(65536, 0);
+        entropy::AomWriter w{};
+        w.ec.buf = tile.data();
+        entropy::EcFrameContext fc{};
+        entropy::DcSignLevelCoeffNa naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        std::int32_t coeffsY[4096] = {0}, coeffsU[1024] = {0}, coeffsV[1024] = {0};
+        std::uint16_t eobsY[1] = {0}, eobsU[1] = {0}, eobsV[1] = {0};
+        pipeline::encodeFrameInterZeroMvChromaQ(
+            srcY, srcU, srcV, refY, refU, refV, recY, recU, recV, coeffsY, coeffsU,
+            coeffsV, eobsY, eobsU, eobsV, 0 /* lossless */, &w, &fc, &naY, &naU, &naV,
+            chroma444, chroma444 ? 0 : 1, nullptr, &blk, &l19_encoder::interPredictAdapter);
+        CAPTURE(chroma444);
+        REQUIRE(w.pos > 0);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) CHECK((int)recY.at(c, r) == (int)srcY.at(c, r));
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                CHECK((int)recU.at(c, r) == (int)srcU.at(c, r));
+                CHECK((int)recV.at(c, r) == (int)srcV.at(c, r));
+            }
     }
 }

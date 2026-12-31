@@ -8086,6 +8086,24 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   5 cases/38 assertions; full l19 38/38 cases, 145,252 assertions;
   slice-1-vs-slice-2 probe 12 cases all dec == recon with 6 stream
   differences; qp50/100/200 10/12-bit 4:2:0 and mono probes dec == recon.
+- Searched 4:4:4/4:2:2 low-delay P leaf, slice 1 (2026-12-31): the
+  zero-MV LAST leaf is replaced by a searched P leaf for 8-bit and HBD
+  10/12-bit. `inter_prediction_adapter.cpp` predicts chroma at the real
+  subsampling (4:4:4 0/0, 4:2:2 1/0; 4:2:0 unchanged).
+  `pipeline.cpp/.h` add `predictInterSearchedChroma` and trailing
+  `searchedDecision`/`interPredictionFn` (plus HBD ref strides) to the
+  4:4:4/4:2:2 emitters: searched mode/MV prediction on real planes,
+  searched inter leaf symbols, unchanged residual chain. The low-delay P
+  driver runs `decideInterBlock64` for 8-bit on the real luma tile + a
+  4:2:0 chroma proxy downsampled from the real 4:4:4/4:2:2 chroma, and for
+  HBD on an 8-bit downshifted luma + proxy decision, then emits the
+  searched leaf; restoration pass-2 uses the stored searched decisions.
+  NAMED DEVIATION: decision chroma geometry is the 4:2:0 proxy and HBD's
+  decision is 8-bit downshifted; prediction/symbols/residual use the real
+  formats at the searched MV. Focused l19 2 cases/40,962 assertions; full
+  l19 40/40 cases, 186,214 assertions; 12 old-vs-new probe cases all
+  dec == recon with 12 stream differences; HBD 4:4:4/4:2:2 and 12-bit LDP
+  probes ALL_OK.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
