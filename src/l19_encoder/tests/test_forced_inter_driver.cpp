@@ -4526,3 +4526,141 @@ TEST_CASE("P3-6e: 8-bit low-delay P 4:4:4/4:2:2 keeps DCT_DCT on a smooth locali
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P3-6f: multi-type TXT on the HBD (10/12-bit) 4:2:0/mono low-delay P leaf.
+// The HBD real-plane re-rank (evaluateHbdLossy) evaluates DCT_DCT and IDTX
+// for each lossy depth-1 luma TX_32X32 TU under the ENC_MR level-3 controls
+// and the emitter (encodeHbd10InterLeaf) transforms/quantizes/writes/inverse-
+// transforms each luma TU with the chosen type; the single 4:2:0 chroma TU at
+// (0,0) follows luma TU0. Corner-TU0 fixture (frame 1 = mid + a 4x4 block of
+// +120<<(bd-8) impulses at the TU0 origin, chroma flat): luma TU0 selects
+// IDTX (txTypeY 9), chroma reports the mapped type 9 on 4:2:0 (no chroma on
+// mono), TUs 1..3 stay DCT_DCT.
+TEST_CASE("P3-6f: HBD low-delay P 4:2:0/mono selects IDTX for a corner TU0 residual") {
+    struct HbdTxtCfg { int bd; bool mono; };
+    const HbdTxtCfg cfgs[3] = {{10, false}, {12, false}, {10, true}};
+    const int W = 128, H = 128;
+    for (const HbdTxtCfg& cfg : cfgs) {
+        const int cw = cfg.mono ? 0 : W / 2;
+        const int ch = cfg.mono ? 0 : H / 2;
+        const int maxv = (1 << cfg.bd) - 1;
+        const int mid = 128 << (cfg.bd - 8);
+        const int amp = 120 << (cfg.bd - 8);
+        CAPTURE(cfg.bd);
+        CAPTURE(cfg.mono);
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, cfg.mono, true, false, false, false, false, cfg.bd);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        std::vector<std::uint16_t> recY((std::size_t)W * H, 0),
+            recU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            recV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        std::vector<std::uint16_t> fY((std::size_t)W * H, 0),
+            fU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            fV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        l19_encoder::F1FrameDecision d[2]{};
+        for (int f = 0; f < 2; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) fY[(std::size_t)r * W + c] = (std::uint16_t)mid;
+            if (!cfg.mono) {
+                for (int r = 0; r < ch; ++r)
+                    for (int c = 0; c < cw; ++c) {
+                        fU[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                        fV[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                    }
+            }
+            if (f == 1) {
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x)
+                        fY[(std::size_t)y * W + x] =
+                            (std::uint16_t)std::min(maxv, mid + amp);
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, fY.data(), cfg.mono ? nullptr : fU.data(),
+                        cfg.mono ? nullptr : fV.data(), dst.data(),
+                        (std::uint32_t)dst.size(), recY.data(),
+                        cfg.mono ? nullptr : recU.data(),
+                        cfg.mono ? nullptr : recV.data(), &d[f], 100, 33847u, 30.0, W, H,
+                        0) > 0);
+        }
+        CHECK(d[0].txTypeY == 0u);   // keyframe: TXT off
+        CHECK(d[0].txTypeUv == 0u);
+        CHECK(d[1].skip == 0u);
+        CHECK(d[1].txDepth == 1u);
+        CHECK(d[1].txTypeY == 9u);   // IDTX for luma TU0
+        CHECK(d[1].txTypeYTu[0] == 9u);
+        CHECK(d[1].txTypeYTu[1] == 0u);
+        CHECK(d[1].txTypeYTu[2] == 0u);
+        CHECK(d[1].txTypeYTu[3] == 0u);
+        if (cfg.mono) {
+            CHECK(d[1].txTypeUv == 0u);
+            CHECK(d[1].txTypeUvTu[0] == 0u);
+        } else {
+            CHECK(d[1].txTypeUv == 9u);      // 4:2:0 chroma TU0 follows luma TU0
+            CHECK(d[1].txTypeUvTu[0] == 9u);
+        }
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
+// P3-6f: the HBD re-rank TXT search is a real RD comparison, not an
+// unconditional IDTX preference. Frame 1 carries a dense smooth ramp
+// (mid + (x + y) << (bd - 8)) in the top-left 32x32 TU only, zeros elsewhere:
+// depth 1 localizes the residual to TU0 and the DCT_DCT RD cost beats IDTX,
+// so the TUs stay DCT_DCT (txTypeY/txTypeUv and every per-TU type 0).
+TEST_CASE("P3-6f: HBD low-delay P 4:2:0/mono keeps DCT_DCT on a smooth localized ramp") {
+    struct HbdTxtCfg { int bd; bool mono; };
+    const HbdTxtCfg cfgs[2] = {{10, false}, {10, true}};
+    const int W = 128, H = 128;
+    for (const HbdTxtCfg& cfg : cfgs) {
+        const int cw = cfg.mono ? 0 : W / 2;
+        const int ch = cfg.mono ? 0 : H / 2;
+        const int mid = 128 << (cfg.bd - 8);
+        CAPTURE(cfg.bd);
+        CAPTURE(cfg.mono);
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, cfg.mono, true, false, false, false, false, cfg.bd);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        std::vector<std::uint16_t> recY((std::size_t)W * H, 0),
+            recU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            recV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        std::vector<std::uint16_t> fY((std::size_t)W * H, 0),
+            fU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            fV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        l19_encoder::F1FrameDecision d[2]{};
+        for (int f = 0; f < 2; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) fY[(std::size_t)r * W + c] = (std::uint16_t)mid;
+            if (!cfg.mono) {
+                for (int r = 0; r < ch; ++r)
+                    for (int c = 0; c < cw; ++c) {
+                        fU[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                        fV[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                    }
+            }
+            if (f == 1) {
+                for (int r = 0; r < 32; ++r)
+                    for (int c = 0; c < 32; ++c)
+                        fY[(std::size_t)r * W + c] =
+                            (std::uint16_t)(mid + ((c + r) << (cfg.bd - 8)));
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, fY.data(), cfg.mono ? nullptr : fU.data(),
+                        cfg.mono ? nullptr : fV.data(), dst.data(),
+                        (std::uint32_t)dst.size(), recY.data(),
+                        cfg.mono ? nullptr : recU.data(),
+                        cfg.mono ? nullptr : recV.data(), &d[f], 100, 33847u, 30.0, W, H,
+                        0) > 0);
+        }
+        CHECK(d[1].skip == 0u);
+        CHECK(d[1].txDepth == 1u);
+        CHECK(d[1].txTypeY == 0u);
+        CHECK(d[1].txTypeUv == 0u);
+        for (int ti = 0; ti < 4; ++ti) {
+            CHECK(d[1].txTypeYTu[ti] == 0u);
+            CHECK(d[1].txTypeUvTu[ti] == 0u);
+        }
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

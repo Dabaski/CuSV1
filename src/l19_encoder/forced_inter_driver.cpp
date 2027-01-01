@@ -4261,6 +4261,12 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     hrIn.interPredictionFn = &interPredictAdapter;
                     hrIn.skipSearch = 1;
                     hrIn.txSearch = 1;
+                    // P3-6f: multi-type TXT in the HBD 4:2:0/mono re-rank: the
+                    // lossy depth-1 luma TUs evaluate DCT_DCT vs IDTX and the
+                    // emitter carries the chosen types (the single chroma TU
+                    // follows luma TU0). The HBD 4:4:4/4:2:2 re-rank keeps the
+                    // DCT-only fold (txtSearch 0).
+                    hrIn.txtSearch = 1;
                     if (gmBorder > 0) {
                         // P4-12s: ROTZOOM frame - score only the GLOBALMV
                         // candidate, predicted through the native 16-bit
@@ -4293,6 +4299,13 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         blk.drl_index = wc.drlIndex;
                         blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
                         blk.block_mi.tx_depth = hr.candHbdTxDepth[hbdChosen];
+                        // P3-6f: carry the HBD re-rank's per-TU luma types and
+                        // the chroma TU0 type (luma TU0) into the emitter.
+                        for (int ti = 0; ti < 4; ++ti)
+                            blk.tx_type[ti] = static_cast<entropy::TxType>(
+                                hr.candHbdTxType[hbdChosen][ti]);
+                        blk.tx_type_uv = static_cast<entropy::TxType>(
+                            mono ? 0 : hr.candHbdTxType[hbdChosen][0]);
                         if (gmBorder > 0) {
                             // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
                             // tile-centre MV with the window model; only
@@ -4327,6 +4340,16 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             result->interpFilters =
                                 static_cast<std::uint32_t>(blk.block_mi.interp_filters);
                             result->ifs = (gmBorder == 0) ? 1u : 0u;
+                            result->txTypeY = static_cast<std::uint32_t>(blk.tx_type[0]);
+                            result->txTypeUv = static_cast<std::uint32_t>(blk.tx_type_uv);
+                            for (int ti = 0; ti < 4; ++ti) {
+                                result->txTypeYTu[ti] =
+                                    static_cast<std::uint32_t>(blk.tx_type[ti]);
+                                result->txTypeUvTu[ti] = 0;
+                            }
+                            if (!mono)
+                                result->txTypeUvTu[0] =
+                                    static_cast<std::uint32_t>(blk.tx_type_uv);
                         }
                     }
                 }
