@@ -16,10 +16,11 @@
 //
 // Oracle: an independent read-back of the emitted tile through the landed l7
 // read twins (readPartition / readSkip / readKfLumaMode / readUvMode /
-// readBlockCoeffs + the 16x16 filter-intra flag) in the same recursive tree
-// order, compared against the encoder's decisions (mode DC, eob, quantized
-// coefficients) plus the CDF-state equality check (ecFrameCdfsEqual: the
-// reader adapted exactly the same CDFs as the writer). The real
+// readFilterIntra / readBlockCoeffs) in the same recursive tree order,
+// compared against the encoder's decisions (mode, angle, filter-intra mode,
+// eob, quantized coefficients) plus the CDF-state equality check
+// (ecFrameCdfsEqual: the reader adapted exactly the same CDFs as the writer).
+// The real
 // cross-decoder proof (ffmpeg libdav1d + libaom) is the per-artifact decode
 // gate in tools/conformance_matrix.ps1.
 #include <doctest.h>
@@ -135,10 +136,12 @@ struct ReadCtx {
     std::vector<entropy::TxType>* yTypes;
     std::vector<int>* yModes;
     std::vector<int>* yAngles;
+    std::vector<int>* yFi;
 
     ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types,
-            std::vector<int>* modes, std::vector<int>* angles)
-        : o(out), monochrome(mono), yTypes(types), yModes(modes), yAngles(angles) {
+            std::vector<int>* modes, std::vector<int>* angles, std::vector<int>* fi)
+        : o(out), monochrome(mono), yTypes(types), yModes(modes), yAngles(angles),
+          yFi(fi) {
         std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
         std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
     }
@@ -179,20 +182,35 @@ struct ReadCtx {
                 modeAbove[miCol + cc] = static_cast<std::uint8_t>(mode);
                 modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
             }
+        int fiMode = static_cast<int>(entropy::FILTER_INTRA_MODES);
         if (b == 16 || b == 8) {
             const entropy::BlockSize fbs = (b == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
             if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1,
                     static_cast<entropy::PredictionMode>(mode)) ==
                                    entropy::UV_DC_PRED);
-            // filter_intra flag: allowed only for DC_PRED at bsize <= 32x32;
-            // the walk never picks filter intra, so the symbol is 0.
+            // filter_intra pair (entropy_coding.c:5047-5059): allowed only for
+            // DC_PRED at bsize <= 32x32. A set flag is followed by one of the
+            // five filter modes; the tx-type CDF row uses the mapped intra
+            // direction (common_utils.c:33), not the DC luma symbol.
             if (entropy::filterIntraAllowed(1, fbs, 0, static_cast<std::uint32_t>(mode))) {
-                CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[fbs], 2) == 0);
+                entropy::FilterIntraMode fi = entropy::FILTER_INTRA_MODES;
+                const int fiFlag = entropy::readFilterIntra(&r, &fcR, fbs, &fi);
+                CHECK(fiFlag == (fi != entropy::FILTER_INTRA_MODES ? 1 : 0));
+                fiMode = static_cast<int>(fi);
+                if (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES)) {
+                    CHECK(mode == static_cast<int>(entropy::DC_PRED));
+                    CHECK(angle == 0);
+                }
             }
         } else if (!monochrome) {
             CHECK(entropy::readUvMode(&r, &fcR, 0,
                     static_cast<entropy::PredictionMode>(mode)) == entropy::UV_DC_PRED);
         }
+        if (yFi) yFi->push_back(fiMode);
+        const int intraDir =
+            (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
+                : mode;
         // ---- luma chain ----
         std::int32_t rl[1024] = {0};
         entropy::TxType txRead = entropy::DCT_DCT;
@@ -200,18 +218,18 @@ struct ReadCtx {
             (b == 64)
                 ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32, entropy::TX_64X64,
                                            entropy::BLOCK_64X64, miRow, miCol, 1,
-                                           static_cast<entropy::PredictionMode>(mode),
+                                           static_cast<entropy::PredictionMode>(intraDir),
                                            entropy::COMPONENT_LUMA, kQ,
                                            &txRead, 0, lumaMiCols, lumaMiRows)
                 : (b == 16)
                       ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
                                                  entropy::BLOCK_16X16, miRow, miCol, 1,
-                                                 static_cast<entropy::PredictionMode>(mode),
+                                                 static_cast<entropy::PredictionMode>(intraDir),
                                                  entropy::COMPONENT_LUMA, kQ,
                                                  &txRead, 0, lumaMiCols, lumaMiRows)
                       : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan8, entropy::TX_8X8,
                                                  entropy::BLOCK_8X8, miRow, miCol, 1,
-                                                 static_cast<entropy::PredictionMode>(mode),
+                                                 static_cast<entropy::PredictionMode>(intraDir),
                                                  entropy::COMPONENT_LUMA, kQ,
                                                  &txRead, 0, lumaMiCols, lumaMiRows);
         CHECK(leob == (int)o.eobsY[idx]);
@@ -289,9 +307,10 @@ struct ReadCtx {
 // Independent l7 read-back of the emitted tile for one geometry.
 void readBack(const WalkOut& o, bool monochrome,
               std::vector<entropy::TxType>* yTypes = nullptr,
-              std::vector<int>* yModes = nullptr, std::vector<int>* yAngles = nullptr) {
+              std::vector<int>* yModes = nullptr, std::vector<int>* yAngles = nullptr,
+              std::vector<int>* yFi = nullptr) {
     const int W = o.W, H = o.H;
-    ReadCtx c(o, monochrome, yTypes, yModes, yAngles);
+    ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (W / 2) / 4;
@@ -361,6 +380,45 @@ std::vector<std::uint8_t> modeTile128(bool vertical) {
         for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = left;
     for (int r = 64; r < 128; ++r)
         for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = 180;
+    return y;
+}
+
+// P3-8g: build a luma image whose target leaf is exactly the filter-intra
+// predictor of its reconstructed above/left neighbours. A first ordinary walk
+// establishes the neighbour reconstruction; the target leaf is coded after
+// those neighbours, so replacing only its source leaves the edges fixed. The
+// second walk then sees a zero-residual filter-intra candidate. cornerDelta
+// optionally perturbs the leaf's top-left sample to force coded coefficients
+// through the mapped tx-type context.
+std::vector<std::uint8_t> fiTargetLuma(int W, int H, int px, int py, int B, int fiMode,
+                                        bool monochrome, int cornerDelta = 0) {
+    std::vector<std::uint8_t> y0((std::size_t)W * H);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c) y0[(std::size_t)r * W + c] = srcY(c, r);
+    WalkOut o0 = runWalk(W, H, monochrome, &y0);
+    std::uint8_t above[33] = {0}, left[33] = {0};
+    const int nTop = (py > 0) ? B : 0;
+    const int nLeft = (px > 0) ? B : 0;
+    for (int i = 0; i < nTop; ++i)
+        above[i] = o0.reconY[(std::size_t)(py - 1) * W + px + i];
+    for (int i = 0; i < nLeft; ++i)
+        left[i] = o0.reconY[(std::size_t)(py + i) * W + px - 1];
+    const std::uint8_t aboveLeft =
+        (py > 0 && px > 0) ? o0.reconY[(std::size_t)(py - 1) * W + px - 1] : 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    std::uint8_t pred[256] = {0};
+    intra::buildIntraPredictors(pred, B, intra::DC_PRED, 0, B, B, aboveLeft, above, nTop, 0,
+                                left, nLeft, 0, nctx, fiMode);
+    std::vector<std::uint8_t> y = y0;
+    for (int r = 0; r < B; ++r)
+        for (int c = 0; c < B; ++c)
+            y[(std::size_t)(py + r) * W + px + c] = pred[r * B + c];
+    if (cornerDelta != 0) {
+        const int v = static_cast<int>(pred[0]) + cornerDelta;
+        y[(std::size_t)py * W + px] = static_cast<std::uint8_t>(v > 255 ? 255 : v);
+    }
     return y;
 }
 
@@ -714,4 +772,65 @@ TEST_CASE("P3-8f: 8-bit keyframe 64x64 leaf luma mode search selects H_PRED for 
     CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
     CHECK(modes[3] == static_cast<int>(entropy::H_PRED));
     CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8g: 8-bit keyframe 8x8 leaf luma search selects every filter-intra mode") {
+    const int W = 72, H = 72, B = 8, px = 64, py = 64, target = 17;
+    for (int f = 0; f < 5; ++f) {
+        CAPTURE(f);
+        const std::vector<std::uint8_t> y = fiTargetLuma(W, H, px, py, B, f, true);
+        WalkOut o = runWalk(W, H, true, &y);
+        CHECK(o.tileSize > 0);
+        CHECK(o.leafCount == 18);
+        std::vector<entropy::TxType> types;
+        std::vector<int> modes, angles, fi;
+        readBack(o, true, &types, &modes, &angles, &fi);
+        REQUIRE(fi.size() == 18);
+        REQUIRE(modes.size() == 18);
+        REQUIRE(angles.size() == 18);
+        CHECK(modes[target] == static_cast<int>(entropy::DC_PRED));
+        CHECK(angles[target] == 0);
+        CHECK(fi[target] == f);
+        CHECK(o.eobsY[target] == 0);
+    }
+}
+
+TEST_CASE("P3-8g: 8-bit keyframe 16x16 leaf luma search selects every filter-intra mode") {
+    const int W = 128, H = 96, B = 16, px = 16, py = 64, target = 3;
+    for (int f = 0; f < 5; ++f) {
+        CAPTURE(f);
+        const std::vector<std::uint8_t> y = fiTargetLuma(W, H, px, py, B, f, false);
+        WalkOut o = runWalk(W, H, false, &y);
+        CHECK(o.tileSize > 0);
+        CHECK(o.leafCount == 18);
+        std::vector<entropy::TxType> types;
+        std::vector<int> modes, angles, fi;
+        readBack(o, false, &types, &modes, &angles, &fi);
+        REQUIRE(fi.size() == 18);
+        REQUIRE(modes.size() == 18);
+        REQUIRE(angles.size() == 18);
+        CHECK(modes[target] == static_cast<int>(entropy::DC_PRED));
+        CHECK(angles[target] == 0);
+        CHECK(fi[target] == f);
+        CHECK(o.eobsY[target] == 0);
+    }
+}
+
+TEST_CASE("P3-8g: coded filter-intra residual uses the mapped tx-type context") {
+    const int W = 72, H = 72, B = 8, px = 64, py = 64, target = 17;
+    // FILTER_PAETH_PRED (4) maps to DC_PRED for the tx-type CDF row
+    // (common_utils.c:33), not PAETH_PRED. A perturbed corner forces a coded
+    // coefficient block so the tx-type symbol and CDF state are exercised.
+    const std::vector<std::uint8_t> y = fiTargetLuma(W, H, px, py, B, 4, true, 96);
+    WalkOut o = runWalk(W, H, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles, fi;
+    readBack(o, true, &types, &modes, &angles, &fi);
+    REQUIRE(fi.size() == 18);
+    CHECK(modes[target] == static_cast<int>(entropy::DC_PRED));
+    CHECK(angles[target] == 0);
+    CHECK(fi[target] == 4);
+    CHECK(o.eobsY[target] > 0);
 }

@@ -2801,6 +2801,11 @@ struct KeyframeGridCtx {
     std::uint32_t txtLambda = 0;
     std::int32_t filterIntraCost8 = 0;  // filter_intra flag 0 cost (DC, 8x8)
     std::int32_t filterIntraCost16 = 0; // filter_intra flag 0 cost (DC, 16x16)
+    // P3-8g: filter_intra level 1 costs for the FI candidates: flag=1 plus the
+    // five filter_intra_mode symbols (filter_intra_level = 1 in the SPS).
+    std::int32_t filterIntraOnCost8 = 0;
+    std::int32_t filterIntraOnCost16 = 0;
+    std::int32_t filterIntraModeCost[5] = {0, 0, 0, 0, 0};
 };
 
 // P3-8b: above-right / bottom-left reference pixel counts the reference passes
@@ -2895,10 +2900,15 @@ void initKeyframeTxt(KeyframeGridCtx& g) {
     std::int32_t costs[2] = {0, 0};
     l16_rdo::getSyntaxRateFromCdf(costs, fcTmp->filter_intra_cdfs[entropy::BLOCK_8X8], nullptr);
     g.filterIntraCost8 = costs[0];
+    g.filterIntraOnCost8 = costs[1];
     std::int32_t costs16[2] = {0, 0};
     l16_rdo::getSyntaxRateFromCdf(costs16, fcTmp->filter_intra_cdfs[entropy::BLOCK_16X16],
                                   nullptr);
     g.filterIntraCost16 = costs16[0];
+    g.filterIntraOnCost16 = costs16[1];
+    std::int32_t modeCosts[5] = {0, 0, 0, 0, 0};
+    l16_rdo::getSyntaxRateFromCdf(modeCosts, fcTmp->filter_intra_mode_cdf, nullptr);
+    for (int i = 0; i < 5; ++i) g.filterIntraModeCost[i] = modeCosts[i];
 }
 
 template <int B>
@@ -2939,6 +2949,7 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
                                       const std::int16_t* residual, const std::uint8_t* pred,
                                       std::int32_t* qcOut, std::int32_t* dqOut,
                                       std::uint16_t* eobOut, int lumaMode = 0,
+                                      int filterIntraMode = 5,
                                       std::uint64_t* coeffBitsOut = nullptr,
                                       std::uint64_t* sseOut = nullptr) {
     constexpr int N = B * B;
@@ -2946,7 +2957,12 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
     const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
     const int txSet = entropy::getExtTxSet(txSize, 0, 1);
     const int sqr = static_cast<int>(entropy::txsizeSqrMap[txSize]);
-    const std::int32_t* txRates = me.intraTxTypeFacBits[txSet][sqr][lumaMode];
+    // P3-8g: a filter-intra candidate's tx-type CDF row is the mapped intra
+    // direction (common_utils.c:33), while its luma mode symbol stays DC_PRED.
+    const int intraDir = (filterIntraMode != 5)
+                             ? static_cast<int>(l16_rdo::fimodeToIntradir[filterIntraMode])
+                             : lumaMode;
+    const std::int32_t* txRates = me.intraTxTypeFacBits[txSet][sqr][intraDir];
     const std::uint32_t lambda = g.txtLambda;
     const std::int16_t* scan = (B == 16) ? g.lscan16 : g.uscan8;
     // tx_type_group order for DTT4_IDTX: DCT_DCT, ADST_ADST, ADST_DCT,
@@ -3019,7 +3035,7 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
         tc.levelsBuf = levels;
         tc.coeffContexts = coeffCtx;
         tc.lumaMode = static_cast<std::int32_t>(lumaMode);
-        tc.filterIntraMode = 5;
+        tc.filterIntraMode = filterIntraMode;
         tc.isInter = false;
         tc.reducedTxSet = true;
         tc.lumaTxbSkipCtx = 0;
@@ -3075,18 +3091,21 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
 // reference keyframe mode decision walks the 13 luma modes, with the seven
 // angle deltas for the directional modes (V_PRED..D67_PRED) because the
 // block is at least 8x8 (writeKfLumaMode emits the angle symbol for
-// directional modes at BLOCK_8X8+). Each candidate builds the predictor from
-// the reconstructed neighbours and their modes, then runs the P3-7a TXT
-// search for the luma TU. The RD cost is the reference-shaped luma cost:
-// RDCOST(keyframe lambda, mode symbol + angle-delta symbol + filter-intra flag
-// estimate (DC only) + coefficient/tx-type bits, reconstruction SSE << 4).
-// Chroma (UV_DC_PRED) and its rate are identical for every luma mode, so they
-// do not affect the luma choice. Ties keep the first candidate in mode order
-// (strict <).
+// directional modes at BLOCK_8X8+), then injects the filter-intra candidates
+// (inject_filter_intra_candidates: FILTER_DC..FILTER_PAETH, luma mode DC_PRED,
+// angle 0). Each candidate builds the predictor from the reconstructed
+// neighbours and their modes, then runs the P3-7a TXT search for the luma TU.
+// The RD cost is the reference-shaped luma cost: RDCOST(keyframe lambda, mode
+// symbol + angle-delta symbol + filter-intra flag/mode symbols + coefficient/
+// tx-type bits, reconstruction SSE << 4). Chroma (UV_DC_PRED) and its rate are
+// identical for every luma candidate, so they do not affect the luma choice.
+// Ties keep the first candidate in reference order (regular modes, then
+// filter-intra modes 0..4; strict <).
 template <int B>
 struct IntraModeChoice {
     int mode = 0;
     int angle = 0;
+    int filterIntra = 5;  // 0..4 = filter-intra mode, 5 = FILTER_INTRA_MODES
     transforms::TxType txType = transforms::TxType::DCT_DCT;
     std::int32_t qc[B * B] = {0};
     std::int32_t dq[B * B] = {0};
@@ -3135,7 +3154,7 @@ void chooseIntraLumaMode(const KeyframeGridCtx& g, int px, int py, bool hasTop, 
             std::uint16_t eob = 0;
             std::uint64_t coeffBits = 0, sse = 0;
             const transforms::TxType tt = chooseIntraLumaTxt<B>(
-                g, px, py, residual, pred, qc, dq, &eob, mode, &coeffBits, &sse);
+                g, px, py, residual, pred, qc, dq, &eob, mode, 5, &coeffBits, &sse);
             std::uint64_t rate = static_cast<std::uint64_t>(me.yModeFacBits[topCtx][leftCtx][mode]) +
                                  coeffBits;
             if (directional) {
@@ -3154,6 +3173,62 @@ void chooseIntraLumaMode(const KeyframeGridCtx& g, int px, int py, bool hasTop, 
                 bestCost = cost;
                 best.mode = mode;
                 best.angle = delta;
+                best.txType = tt;
+                best.eob = eob;
+                std::memcpy(best.qc, qc, sizeof(best.qc));
+                std::memcpy(best.dq, dq, sizeof(best.dq));
+                std::memcpy(best.pred, pred, sizeof(best.pred));
+            }
+        }
+    }
+    // P3-8g: filter-intra candidates (inject_filter_intra_candidates,
+    // mode_decision.c:3298-3345). allintra ENC_MR sets filter_intra_level = 1
+    // (enc_mode_config.c:8871-8882), so set_filter_intra_ctrls (:6305-6324)
+    // admits FILTER_DC..FILTER_PAETH and the SPS carries filter_intra_level = 1.
+    // Each candidate keeps luma mode DC_PRED / angle 0, uses the FI predictor
+    // from the same reconstructed edges, and runs the same TXT search with the
+    // mapped tx-type row (fimode_to_intradir, common_utils.c:33). Its rate is
+    // the DC luma-mode symbol plus the flag=1 symbol and the filter-mode
+    // symbol; the flag=0 cost already paid by regular DC is not charged.
+    const entropy::BlockSize fiBsize =
+        (B == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+    if (entropy::filterIntraAllowed(1, fiBsize, 0,
+                                    static_cast<std::uint32_t>(intra::DC_PRED))) {
+        for (int fi = 0; fi < 5; ++fi) {
+            intra::NeighborContext nctx;
+            nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+            nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
+            std::uint8_t pred[B * B] = {0};
+            intra::buildIntraPredictors(pred, B, intra::DC_PRED, 0, B, B, aboveLeft, above,
+                                        nTopPx, topRightPx, left, nLeftPx, bottomLeftPx, nctx,
+                                        fi);
+            std::int16_t residual[B * B] = {0};
+            for (int y = 0; y < B; ++y)
+                for (int x = 0; x < B; ++x)
+                    residual[y * B + x] = static_cast<std::int16_t>(
+                        g.srcY->at(px + x, py + y) - pred[y * B + x]);
+            std::int32_t qc[B * B] = {0}, dq[B * B] = {0};
+            std::uint16_t eob = 0;
+            std::uint64_t coeffBits = 0, sse = 0;
+            const transforms::TxType tt = chooseIntraLumaTxt<B>(
+                g, px, py, residual, pred, qc, dq, &eob,
+                static_cast<int>(intra::DC_PRED), fi, &coeffBits, &sse);
+            const std::uint64_t rate =
+                static_cast<std::uint64_t>(
+                    me.yModeFacBits[topCtx][leftCtx][static_cast<int>(intra::DC_PRED)]) +
+                coeffBits +
+                static_cast<std::uint64_t>(B == 16 ? g.filterIntraOnCost16
+                                                   : g.filterIntraOnCost8) +
+                static_cast<std::uint64_t>(g.filterIntraModeCost[fi]);
+            const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+                static_cast<std::int64_t>(lambda), static_cast<std::int64_t>(rate),
+                static_cast<std::int64_t>(sse << 4)));
+            if (!haveBest || cost < bestCost) {
+                haveBest = true;
+                bestCost = cost;
+                best.mode = static_cast<int>(intra::DC_PRED);
+                best.angle = 0;
+                best.filterIntra = fi;
                 best.txType = tt;
                 best.eob = eob;
                 std::memcpy(best.qc, qc, sizeof(best.qc));
@@ -4458,16 +4533,25 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
                                  static_cast<entropy::PredictionMode>(choice.mode),
                                  entropy::UV_DC_PRED);
         }
-        // filter_intra flag: allowed for DC_PRED at bsize <= 32x32 with the
-        // SPS filter_intra_level = 1; the walk never picks filter intra, so
-        // the symbol is 0 (:5047-5059).
+        // filter_intra pair (entropy_coding.c:5047-5059): allowed for DC_PRED
+        // at bsize <= 32x32 with the SPS filter_intra_level = 1. The flag and,
+        // when set, the filter mode are written as a pair; regular candidates
+        // carry the sentinel and emit flag 0.
         if (entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
                                         static_cast<std::uint32_t>(choice.mode))) {
-            entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_16X16], 2);
+            entropy::writeFilterIntra(
+                g.w, g.fc, entropy::BLOCK_16X16,
+                static_cast<entropy::FilterIntraMode>(choice.filterIntra));
         }
+        // P3-8g: the luma TXT/coefficient tx-type context uses the mapped
+        // filter-intra direction for FI candidates (common_utils.c:33).
+        const int intraDir =
+            (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? static_cast<int>(l16_rdo::fimodeToIntradir[choice.filterIntra])
+                : choice.mode;
         entropy::writeBlockCoeffs(g.w, g.fc, g.naY, choice.qc, g.lscan16, entropy::TX_16X16,
                                   entropy::BLOCK_16X16, choice.eob, miRow, miCol, 1,
-                                  static_cast<entropy::PredictionMode>(choice.mode),
+                                  static_cast<entropy::PredictionMode>(intraDir),
                                   entropy::COMPONENT_LUMA,
                                   static_cast<entropy::TxType>(static_cast<int>(choice.txType)),
                                   g.qindex, 0,
@@ -4777,11 +4861,17 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         }
         if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
                                         static_cast<std::uint32_t>(choice.mode))) {
-            entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
+            entropy::writeFilterIntra(
+                g.w, g.fc, entropy::BLOCK_8X8,
+                static_cast<entropy::FilterIntraMode>(choice.filterIntra));
         }
+        const int intraDir =
+            (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? static_cast<int>(l16_rdo::fimodeToIntradir[choice.filterIntra])
+                : choice.mode;
         entropy::writeBlockCoeffs(
             g.w, g.fc, g.naY, choice.qc, g.uscan8, entropy::TX_8X8, entropy::BLOCK_8X8,
-            choice.eob, miRow, miCol, 1, static_cast<entropy::PredictionMode>(choice.mode),
+            choice.eob, miRow, miCol, 1, static_cast<entropy::PredictionMode>(intraDir),
             entropy::COMPONENT_LUMA, static_cast<entropy::TxType>(static_cast<int>(choice.txType)),
             g.qindex, 0, g.lumaMiCols, g.lumaMiRows);
     }

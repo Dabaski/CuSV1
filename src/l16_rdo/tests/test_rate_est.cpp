@@ -2984,6 +2984,17 @@ TEST_CASE("l16_rdo transformTypeRateEstimation updates the intra ext-tx cdf") {
     CHECK(fc.intra_ext_tx_cdf[2][2][0][5] == 1);
 }
 
+TEST_CASE("l16_rdo fimodeToIntradir matches the reference mapping") {
+    // common_utils.c:33: {DC_PRED, V_PRED, H_PRED, D157_PRED, DC_PRED}.
+    static const int want[5] = {
+        (int)l16_rdo::DC_PRED, (int)l16_rdo::V_PRED, (int)l16_rdo::H_PRED,
+        (int)l16_rdo::D157_PRED, (int)l16_rdo::DC_PRED};
+    for (int f = 0; f < 5; ++f) {
+        CAPTURE(f);
+        CHECK((int)l16_rdo::fimodeToIntradir[f] == want[f]);
+    }
+}
+
 // The tx-type walk oracle: an independent transcription of rd_cost.c:107-:153
 // plus its consumed tables (get_ext_tx_set_type/get_ext_tx_set/get_ext_tx_
 // types, av1_num_ext_tx_set, ext_tx_set_index, av1_ext_tx_ind,
@@ -3003,7 +3014,8 @@ static std::int32_t oracleTxTypeRateR3(l16_rdo::MdRateEstimationContext* me, std
         {3, 4, 5, 8, 6, 7, 9, 10, 11, 0, 1, 2, 0, 0, 0, 0},
         {7, 8, 9, 12, 10, 11, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6},
     };
-    static const int fimodeToIntradir[5] = {0, 1, 2, 6, 12};
+    // common_utils.c:33: FILTER_PAETH_PRED maps to DC_PRED (0), not PAETH_PRED.
+    static const int fimodeToIntradir[5] = {0, 1, 2, 6, 0};
     int sqrUp = txsizeSqrUpMap[txSize];
     int setType;
     if (sqrUp > 3) {
