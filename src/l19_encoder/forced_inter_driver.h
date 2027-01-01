@@ -406,6 +406,20 @@ struct F1FrameDecision {
     // without IFS.
     std::uint32_t interpFilters;
     std::uint32_t ifs;
+    // P3-6d: tile-0 luma TU0 transform type and the inter chroma transform
+    // type (the ClBlk tx_type[0] / tx_type_uv; both 0 = DCT_DCT) reported by
+    // the 8-bit low-delay P multi-tile leaf. Zero when multi-type TXT search
+    // is off (keyframes, the pinned legacy 64x64 path, the 4:4:4/4:2:2 and
+    // HBD leaves).
+    std::uint32_t txTypeY;
+    std::uint32_t txTypeUv;
+    // P3-6d: the restoration pass-2 re-decision's tile-0 transform types
+    // (blk2.tx_type[0] / blk2.tx_type_uv at the pass-2 decideInterBlock64).
+    // Pass 2 must run the same TXT search as pass 1 so the emitted stream
+    // carries the transform types the restoration drive filtered. Zero when
+    // no restoration pass ran or multi-type TXT search is off.
+    std::uint32_t pass2TxTypeY;
+    std::uint32_t pass2TxTypeUv;
 };
 
 // P4-6 F1: the low-delay P session state (64x64 tile grid; 4:2:0/mono full-RD

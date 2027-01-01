@@ -6403,14 +6403,20 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                     }
                 }
                 if (!monochrome) {
+                // P3-6d: for inter blocks the decoder derives the chroma
+                // transform type from the luma tx type at the chroma TU's
+                // origin (av1_get_tx_type: the luma TU0 type); the decision
+                // carries it as blk.tx_type_uv (DCT_DCT for the DCT-only
+                // paths). No chroma tx-type symbol is written (LUMA-only).
+                const entropy::TxType uvTxType = (entropy::TxType)blk.tx_type_uv;
                 entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
                                           entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                          entropy::DCT_DCT, qindex);
+                                          uvTxType, qindex);
                 entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_32X32,
                                           entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                          entropy::DCT_DCT, qindex);
+                                          uvTxType, qindex);
                 }
             }
         } else {
@@ -6473,9 +6479,12 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         for (int comp = 0; comp < 2; ++comp) {
             if (carriedState && cEob[comp] == 0) continue;
             pixels::Plane& crecon = comp ? reconV : reconU;
+            // P3-6d: the chroma inverse transform follows blk.tx_type_uv
+            // (the decoder's av1_get_tx_type derivation; IDTX when luma TU0
+            // chose it, DCT_DCT otherwise).
             transforms::invTxfm2dAdd32x32(cDq[comp], &crecon.at(0, 0),
                                           static_cast<std::uint32_t>(crecon.stride()),
-                                          transforms::TxType::DCT_DCT);
+                                          (transforms::TxType)blk.tx_type_uv);
         }
         }
     }

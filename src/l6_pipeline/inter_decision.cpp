@@ -530,6 +530,16 @@ struct DecisionState {
     std::uint8_t txReconY[2][64 * 64]{};
     std::uint8_t txQuantY[2][64 * 64 * 4]{};
     std::uint8_t txRecCoeffY[2][64 * 64 * 4]{};
+    // P3-6d: TXT per-tx-type scratch planes (the reference's
+    // quant_coeff_ptr[tx_type] / recon_coeff_ptr[tx_type] / recon_ptr[tx_type]
+    // for tx_type != DCT_DCT; index 0 - DCT_DCT - uses the candidate's own
+    // planes). Bound onto FlCtx in configureFullRd.
+    std::uint8_t txtQuantStore[16][64 * 64 * 4]{};
+    std::uint8_t txtRecCoeffStore[16][64 * 64 * 4]{};
+    std::uint8_t txtReconStore[16][64 * 64 * 2]{};
+    mdc::PicBuf txtQuantViews[16];
+    mdc::PicBuf txtRecCoeffViews[16];
+    mdc::PicBuf txtReconViews[16];
     // txfm-context neighbour array (PU granularity 4: 16 entries for 64 px);
     // reset 0xFF per the reference md_txfm_context_array reset, updated per
     // decided leaf with the chosen tx size (mode_decision_update_neighbor_arrays).
@@ -2188,6 +2198,8 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
 
     TxsCtrls txs{};
     setTxsCtrls(txs, out.txsLevel, false);
+    TxtCtrls txt{};
+    setTxtCtrls(txt, out.txtLevel);
     TxShortcutCtrls tsc{};
     setTxShortcutCtrls(tsc, out.txShortcutLevel);
     SpatialSseCtrls sse{};
@@ -2255,7 +2267,41 @@ void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
     fl.spatialSseLevel = sse.level;
     fl.txsEnabled = txs.enabled;
     fl.txMode = out.txMode;
-    fl.txtEnabled = 0;  // P3-6b fold (DCT_DCT only)
+    // P3-6d: multi-type TXT search is enabled per call (InterDecisionInput::
+    // enableTxt: the production 8-bit 4:2:0/mono low-delay P leaf). Every other
+    // caller keeps the P3-6b DCT_DCT fold, so the artifact/legacy/re-rank
+    // proxy decisions stay byte-identical. ENC_MR non-base cell: txtLevel 3
+    // (groups 6, satd early exit 15, qp-based scaling flag 0 per
+    // enc_handle.c:3768-:3781 at ENC_MR, txt_rate_cost_th 250).
+    fl.txtEnabled = (in.enableTxt != 0) ? txt.enabled : 0;
+    fl.txtGroupInterLt16x16 = (in.enableTxt != 0) ? txt.txtGroupInterLt16x16 : 0;
+    fl.txtGroupInterGtEq16x16 = (in.enableTxt != 0) ? txt.txtGroupInterGtEq16x16 : 0;
+    fl.txtGroupIntraLt16x16 = (in.enableTxt != 0) ? txt.txtGroupIntraLt16x16 : 0;
+    fl.txtGroupIntraGtEq16x16 = (in.enableTxt != 0) ? txt.txtGroupIntraGtEq16x16 : 0;
+    fl.txtEarlyExitDistTh = (in.enableTxt != 0) ? txt.earlyExitDistTh : 0;
+    fl.txtEarlyExitCoeffTh = (in.enableTxt != 0) ? txt.earlyExitCoeffTh : 0;
+    fl.txtSatdEarlyExitThIntra = (in.enableTxt != 0) ? txt.satdEarlyExitThIntra : 0;
+    fl.txtSatdEarlyExitThInter = (in.enableTxt != 0) ? txt.satdEarlyExitThInter : 0;
+    fl.txtSatdThQWeight = (in.enableTxt != 0) ? txt.satdThQWeight : 0;
+    fl.txtRateCostTh = (in.enableTxt != 0) ? txt.txtRateCostTh : 0;
+    fl.txtQpBasedThScaling = 0;  // enc_handle.c:3778: txt_qp_based_th_scaling = 0 at ENC_MR
+    fl.txtQp = 30;                // the cell's static QP (makeDecisionMdCfgOut pcs.qp)
+    fl.txsDepth1TxtGroupOffset = static_cast<std::uint8_t>(txs.depth1TxtGroupOffset);
+    fl.txsDepth2TxtGroupOffset = static_cast<std::uint8_t>(txs.depth2TxtGroupOffset);
+    for (int t = 0; t < 16; ++t) {
+        s.txtQuantViews[t] = mdc::PicBuf{};
+        s.txtQuantViews[t].buf = s.txtQuantStore[t];
+        s.txtQuantViews[t].stride = 64 * 4;
+        s.txtRecCoeffViews[t] = mdc::PicBuf{};
+        s.txtRecCoeffViews[t].buf = s.txtRecCoeffStore[t];
+        s.txtRecCoeffViews[t].stride = 64 * 4;
+        s.txtReconViews[t] = mdc::PicBuf{};
+        s.txtReconViews[t].buf = s.txtReconStore[t];
+        s.txtReconViews[t].stride = 64;
+    }
+    fl.txtQuant = s.txtQuantViews;
+    fl.txtRecCoeff = s.txtRecCoeffViews;
+    fl.txtRecon = s.txtReconViews;
     fl.txsPrevDepthCoeffExitTh = txs.prevDepthCoeffExitTh;
     fl.txsIntraClassMaxDepthSq = txs.intraClassMaxDepthSq;
     fl.txsIntraClassMaxDepthNsq = txs.intraClassMaxDepthNsq;

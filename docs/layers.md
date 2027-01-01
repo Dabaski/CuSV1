@@ -8946,6 +8946,41 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   path keep EIGHTTAP_REGULAR; HBD IFS decision uses the 8-bit downshifted
   proxy; dual filter 0; TX types stay DCT_DCT only.
 
+- Multi-type transform search (TXT) on the 8-bit 4:2:0/mono low-delay P leaf
+  (P3-6d) (2026-12-31): the P3-6b DCT-only TXT fold is replaced by the full
+  `tx_type_search` port and enabled on the production 8-bit 4:2:0/mono low-
+  delay P multi-tile leaf (pass-1 decision and restoration pass-2 re-
+  decision). Under the ENC_MR reduced_tx_set = 1 inter set the TX_32X32 TUs
+  (depth 1; 64x64 blocks are capped at inter TX-depth class 1) evaluate
+  DCT_DCT and IDTX per TU under the TXT rate-cost threshold (txtRateCostTh =
+  250), the 15% inter SATD early exit and the coefficient/distortion early-
+  exit thresholds; the TX_64X64 depth-0 arm stays DCT_DCT.
+  `InterDecisionInput::enableTxt` gates the search per call, so
+  keyframes/intra, the pinned legacy 64x64 path, the 4:4:4/4:2:2 and HBD
+  leaves and every other caller stay byte-identical. For inter blocks the
+  chroma transform type follows the luma TU0 type (av1_get_tx_type; carried as
+  blk.tx_type_uv) and the carried emission and recon chains use it; luma TUs
+  emit their own tx-type symbol per coded TU. TDD: 3 new l6 tests (IDTX RD
+  selection, SATD early exit, rate-cost threshold): RED 3 cases failing
+  (transform_type 0 vs 9 etc.), GREEN 3 cases / 29 assertions; 3 new l19 tests
+  (IDTX selection, DCT SATD control, restoration pass-2 carry): RED
+  pass2TxTypeY/Uv 0 vs 9, GREEN 3 cases / 35 assertions; enableTxt=0 mutation
+  fails the IDTX test on txTypeY/txTypeUv/fullDist/totalRate/chosenCost while
+  the DCT control passes. Full l19 76/76 cases, 186,973 assertions; l17
+  205/205, 167,885; l6 582/582, 1,499,137; l15 312/312, 31,611; CLI 79/79,
+  958,191. Decoder validation: probe_p3_6d.py 12/12 cases (IDTX streams 113 ->
+  74 B, frame-1 luma SSE 21,919 -> 976 = 15,616/16; restoration+IDTX 125 -> 88
+  B; 4:4:4/flat/step-3 controls unchanged; FFmpeg/libdav1d and libaom-av1
+  equal recon). 16 legacy probes ALL_OK (the 64x64 filtered P chain 3,199 ->
+  2,426 B etc., both decoders == recon; the restoration pass-2 omission was
+  found and fixed here). Proof-matrix part 3 (936 cases, 479.5 s) and part 4
+  (1,392 cases, 724.3 s) re-run: 0 failures. Release CTest 25/25 in 262.15 s;
+  Debug ASan CTest 25/25 in 1115.09 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+  Limits: TXT only on the 8-bit 4:2:0/mono low-delay P leaf (DCT_DCT/IDTX
+  under reduced_tx_set = 1); keyframes/intra, legacy 64x64, 4:4:4/4:2:2 and
+  HBD leaves stay DCT_DCT only; non-reduced tx sets, intra TXT, ssim/ac_bias
+  and update_skip_ctx_dc_sign_ctx remain open.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -129,6 +129,13 @@ struct InterDecisionInput {
     // filter pack back onto the candidate and charges the switchable rate in
     // the fast cost. 0 keeps every pre-P2-15 cell byte-identical.
     std::uint8_t enableIfs;
+    // P3-6d: multi-type TXT search in the full-RD chain (MDS3 tx_type_search).
+    // enableTxt = 1 enables the ENC_MR txt controls (txtLevel 3: the
+    // DCT_DCT/IDTX reduced-set candidates, the satd early exit and the
+    // txt_rate_cost_th skip) for this decision call. 0 keeps the P3-6b
+    // DCT_DCT-only fold, so every pre-P3-6d caller (artifact/legacy/re-rank
+    // proxy decisions) stays byte-identical.
+    std::uint8_t enableTxt;
     // P2-15b: inter-intra on the top-left 32x32 leaf (artifact F2 cell).
     // enableInterintra = 1 sets SPS enable_interintra_compound = 1, runs the
     // reference inj_non_simple_modes II injection through the real

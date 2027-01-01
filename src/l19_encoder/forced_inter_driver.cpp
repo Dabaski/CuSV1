@@ -2608,6 +2608,13 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 // symbol for nontranslation GLOBALMV leaves. The pinned legacy
                 // 64x64 path is untouched.
                 in.enableIfs = (gmBorder == 0) ? 1 : 0;
+                // P3-6d: multi-type TXT search in the full-RD chain for this
+                // leaf (the reference ENC_MR txtLevel-3 arm: reduced-set
+                // DCT_DCT/IDTX candidates, satd early exit, txt_rate_cost_th).
+                // The 4:4:4/4:2:2 and HBD leaves (proxy decision + real-plane
+                // re-rank) and the pinned legacy 64x64 path keep the DCT-only
+                // fold in this slice.
+                in.enableTxt = 1;
                 // P4-12j: the frame-level GM preset (zero = no GM).
                 if (gmWmtype != 0) {
                     if (gmBorder > 0) {
@@ -2664,6 +2671,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     result->interpFilters =
                         static_cast<std::uint32_t>(blk.block_mi.interp_filters);
                     result->ifs = (!enc->chroma444 && !enc->chroma422 && gmBorder == 0) ? 1u : 0u;
+                    result->txTypeY = static_cast<std::uint32_t>(blk.tx_type[0]);
+                    result->txTypeUv = static_cast<std::uint32_t>(blk.tx_type_uv);
                 }
                 pipeline::encodeFrameInterQ(
                     srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
@@ -2945,6 +2954,13 @@ entUnits[p].data()
                     // P4-12u: the restoration pass-2 re-decision runs the same
                     // switchable-filter search as pass 1.
                     in.enableIfs = (gmBorder == 0) ? 1 : 0;
+                    // P3-6d: pass 2 must also run the same multi-type TXT
+                    // search as pass 1. The restoration drive built its
+                    // parameters (and the emitted recon) from the pass-1
+                    // stream; a DCT-only pass-2 re-decision would carry
+                    // different transform types/coefficients than the recon
+                    // the drive filtered.
+                    in.enableTxt = 1;
                     // P4-12l: the restoration pass-2 re-decision uses the same
                     // frame-level GM preset as pass 1 (the header carries it).
                     if (gmWmtype != 0) {
@@ -2977,6 +2993,10 @@ entUnits[p].data()
                     if (t == 0 && result != nullptr) {
                         result->pass2GmApplied = (gmWmtype != 0) ? 1u : 0u;
                         result->pass2Mode = blk2.block_mi.mode;
+                        result->pass2TxTypeY =
+                            static_cast<std::uint32_t>(blk2.tx_type[0]);
+                        result->pass2TxTypeUv =
+                            static_cast<std::uint32_t>(blk2.tx_type_uv);
                     }
                     pipeline::encodeFrameInterQ(
                         srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,

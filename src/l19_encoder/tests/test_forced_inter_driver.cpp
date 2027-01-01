@@ -4224,3 +4224,128 @@ TEST_CASE("P4-12w: HBD low-delay P 10/12-bit selects switchable interpolation fi
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P3-6d: multi-type transform search (TXT) on the 8-bit 4:2:0/mono low-delay
+// P leaf. The ENC_MR cell's reduced_tx_set=1 inter ext-tx set is DCT_IDTX, so
+// the leaf's tx_type_search tests DCT_DCT and IDTX per TU under the TXT
+// rate-cost gate (txtRateCostTh=250) and the 15% SATD early exit
+// (satdEarlyExitThInter=15). A 64x64 inter leaf whose frame-1 residual is a 4x4
+// block of +120 impulses at the TU0 origin (TX_32X32 at tx_depth=1) selects
+// IDTX for luma TU0: DCT_DCT eob 186 / dist 350,704 / cost 60,384,634 vs IDTX
+// eob 25 / dist 15,616 / cost 6,405,635. The inter chroma transform type
+// follows luma TU0 (IDTX), and the final leaf decision reports txDepth=1,
+// txTypeY=9, txTypeUv=9.
+TEST_CASE("P3-6d: 8-bit low-delay P 4:2:0 selects IDTX for a corner TU0 residual") {
+    const int W = 128, H = 128;
+    l19_encoder::LowDelayPEncoder* enc =
+        l19_encoder::lowDelayPCreate(4, false, W, H, false, false, false, false, false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> dst(1u << 20, 0);
+    pixels::Plane rY(W, H, 8), rU(W / 2, H / 2, 8), rV(W / 2, H / 2, 8);
+    pixels::Plane fY(W, H, 8), fU(W / 2, H / 2, 8), fV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d[2]{};
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+        if (f == 1) {
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) fY.at(x, y) = 248;
+        }
+        for (int r = 0; r < H / 2; ++r)
+            for (int c = 0; c < W / 2; ++c) { fU.at(c, r) = 128; fV.at(c, r) = 128; }
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+    }
+    CHECK(d[0].txTypeY == 0u);   // keyframe: reporting left zero
+    CHECK(d[0].txTypeUv == 0u);
+    CHECK(d[1].skip == 0u);
+    CHECK(d[1].txDepth == 1u);   // TX_32X32 TUs (the depth-0 TX_64X64 stays DCT_DCT)
+    CHECK(d[1].txTypeY == 9u);   // IDTX for luma TU0
+    CHECK(d[1].txTypeUv == 9u);  // inter chroma follows luma TU0
+    CHECK(d[1].mode == 13);      // the single-leaf inter winner
+    CHECK(d[1].mvX == 0);
+    CHECK(d[1].mvY == 0);
+    CHECK(d[1].fullDist == 15616ull);
+    CHECK(d[1].totalRate == 81699ull);
+    CHECK(d[1].chosenCost == 7399758ull);
+    l19_encoder::lowDelayPDestroy(enc);
+}
+
+// P3-6d: the same leaf keeps DCT_DCT when the residual is a 4x4 grid of +120
+// impulses at stride 3 (positions 0,3,6,9): DCT_DCT's SATD is 6,259 and IDTX's
+// is 7,680, so the 15% SATD early exit prunes IDTX and the leaf reports
+// txDepth=1, txTypeY=0, txTypeUv=0 (dist 3,092,016, rate 112,448). This pins
+// content-driven TXT selection rather than an unconditional IDTX override.
+TEST_CASE("P3-6d: 8-bit low-delay P 4:2:0 SATD early exit keeps DCT_DCT") {
+    const int W = 128, H = 128;
+    l19_encoder::LowDelayPEncoder* enc =
+        l19_encoder::lowDelayPCreate(4, false, W, H, false, false, false, false, false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> dst(1u << 20, 0);
+    pixels::Plane rY(W, H, 8), rU(W / 2, H / 2, 8), rV(W / 2, H / 2, 8);
+    pixels::Plane fY(W, H, 8), fU(W / 2, H / 2, 8), fV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d[2]{};
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+        if (f == 1) {
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) fY.at(3 * x, 3 * y) = 248;
+        }
+        for (int r = 0; r < H / 2; ++r)
+            for (int c = 0; c < W / 2; ++c) { fU.at(c, r) = 128; fV.at(c, r) = 128; }
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+    }
+    CHECK(d[1].skip == 0u);
+    CHECK(d[1].txDepth == 1u);
+    CHECK(d[1].txTypeY == 0u);   // DCT_DCT: IDTX pruned by the SATD early exit
+    CHECK(d[1].txTypeUv == 0u);
+    CHECK(d[1].mode == 13);
+    CHECK(d[1].fullDist == 3092016ull);
+    CHECK(d[1].totalRate == 112448ull);
+    CHECK(d[1].chosenCost == 403211695ull);
+    l19_encoder::lowDelayPDestroy(enc);
+}
+
+// P3-6d: the restoration pass-2 re-decision must run the same multi-type TXT
+// search as pass 1. The restoration drive builds its parameters and the emitted
+// recon from the pass-1 stream; a DCT-only pass-2 re-decision (the historical
+// omission of in.enableTxt on the pass-2 decideInterBlock64 input) emits
+// different transform types/coefficients than the recon that was filtered, so
+// decoders diverge from the encoder recon. Corner-impulse fixture with
+// restoration enabled: pass 1 selects IDTX for luma TU0 (txTypeY 9) and the
+// pass-2 re-decision must select the same IDTX (pass2TxTypeY 9).
+TEST_CASE("P3-6d: restoration pass-2 re-decision carries the TXT transform type") {
+    const int W = 128, H = 128;
+    l19_encoder::LowDelayPEncoder* enc =
+        l19_encoder::lowDelayPCreate(4, /*restoration*/ true, W, H, false, false, false, false,
+                                     false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> dst(1u << 20, 0);
+    pixels::Plane rY(W, H, 8), rU(W / 2, H / 2, 8), rV(W / 2, H / 2, 8);
+    pixels::Plane fY(W, H, 8), fU(W / 2, H / 2, 8), fV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d[2]{};
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+        if (f == 1) {
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) fY.at(x, y) = 248;
+        }
+        for (int r = 0; r < H / 2; ++r)
+            for (int c = 0; c < W / 2; ++c) { fU.at(c, r) = 128; fV.at(c, r) = 128; }
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+    }
+    CHECK(d[1].skip == 0u);
+    CHECK(d[1].txDepth == 1u);
+    CHECK(d[1].txTypeY == 9u);   // IDTX selected by pass 1
+    CHECK(d[1].txTypeUv == 9u);  // chroma follows luma TU0
+    CHECK(d[1].pass2TxTypeY == 9u);   // pass 2 re-decides to the same IDTX
+    CHECK(d[1].pass2TxTypeUv == 9u);
+    l19_encoder::lowDelayPDestroy(enc);
+}

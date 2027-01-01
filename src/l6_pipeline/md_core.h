@@ -697,6 +697,32 @@ struct FlCtx {
     std::uint8_t txsInterClassMaxDepthSq;   // ctx->txs_ctrls.inter_class_max_depth_sq
     std::uint8_t txsInterClassMaxDepthNsq;  // ctx->txs_ctrls.inter_class_max_depth_nsq
     std::uint32_t txsQuadrantThSf;          // ctx->txs_ctrls.quadrant_th_sf
+    // P3-6d: the txt_ctrls window the multi-type tx_type_search reads
+    // (product_coding_loop.c:4600-:4672, :4895-:4907) plus the TXS
+    // depth1/depth2 txt group offsets (get_tx_type_group :4246-:4266).
+    std::uint8_t txtGroupInterLt16x16;      // ctx->txt_ctrls.txt_group_inter_lt_16x16
+    std::uint8_t txtGroupInterGtEq16x16;    // ctx->txt_ctrls.txt_group_inter_gt_eq_16x16
+    std::uint8_t txtGroupIntraLt16x16;      // ctx->txt_ctrls.txt_group_intra_lt_16x16
+    std::uint8_t txtGroupIntraGtEq16x16;    // ctx->txt_ctrls.txt_group_intra_gt_eq_16x16
+    std::uint32_t txtEarlyExitDistTh;       // ctx->txt_ctrls.early_exit_dist_th
+    std::uint32_t txtEarlyExitCoeffTh;      // ctx->txt_ctrls.early_exit_coeff_th
+    std::uint16_t txtSatdEarlyExitThIntra;  // ctx->txt_ctrls.satd_early_exit_th_intra
+    std::uint16_t txtSatdEarlyExitThInter;  // ctx->txt_ctrls.satd_early_exit_th_inter
+    std::uint16_t txtSatdThQWeight;         // ctx->txt_ctrls.satd_th_q_weight
+    std::uint16_t txtRateCostTh;            // ctx->txt_ctrls.txt_rate_cost_th
+    std::uint8_t txtQpBasedThScaling;       // scs->qp_based_th_scaling_ctrls.txt_qp_based_th_scaling
+    std::uint32_t txtQp;                    // scs->static_config.qp
+    std::uint8_t txsDepth1TxtGroupOffset;   // ctx->txs_ctrls.depth1_txt_group_offset
+    std::uint8_t txsDepth2TxtGroupOffset;   // ctx->txs_ctrls.depth2_txt_group_offset
+    // P3-6d: the TXT per-tx-type scratch planes (the reference's
+    // recon_ptr[tx_type] / quant_coeff_ptr[tx_type] / recon_coeff_ptr[tx_type]
+    // for tx_type != DCT_DCT; index 0 is unused - DCT_DCT uses cand_bf's own
+    // planes). Bound by the caller (DecisionState owns the storage; these are
+    // pointers to the 16-entry PicBuf view arrays, keeping FlCtx small enough
+    // for the value-embedded test fixtures).
+    const PicBuf* txtQuant;
+    const PicBuf* txtRecCoeff;
+    const PicBuf* txtRecon;
     MdCandBf* cand_bf_tx_depth_1;           // ctx->cand_bf_tx_depth_1
     MdCandBf* cand_bf_tx_depth_2;           // ctx->cand_bf_tx_depth_2
     // P3-6: the tx-depth / TU-iteration cursors perform_tx_partitioning and

@@ -5368,16 +5368,55 @@ void txSearchUpdateReconSampleNeighborArray(NeighborArrayUnit* na, const std::ui
 
 namespace {
 
-// product_coding_loop.c:4534-:5037 tx_type_search, narrowed to the DCT_DCT
-// arm: the rows reach it only with only_dct_dct true (TXT off or an MDS3
-// DCT-only shortcut), where the reference's tx-type loop evaluates exactly one
-// candidate (DCT_DCT) and all TXT-only state (satd early exit, ssim passes,
-// copy_txt_data, the per-tx-type scratch buffers) is dead. The multi-type TXT
-// search is the named P3-6b gate asserted below (a REAL gate: the arm is
-// genuinely unported, so a documented no-op would silently produce wrong
-// results for a non-DCT_DCT candidate).
-void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t tx_search_skip_flag,
-                         std::uint32_t qindex, std::uint64_t* y_coeff_bits, std::uint64_t y_full_distortion[2][2]) {
+// definitions.h:1056-1059 tx_type_group (INVALID_TX_TYPE == 16; the enum
+// values are the reference's definitions.h:1031-1047 order).
+const std::int32_t kTxTypeGroup[6][16] = {
+    {0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16},   // DCT_DCT
+    {10, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16},  // V_DCT, H_DCT
+    {3, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16},   // ADST_ADST
+    {1, 2, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16},    // ADST_DCT, DCT_ADST
+    {6, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16},    // FLIPADST_FLIPADST, IDTX
+    {4, 5, 7, 8, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16},      // FLIPADST_DCT, DCT_FLIPADST,
+                                                                        // ADST_FLIPADST, FLIPADST_ADST,
+                                                                        // V_ADST, H_ADST, V_FLIPADST,
+                                                                        // H_FLIPADST
+};
+
+// product_coding_loop.c:4246-:4266 get_tx_type_group.
+std::uint8_t getTxTypeGroup(const FlCtx& ctx, const MdCandBf& cand_bf, bool only_dct_dct) {
+    int tx_group = 1;
+    if (!only_dct_dct) {
+        const entropy::TxSize tx_size = entropy::txDepthToTxSize[ctx.tx_depth][static_cast<int>(ctx.geom.bsize)];
+        const int tx_width = entropy::txSizeWide[tx_size];
+        const int tx_height = entropy::txSizeHigh[tx_size];
+        if (isIntraMode(cand_bf.cand->mode)) {
+            tx_group = (tx_width < 16 || tx_height < 16) ? ctx.txtGroupIntraLt16x16 : ctx.txtGroupIntraGtEq16x16;
+        } else {
+            tx_group = (tx_width < 16 || tx_height < 16) ? ctx.txtGroupInterLt16x16 : ctx.txtGroupInterGtEq16x16;
+        }
+    }
+    if (ctx.tx_depth == 1) {
+        tx_group = std::max(tx_group - ctx.txsDepth1TxtGroupOffset, 1);
+    } else if (ctx.tx_depth == 2) {
+        tx_group = std::max(tx_group - ctx.txsDepth2TxtGroupOffset, 1);
+    }
+    return static_cast<std::uint8_t>(tx_group);
+}
+
+// product_coding_loop.c:4534-:5037 tx_type_search. P3-6d: the full tx-type
+// loop is ported. The pinned ENC_MR build sets reduced_tx_set = 1 and
+// tuneSsimLevel = 0 / acBias = 0.0; under reduced_tx_set = 1 the inter
+// ext-tx set is DCT_IDTX (get_ext_tx_set_type), so av1_ext_tx_used admits
+// exactly DCT_DCT (group 0) and IDTX (group 4) and the remaining groups are
+// filtered out by the ext-tx-used check. The per-tx-type scratch planes
+// (txtQuant/txtRecCoeff/txtRecon) are the reference's
+// quant_coeff_ptr[tx_type] / recon_coeff_ptr[tx_type] / recon_ptr[tx_type].
+// Dead in the pinned build: the ac_bias/psy joins (effective_ac_bias == 0.0),
+// the tune_ssim passes (tuneSsimLevel == 0) and the update_skip_ctx_dc_sign_ctx
+// arm (updateSkipCtxDcSignCtx == 0) - documented no-ops, not ports of dead
+// code.
+void txTypeSearch(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t tx_search_skip_flag,
+                  std::uint32_t qindex, std::uint64_t* y_coeff_bits, std::uint64_t y_full_distortion[2][2]) {
     MdCand* cand = cand_bf->cand;
     const std::uint32_t full_lambda = ctx->full_lambda_md[0];
     const bool is_inter = (isInterMode(cand->mode) || cand->use_intrabc) ? true : false;
@@ -5387,11 +5426,11 @@ void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
     const int txbwidth = entropy::txSizeWide[tx_size_original];
     const int txbheight_original = entropy::txSizeHigh[tx_size_original];
     const int txbheight = txbheight_original >> ctx->mds_subres_step;
+    // Do not turn ON TXT search beyond this point (product_coding_loop.c:4554).
     const bool only_dct_dct = searchDctDctOnly(*ctx, *cand_bf, ctx->tx_depth, is_inter ? 1 : 0) ||
                               tx_search_skip_flag != 0;
-    assert(only_dct_dct &&
-           "P3-6 named gate: the multi-type TXT tx_type_search arm (non-DCT_DCT candidates) is P3-6b");
-    (void)only_dct_dct;
+    const std::int32_t tx_set_type =
+        l16_rdo::getExtTxSetType(static_cast<int>(tx_size_original), is_inter ? 1 : 0, ctx->reducedTxSet ? 1 : 0);
     // effective_ac_bias: the pinned build forces acBias == 0.0
     // (inter_decision.cpp:2199; ac_bias.c:197-:211 scales 0.0 to 0.0), so the
     // reference's psy-distortion joins (product_coding_loop.c:4777-:4789,
@@ -5401,7 +5440,7 @@ void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
     (void)effective_ac_bias;
     // tuneSsimLevel: the pinned build forces tuneSsimLevel == 0 (inter_decision.cpp:2202;
     // tune = 0, TUNE_VQ), so the reference's SSIM passes (product_coding_loop.c:4641-:4645,
-    // product_coding_loop.c:4911-:4958, product_coding_loop.c:4964-:5011) never fire. Documented no-op - not a port of dead code.
+    // product_coding_loop.c:4911-:4958, :4964-:5011) never fire. Documented no-op - not a port of dead code.
     if (ctx->mds_subres_step == 2) {
         if (tx_size == entropy::TX_64X64) {
             tx_size = entropy::TX_64X16;
@@ -5461,114 +5500,230 @@ void txTypeSearchDctOnly(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
     // fullLoopLumaDcSignNa) is landed and ready if the pinned build ever
     // enables the flag.
     ctx->threeQuadEnergy = 0;
-    std::int32_t* quant_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->quant.buf);
-    std::int32_t* recon_coeff_ptr = reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf);
     std::int32_t* tx_coeff_y = reinterpret_cast<std::int32_t*>(ctx->txCoeffs.buf);
-    std::uint16_t eob_txt = 0;
-    std::uint8_t quantized_dc_txt = 0;
-    if (!tx_search_skip_flag) {
-        const std::int16_t* residual_y = reinterpret_cast<const std::int16_t*>(cand_bf->residual.buf);
-        ctx->fullLoopLeaves.estimateTransformFn(
-            ctx->fullLoopLeafUser, residual_y + txb_origin_index, cand_bf->residual.stride,
-            tx_coeff_y + ctx->txb_1d_offset, static_cast<int>(tx_size), 8, 0 /* DCT_DCT */, 0 /* PLANE_TYPE_Y */,
-            pf_shape, &ctx->threeQuadEnergy);
-        quantized_dc_txt = ctx->fullLoopLeaves.quantizeInvQuantizeFn(
-            ctx->fullLoopLeafUser, tx_coeff_y + ctx->txb_1d_offset, quant_coeff_ptr + ctx->txb_1d_offset,
-            recon_coeff_ptr + ctx->txb_1d_offset, qindex, ctx->segQpOffset, static_cast<int>(tx_size), &eob_txt,
-            0 /* COMPONENT_LUMA */, 8, 0 /* DCT_DCT */, ctx->lumaTxbSkipContext, ctx->lumaDcSignContext,
-            static_cast<int>(cand->mode), full_lambda, false);
+    // Best-tx-type pass state (product_coding_loop.c:4597-:4647).
+    std::uint64_t best_cost_tx_search = static_cast<std::uint64_t>(~0ULL);
+    std::uint64_t dct_dct_cost = static_cast<std::uint64_t>(~0ULL);
+    int best_satd_tx_search = std::numeric_limits<int>::max();
+    std::uint16_t satd_early_exit_th = only_dct_dct ? 0
+        : is_inter                                 ? ctx->txtSatdEarlyExitThInter
+                                                   : ctx->txtSatdEarlyExitThIntra;
+    if (ctx->txtSatdThQWeight) {
+        std::uint32_t q_weight = 1, q_weight_denom = 1;
+        l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->txtQpBasedThScaling != 0, &q_weight, &q_weight_denom,
+                                                        ctx->txtQp);
+        satd_early_exit_th = static_cast<std::uint16_t>(
+            (static_cast<std::uint32_t>(satd_early_exit_th) * q_weight + (q_weight_denom >> 1)) / q_weight_denom);
     }
-    const std::uint32_t eob = eob_txt;
-    const std::uint32_t y_has_coeff = eob > 0;
-    // Distortion: spatial SSE (or intra at tx_depth > 0) uses the recon chain;
-    // otherwise the TX-domain kernel over the quantized coefficients.
-    if (ctx->mds_do_spatial_sse || (!is_inter && ctx->tx_depth)) {
-        if (y_has_coeff) {
-            ctx->fullLoopLeaves.invTransformReconFn(
-                ctx->fullLoopLeafUser, recon_coeff_ptr, ctx->txb_1d_offset, cand_bf->pred.buf, txb_origin_index,
-                cand_bf->pred.stride, cand_bf->recon.buf, txb_origin_index, cand_bf->recon.stride, false,
-                static_cast<int>(tx_size_original), 0 /* DCT_DCT */, 0 /* PLANE_TYPE_Y */, eob);
-        } else {
-            pictureCopyY(cand_bf->pred, txb_origin_index, cand_bf->recon, txb_origin_index, txbwidth,
-                         txbheight_original, false);
+    // Per-tx-type TXT state (product_coding_loop.c:4633-:4647).
+    std::uint16_t eob_txt[16] = {0};
+    std::uint8_t quantized_dc_txt[16] = {0};
+    std::uint64_t y_txb_coeff_bits_txt[16] = {0};
+    std::uint64_t txb_full_distortion_txt[2][16] = {{0}};
+    std::int32_t tx_type_candidate[16] = {0};
+    int candidate_num = 0;
+    std::int32_t best_tx_type = 0;  // DCT_DCT
+    const std::uint8_t tx_type_tot_group = getTxTypeGroup(*ctx, *cand_bf, only_dct_dct);
+    for (int tx_type_group_idx = 0; tx_type_group_idx < tx_type_tot_group; ++tx_type_group_idx) {
+        std::uint32_t best_tx_non_coeff = 64 * 64;
+        for (int tx_type_idx = 0; tx_type_idx < 16 /* TX_TYPES */; ++tx_type_idx) {
+            const std::int32_t tx_type = kTxTypeGroup[tx_type_group_idx][tx_type_idx];
+            if (tx_type == 16 /* INVALID_TX_TYPE */) {
+                break;
+            }
+            if (only_dct_dct && tx_type != 0 /* DCT_DCT */) {
+                continue;
+            }
+            if (tx_type != 0 /* DCT_DCT */) {
+                if (l16_rdo::av1ExtTxUsed[tx_set_type][tx_type] == 0) {
+                    continue;
+                }
+                if (ctx->txtRateCostTh) {
+                    // av1_txt_rate_est (product_coding_loop.c:4505-:4528).
+                    const std::int32_t tx_type_rate = l16_rdo::transformTypeRateEstimation(
+                        ctx->mdRateEstCtx, 0 /* allow_update_cdf */, nullptr /* FRAME_CONTEXT */, is_inter,
+                        static_cast<std::int32_t>(tx_size), tx_type, ctx->reducedTxSet != 0,
+                        static_cast<std::int32_t>(cand->mode), cand->filter_intra_mode);
+                    // if rate cost is too high, skip testing TX type
+                    if (static_cast<std::uint64_t>(RDCOST(full_lambda, tx_type_rate, 0)) * 1000 >
+                        dct_dct_cost * static_cast<std::uint64_t>(ctx->txtRateCostTh)) {
+                        continue;
+                    }
+                }
+            }
+            // Do not use temporary buffers when TXT is OFF (product_coding_loop.c:4675-:4679).
+            std::int32_t* quant_coeff_ptr = (tx_type == 0)
+                ? reinterpret_cast<std::int32_t*>(cand_bf->quant.buf)
+                : reinterpret_cast<std::int32_t*>(ctx->txtQuant[tx_type].buf);
+            std::int32_t* recon_coeff_ptr = (tx_type == 0)
+                ? reinterpret_cast<std::int32_t*>(cand_bf->rec_coeff.buf)
+                : reinterpret_cast<std::int32_t*>(ctx->txtRecCoeff[tx_type].buf);
+            std::uint8_t* recon_ptr = (tx_type == 0) ? cand_bf->recon.buf : ctx->txtRecon[tx_type].buf;
+            ctx->threeQuadEnergy = 0;
+            if (!tx_search_skip_flag) {
+                const std::int16_t* residual_y = reinterpret_cast<const std::int16_t*>(cand_bf->residual.buf);
+                ctx->fullLoopLeaves.estimateTransformFn(
+                    ctx->fullLoopLeafUser, residual_y + txb_origin_index, cand_bf->residual.stride,
+                    tx_coeff_y + ctx->txb_1d_offset, static_cast<int>(tx_size), 8, tx_type, 0 /* PLANE_TYPE_Y */,
+                    pf_shape, &ctx->threeQuadEnergy);
+                if (satd_early_exit_th) {
+                    // svt_aom_satd over the current tx-type coefficients
+                    // (product_coding_loop.c:4695-:4709).
+                    const int satd =
+                        l16_rdo::satd(tx_coeff_y + ctx->txb_1d_offset, txbwidth * txbheight) << ctx->mds_subres_step;
+                    if (satd < best_satd_tx_search) {
+                        best_satd_tx_search = satd;
+                    } else if ((satd - best_satd_tx_search) * 100 >
+                               best_satd_tx_search * static_cast<int>(satd_early_exit_th)) {
+                        continue;
+                    }
+                }
+                quantized_dc_txt[tx_type] = ctx->fullLoopLeaves.quantizeInvQuantizeFn(
+                    ctx->fullLoopLeafUser, tx_coeff_y + ctx->txb_1d_offset, quant_coeff_ptr + ctx->txb_1d_offset,
+                    recon_coeff_ptr + ctx->txb_1d_offset, qindex, ctx->segQpOffset, static_cast<int>(tx_size),
+                    &eob_txt[tx_type], 0 /* COMPONENT_LUMA */, 8, tx_type, ctx->lumaTxbSkipContext,
+                    ctx->lumaDcSignContext, static_cast<int>(cand->mode), full_lambda, false);
+            }
+            const std::uint32_t eob = eob_txt[tx_type];
+            const std::uint32_t y_has_coeff = eob > 0;
+            // tx_type not equal to DCT_DCT and no coeff is not an acceptable option in AV1.
+            if (y_has_coeff == 0 && tx_type != 0 /* DCT_DCT */) {
+                continue;
+            }
+            // Perform inverse TX if using spatial SSE or INTRA and tx_depth > 0
+            // (product_coding_loop.c:4737-:4844). Distortion is staged per
+            // candidate, then the best type's slots are accumulated below.
+            if (ctx->mds_do_spatial_sse || (!is_inter && ctx->tx_depth)) {
+                if (y_has_coeff) {
+                    ctx->fullLoopLeaves.invTransformReconFn(
+                        ctx->fullLoopLeafUser, recon_coeff_ptr, ctx->txb_1d_offset, cand_bf->pred.buf,
+                        txb_origin_index, cand_bf->pred.stride, recon_ptr, txb_origin_index, cand_bf->recon.stride,
+                        false, static_cast<int>(tx_size_original), tx_type, 0 /* PLANE_TYPE_Y */, eob);
+                } else {
+                    PicBuf recon_view = cand_bf->recon;
+                    recon_view.buf = recon_ptr;
+                    pictureCopyY(cand_bf->pred, txb_origin_index, recon_view, txb_origin_index, txbwidth,
+                                 txbheight_original, false);
+                }
+                const std::uint64_t spPred = picops::spatialFullDistortion(
+                    input_pic.buf, input_txb_origin_index, input_pic.stride, cand_bf->pred.buf, txb_origin_index,
+                    cand_bf->pred.stride, static_cast<std::uint32_t>(cropped_tx_width),
+                    static_cast<std::uint32_t>(cropped_tx_height));
+                const std::uint64_t spRec = picops::spatialFullDistortion(
+                    input_pic.buf, input_txb_origin_index, input_pic.stride, recon_ptr, txb_origin_index,
+                    cand_bf->recon.stride, static_cast<std::uint32_t>(cropped_tx_width),
+                    static_cast<std::uint32_t>(cropped_tx_height));
+                txb_full_distortion_txt[0][tx_type] = spRec << 4;
+                txb_full_distortion_txt[1][tx_type] = spPred << 4;
+            } else {
+                // LUMA DISTORTION (TX domain)
+                std::uint32_t bwidth;
+                std::uint32_t bheight;
+                if (pf_shape && !tx_search_skip_flag) {
+                    bwidth = std::max<std::uint32_t>((static_cast<std::uint32_t>(txbwidth) >> pf_shape), 4);
+                    bheight = static_cast<std::uint32_t>(txbheight) >> pf_shape;
+                } else {
+                    bwidth = txbwidth < 64 ? txbwidth : 32;
+                    bheight = txbheight < 64 ? txbheight : 32;
+                }
+                std::uint64_t txb_dist[2] = {0, 0};
+                picops::pictureFullDistortion32Single(
+                    tx_coeff_y + ctx->txb_1d_offset, recon_coeff_ptr + ctx->txb_1d_offset,
+                    txbwidth < 64 ? txbwidth : 32, bwidth, bheight, txb_dist, eob);
+                txb_dist[0] += ctx->threeQuadEnergy;
+                txb_dist[1] += ctx->threeQuadEnergy;
+                const int shift = (kFlMaxTxScale - l16_rdo::av1GetTxScaleTab[static_cast<int>(tx_size)]) * 2;
+                txb_full_distortion_txt[0][tx_type] = rightSignedShift(txb_dist[0], shift);
+                txb_full_distortion_txt[1][tx_type] = rightSignedShift(txb_dist[1], shift);
+            }
+            txb_full_distortion_txt[0][tx_type] <<= ctx->mds_subres_step;
+            txb_full_distortion_txt[1][tx_type] <<= ctx->mds_subres_step;
+            // Do not perform rate estimation @ tx_type search if current tx_type
+            // dist is higher than best_cost (product_coding_loop.c:4845-:4850).
+            const std::uint64_t early_cost = static_cast<std::uint64_t>(
+                RDCOST(full_lambda, 0, txb_full_distortion_txt[0][tx_type]));
+            if (early_cost > best_cost_tx_search) {
+                continue;
+            }
+            // LUMA-ONLY coefficient bits (product_coding_loop.c:4851-:4878).
+            const std::uint32_t th = static_cast<std::uint32_t>((txbwidth * txbheight_original) >> 6);
+            std::uint64_t y_txb_coeff_bits = 0;
+            if ((ctx->coeffRateEstLvl >= 2 || ctx->coeffRateEstLvl == 0) && (eob < th)) {
+                y_txb_coeff_bits = 6000 + static_cast<std::uint64_t>(eob) * 1000;
+            } else if (ctx->coeffRateEstLvl == 0) {
+                y_txb_coeff_bits = 3000 + static_cast<std::uint64_t>(eob) * 100;
+            } else {
+                const l16_rdo::TxbEstimateCtx tc = flTxbEstimateCtx(ctx, cand_bf);
+                const l16_rdo::TxbCoeffBufs bufs{reinterpret_cast<const std::uint8_t*>(quant_coeff_ptr),
+                                                 cand_bf->quant.u_buf, cand_bf->quant.v_buf};
+                l16_rdo::TxbEstimateIn in{};
+                l16_rdo::TxbEstimateOut out{};
+                in.ctx = &tc;
+                in.bufs = &bufs;
+                in.yOrigin = ctx->txb_1d_offset;
+                in.cbOrigin = 0;
+                in.yEob = eob;
+                in.cbEob = 0;
+                in.crEob = 0;
+                in.txSize = static_cast<std::int32_t>(tx_size);
+                in.txSizeUv = 0;
+                in.txType = tx_type;
+                in.txTypeUv = 0;
+                in.componentType = 0 /* COMPONENT_LUMA */;
+                l16_rdo::txbEstimateCoeffBits(in, &out);
+                y_txb_coeff_bits = out.y;
+            }
+            y_txb_coeff_bits_txt[tx_type] = y_txb_coeff_bits;
+            tx_type_candidate[candidate_num] = tx_type;
+            ++candidate_num;
+            const std::uint64_t cost = static_cast<std::uint64_t>(
+                RDCOST(full_lambda, y_txb_coeff_bits, txb_full_distortion_txt[0][tx_type]));
+            if (cost < best_cost_tx_search) {
+                best_cost_tx_search = cost;
+                best_tx_type = tx_type;
+                best_tx_non_coeff = eob_txt[tx_type];
+                if (tx_type == 0 /* DCT_DCT */) {
+                    dct_dct_cost = cost;
+                }
+            }
+            // Skip remaining TX types based on absolute cost TH and absolute #
+            // of coeffs TH (product_coding_loop.c:4894-:4907; ssim_level <= 1).
+            if (!only_dct_dct) {
+                const std::uint32_t coeff_th = ctx->txtEarlyExitCoeffTh;
+                const std::uint32_t dist_err_unit = ctx->txtEarlyExitDistTh;
+                const std::uint32_t dist_err =
+                    static_cast<std::uint32_t>(txbwidth * txbheight_original) * dist_err_unit;
+                const std::uint64_t cost_th =
+                    dist_err_unit ? static_cast<std::uint64_t>(RDCOST(full_lambda, 1, dist_err)) : 0;
+                if (best_tx_non_coeff < coeff_th || best_cost_tx_search < cost_th) {
+                    tx_type_idx = 16;  // TX_TYPES
+                    tx_type_group_idx = tx_type_tot_group;
+                }
+            }
         }
-        const std::uint64_t spPred = picops::spatialFullDistortion(
-            input_pic.buf, input_txb_origin_index, input_pic.stride, cand_bf->pred.buf, txb_origin_index,
-            cand_bf->pred.stride, static_cast<std::uint32_t>(cropped_tx_width),
-            static_cast<std::uint32_t>(cropped_tx_height));
-        const std::uint64_t spRec = picops::spatialFullDistortion(
-            input_pic.buf, input_txb_origin_index, input_pic.stride, cand_bf->recon.buf, txb_origin_index,
-            cand_bf->recon.stride, static_cast<std::uint32_t>(cropped_tx_width),
-            static_cast<std::uint32_t>(cropped_tx_height));
-        // The reference shifts each TU's spatial distortion (<< 4) into a
-        // per-TU scratch before accumulating into y_full_distortion; shifting
-        // the accumulated total would multiply earlier TUs by 16 on every
-        // iteration.
-        y_full_distortion[0][1] += spPred << 4;
-        y_full_distortion[0][0] += spRec << 4;
-    } else {
-        std::uint32_t bwidth;
-        std::uint32_t bheight;
-        if (pf_shape && !tx_search_skip_flag) {
-            bwidth = std::max<std::uint32_t>((static_cast<std::uint32_t>(txbwidth) >> pf_shape), 4);
-            bheight = static_cast<std::uint32_t>(txbheight) >> pf_shape;
-        } else {
-            bwidth = txbwidth < 64 ? txbwidth : 32;
-            bheight = txbheight < 64 ? txbheight : 32;
-        }
-        std::uint64_t txb_dist[2] = {0, 0};
-        picops::pictureFullDistortion32Single(
-            tx_coeff_y + ctx->txb_1d_offset, recon_coeff_ptr + ctx->txb_1d_offset, txbwidth < 64 ? txbwidth : 32,
-            bwidth, bheight, txb_dist, eob);
-        txb_dist[0] += ctx->threeQuadEnergy;
-        txb_dist[1] += ctx->threeQuadEnergy;
-        const int shift = (kFlMaxTxScale - l16_rdo::av1GetTxScaleTab[static_cast<int>(tx_size)]) * 2;
-        y_full_distortion[0][0] += rightSignedShift(txb_dist[0], shift);
-        y_full_distortion[0][1] += rightSignedShift(txb_dist[1], shift);
     }
-    y_full_distortion[0][0] <<= ctx->mds_subres_step;
-    y_full_distortion[0][1] <<= ctx->mds_subres_step;
-    // LUMA-ONLY coefficient bits. Note the reference's second arm here is
-    // 3000 + eob*100 (tx_type_search), distinct from perform_dct_dct_tx's
-    // 6000 + eob*400; the oracle pins both.
-    const std::uint32_t th = static_cast<std::uint32_t>((txbwidth * txbheight_original) >> 6);
-    std::uint64_t y_txb_coeff_bits = 0;
-    if ((ctx->coeffRateEstLvl >= 2 || ctx->coeffRateEstLvl == 0) && (eob < th)) {
-        y_txb_coeff_bits = 6000 + static_cast<std::uint64_t>(eob) * 1000;
-    } else if (ctx->coeffRateEstLvl == 0) {
-        y_txb_coeff_bits = 3000 + static_cast<std::uint64_t>(eob) * 100;
-    } else {
-        const l16_rdo::TxbEstimateCtx tc = flTxbEstimateCtx(ctx, cand_bf);
-        const l16_rdo::TxbCoeffBufs bufs{cand_bf->quant.buf, cand_bf->quant.u_buf, cand_bf->quant.v_buf};
-        l16_rdo::TxbEstimateIn in{};
-        l16_rdo::TxbEstimateOut out{};
-        in.ctx = &tc;
-        in.bufs = &bufs;
-        in.yOrigin = ctx->txb_1d_offset;
-        in.cbOrigin = 0;
-        in.yEob = static_cast<std::uint32_t>(eob);
-        in.cbEob = 0;
-        in.crEob = 0;
-        in.txSize = static_cast<std::int32_t>(tx_size);
-        in.txSizeUv = 0;
-        in.txType = 0 /* DCT_DCT */;
-        in.txTypeUv = 0;
-        in.componentType = 0 /* COMPONENT_LUMA */;
-        l16_rdo::txbEstimateCoeffBits(in, &out);
-        y_txb_coeff_bits = out.y;
+    // Best Tx Type Pass (product_coding_loop.c:4960-:5037).
+    cand_bf->transform_type[ctx->txb_itr] = static_cast<std::uint8_t>(best_tx_type);
+    (*y_coeff_bits) += y_txb_coeff_bits_txt[best_tx_type];
+    // tuneSsimLevel == 0 (SSIM_LVL_0): the SSIM passes at :4911-:5011 never
+    // fire. Documented no-op - not a port of dead code.
+    y_full_distortion[0][0] += txb_full_distortion_txt[0][best_tx_type];
+    y_full_distortion[0][1] += txb_full_distortion_txt[1][best_tx_type];
+    cand_bf->y_has_coeff |= static_cast<std::uint16_t>((eob_txt[best_tx_type] > 0) << ctx->txb_itr);
+    cand_bf->quant_dc_y[ctx->txb_itr] = quantized_dc_txt[best_tx_type];
+    cand_bf->eob_y[ctx->txb_itr] = eob_txt[best_tx_type];
+    // Do not copy when the best TXT data is already in cand_bf.
+    if (best_tx_type != 0 /* DCT_DCT */) {
+        copyTxtData(ctx, cand_bf, txb_origin_index, static_cast<std::uint8_t>(best_tx_type), ctx->txtRecCoeff,
+                    ctx->txtQuant, ctx->txtRecon);
     }
-    // Best-tx-type pass (single DCT_DCT candidate).
-    (*y_coeff_bits) += y_txb_coeff_bits;
-    cand_bf->transform_type[ctx->txb_itr] = 0 /* DCT_DCT */;
-    cand_bf->y_has_coeff |= static_cast<std::uint16_t>((eob > 0) << ctx->txb_itr);
-    cand_bf->quant_dc_y[ctx->txb_itr] = quantized_dc_txt;
-    cand_bf->eob_y[ctx->txb_itr] = static_cast<std::uint16_t>(eob);
     ctx->txb_1d_offset += static_cast<std::uint32_t>(txbwidth * txbheight_original);
+    // For Inter blocks, transform type of chroma follows luma transform type.
     if (is_inter && ctx->txb_itr == 0) {
         const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
         const std::int32_t tx_set_type_uv =
             l16_rdo::getExtTxSetType(static_cast<int>(tx_size_uv), 1, ctx->reducedTxSet != 0 ? 1 : 0);
-        if (l16_rdo::av1ExtTxUsed[tx_set_type_uv][0 /* DCT_DCT */] == 0) {
+        if (l16_rdo::av1ExtTxUsed[tx_set_type_uv][best_tx_type] == 0) {
             cand_bf->transform_type_uv = 0;
             cand->transform_type_uv = 0;
         } else {
@@ -5651,7 +5806,7 @@ void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pi
                  static_cast<std::uint32_t>(ctx->geom.bheight * ctx->geom.bwidth * ctx->qp_index))) {
                 tx_search_skip_flag = 1;
             }
-            txTypeSearchDctOnly(ctx, tx_cand_bf, input_pic, tx_search_skip_flag, qindex, &tx_y_coeff_bits,
+            txTypeSearch(ctx, tx_cand_bf, input_pic, tx_search_skip_flag, qindex, &tx_y_coeff_bits,
                                 tx_y_full_distortion);
             const std::uint32_t y_has_coeff = tx_cand_bf->eob_y[ctx->txb_itr] > 0;
             if (ctx->tx_depth) {
@@ -8413,4 +8568,3 @@ void mdEncodeBlock(FlCtx* ctx, const EncodeBlockWalls& walls, const EncodeBlockM
 
 }  // namespace mdc
 }  // namespace pipeline
-
