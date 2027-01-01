@@ -144,7 +144,7 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                     info.bitDepth = 8;
                     info.chromaTag = "422";
     } else if (value == "422p10") {
-        // Checkpoint 1: 10-bit 4:2:2 lossless keyframes.
+        // Checkpoint 1: 10-bit 4:2:2 keyframes and low-delay P.
         info.chroma = 3;
         info.bitDepth = 10;
         info.chromaTag = "422p10";
@@ -157,7 +157,8 @@ Y4mParseResult parseY4mHeader(const std::string& headerLine) {
                            value == "420p16" || value == "mono9" || value == "mono16") {
                     return headFail(Y4mError::UnsupportedBitDepth,
                                     "y4m bit depth (" + value +
-                                        ") is not supported (P4-10a: 8-bit and 10-bit 4:2:0 only)");
+                                        ") is not supported (8/10/12-bit 420/422/444/mono only; "
+                                        "9/14/16-bit rejected)");
     } else if (value == "411" ||
         value.compare(0, 3, "422") == 0 ||
         value.compare(0, 3, "444") == 0 ||

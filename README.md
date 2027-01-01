@@ -42,11 +42,12 @@ in real time.
   remaining work is the [production program](docs/production_program_2026-12-17.md)
   and the [roadmap](docs/todo.md). See also [project status](docs/project_status.md).
 - **What works end-to-end today:** a small command-line tool (`av1_gpu_cli`)
-  encodes single frames and short clips - keyframes at many sizes, 8-bit and
-  10-bit, grayscale and color, lossless, all-intra clips, short low-delay-P
-  clips, multi-tile frames, loop-restoration/deblock/CDEF (`--restoration`,
-  `--deblock`, `--cdef`), and one-pass bitrate-limited encodes. Every
-  output stream is verified by real decoders.
+  encodes single frames and short clips - keyframes at many sizes, 8-bit,
+  10-bit and 12-bit, grayscale and color, lossless and lossy, all-intra clips,
+  short low-delay-P clips, multi-tile frames, loop-restoration/deblock/CDEF
+  (`--restoration`, `--deblock`, `--cdef`) on keyframes and low-delay-P
+  frames, and one-pass bitrate-limited encodes. Every output stream is
+  verified by real decoders.
 - **Verification is the backbone:** 25 test targets are registered (l0-l19,
   pipeline, cli, FFmpeg acceptance and bench verify; `ctest -N`,
   2026-12-30). The full Release suite measured **25/25** in 227.90 s
@@ -96,7 +97,7 @@ Useful options:
 | `--tiles CxR` | Split the frame into uniform tiles (e.g. `2x2`) |
 | `--bitrate N` | One-pass bitrate-limited encode (with `--min-qp`/`--max-qp` bounds) |
 | `--level N`, `--sps-max WxH` | Stream level and maximum-size signaling |
-| `--cdef`, `--deblock`, `--restoration` | Apply the early in-loop filters to the keyframe |
+| `--cdef`, `--deblock`, `--restoration` | Apply the in-loop filters to keyframes, all-intra clips and low-delay-P frames |
 | `--recon out.raw` | Write the encoder's own reconstruction (for verification) |
 | `--bench`, `--version`, `--help` | Timing line, version, usage |
 

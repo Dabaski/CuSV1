@@ -468,6 +468,9 @@ TEST_CASE("P4-8: y4m frame reader: frames, mono, truncation, garbage") {
         std::string err;
         CHECK_FALSE(cli::parseY4mBytes(std::vector<std::uint8_t>(p9.begin(), p9.end()), &f, &err));
         CHECK(err.find("bit depth") != std::string::npos);
+        // P4-12t: the refusal names the shipped surface, not the P4-10a subset.
+        CHECK(err.find("8/10/12-bit 420/422/444/mono") != std::string::npos);
+        CHECK(err.find("P4-10a") == std::string::npos);
     }
     // header-only is a readable (empty) stream; the CLI rejects it as a frame error
     {

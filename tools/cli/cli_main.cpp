@@ -1,59 +1,55 @@
 // P4-8: the av1_gpu_cli command line (y4m in -> .obu / .ivf out), the first
 // real consumer of the Av1GpuEnc C ABI (src/l20_api).
 //
-//   av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless] [--recon out.raw]
-//               [--tiles CxR] [--bench] [--version]
+//   av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless] [--gop N]
+//               [--bitrate N] [--tiles CxR] [--recon out.raw] [--level N]
+//               [--sps-max WxH] [--deblock] [--cdef] [--restoration]
+//               [--bench] [--version]
 //
 // Exit codes: 0 ok; 2 usage; 3 input parse; 4 encode; 5 write.
-// - The output container is selected by extension (reference app_config.c:
-//   422-423): .ivf = IVF (DKIF/AV01, tools/cli/ivf_writer), .obu = raw OBU
-//   temporal unit(s).
-// - P4-8 encodes a single 64x64 8-bit keyframe (4:2:0 or mono) over the
-//   existing l6 keyframe walk; P4-3 / P4-3 tail adds the generic keyframe
-//   SB-grid walk for other geometries (width/height multiples of 8, max
-//   4096; full SB roots are 64x64 leaves, partial edges use the forced
-//   recursive partition tree down to 16x16 leaves; e.g. 176x144 and
-//   1280x720); --qp is the base_q_idx (0..255; 0 = lossless, also --lossless):
-//   lossless keyframes are single-frame or all-intra multi-frame, width/height
-//   multiples of 64, single-tile only (P4-9); --tiles or --gop with lossless
-//   is refused at create. --level / --sps-max are P4-2.
-// - P4-6 F0: a multi-frame y4m is encoded as an all-intra multi-frame stream
-//   (gop_size=0: every frame a KEY_FRAME, one complete TU per frame with the
-//   SPS repeated on each KEY_FRAME, still_picture=0; RPS refresh all slots,
-//   primary_ref none, fresh default CDFs per frame); a single-frame y4m keeps
-//   the legacy still_picture=1 path byte-for-byte. Output .obu = all TUs
-//   concatenated; .ivf = one IVF frame per TU with frameCount = frame count.
-// - P4-6 F1: --gop N (N in 2..255) selects the low-delay P session
-//   (gop_size = N): every N-th frame is a KEY_FRAME, the rest are single-
-//   reference LAST P frames with primary_ref_frame 0, refresh_frame_context
-//   BACKWARD, LD-CQP RPS refresh masks 0x02/0x04/0x01 and carried adapted
-//   CDFs (symbol counters reset between frames). The inter replay is the
-//   full-RD searched single 64x64 leaf; the F1 surface is 64x64 4:2:0 8-bit
-//   q100, 30 fps, level auto, SPS max <= 64x64 (other configs are refused by
-//   the session). Without --gop a multi-frame y4m stays F0 all-intra.
-// - --recon writes the encoder's reconstructed frame as raw video (Y then U
-//   then V for 4:2:0; Y only for mono) for the content-1:1 check; a
-//   multi-frame encode writes the per-frame recons concatenated in order.
-// - P4-10: y4m C420p10 (10-bit 4:2:0, little-endian 16-bit samples) drives
-//   cfg.bit_depth = 10 and writes --recon as 16-bit LE samples (2 bytes per
-//   sample). The 10-bit surface is a 128x128 (or other multiple-of-64)
-//   single-frame, single-tile, 4:2:0 keyframe with qp 1..255; 10-bit mono,
-//   lossless, multi-frame, low-delay P, tiles and 12-bit are refused at create
-//   (the y4m bit depth flows from the header, there is no --bit-depth flag).
-// - P4-4: --tiles CxR selects uniform multi-tile coding (C tile columns, R
-//   tile rows; actual counts such as 2x1, 2x2 or 3x2; default 1x1 = single
-//   tile).
-// The session validates the tile layout against the reference
-//   get_tile_limits / uniform spacing; multi-tile keyframes require
-//   width/height multiples of 64 and are supported for single-frame and
-//   all-intra multi-frame sessions.
-// Low-delay P requires its internal
-//   matching tile grid.
-// Each tile gets fresh default CDFs, tile-local
-//   partition/NA contexts and tile-relative prediction availability; the
-//   OBU_FRAME carries the tile group header and LE tile size-1 prefixes.
-// - --bench prints one measured wall-clock line (no performance claim is
-//   made from a single run; AGENTS bench rule applies to perf changes).
+// The --help text in usage() is the user-facing contract; this block is the
+// maintainer map. As of P4-12t (2026-12-31) the shipped surface is:
+// - Input: y4m 8/10/12-bit 4:2:0, monochrome, 4:4:4 or 4:2:2 (C420/Cmono/
+//   C444/C422 and their p10/p12 forms; 9/14/16-bit rejected at header parse).
+//   The bit depth flows from the y4m header; there is no --bit-depth flag.
+// - Output: container by extension (reference app_config.c:422-423): .ivf =
+//   IVF (DKIF/AV01, tools/cli/ivf_writer), .obu = raw OBU temporal units.
+// - Sessions: a single-frame y4m is one still_picture KEY_FRAME (gop_size=1);
+//   a multi-frame y4m without --gop is all-intra multi-frame (gop_size=0: one
+//   KEY_FRAME TU per frame, SPS repeated, still_picture=0); --gop N (2..255)
+//   selects the low-delay P session (every N-th frame KEY_FRAME, the rest
+//   single-reference LAST P frames with carried CDFs).
+// - Keyframes: 64x64 8-bit 4:2:0/mono qp != 0 without restoration use the
+//   pinned searched decision walk (committed artifacts byte-identical); every
+//   other accepted geometry uses the generic keyframe grid walk (multiples of
+//   8 up to 4096; 64x64 roots with 16x16/8x8 partial-edge leaves; generic grid
+//   leaves are DC_PRED / UV_DC_PRED). Lossless uses the 4x4 WHT walk; lossy
+//   uses TX_64X64/TX_32X32 and the partial-edge TX shapes.
+// - Low-delay P (64x64 tile grids up to 128 tiles): 8-bit 4:2:0/mono searched
+//   full-RD leaf; 10/12-bit 4:2:0/mono 8-bit-downshifted proxy decision +
+//   real HBD-plane re-rank; 8/10/12-bit 4:4:4/4:2:2 searched P leaf with the
+//   real-plane re-rank; frame-level TRANSLATION/ROTZOOM global motion (AFFINE
+//   not produced); lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual; the
+//   64x64 8-bit 4:2:0/mono session without filters keeps the legacy pinned
+//   identity-GM 64x64 path.
+// - Filters: --deblock, --cdef and --restoration are wired on lossy 8/10/12-bit
+//   keyframes (all accepted chroma formats, single-tile and multi-tile) and on
+//   low-delay P; lossless frames accept the flags and bypass the filters.
+// - --recon writes the encoder's reconstructed frame as raw video per frame:
+//   Y then U then V at the format's plane sizes (Y only for mono), 2 bytes per
+//   sample little-endian for 10/12-bit; multi-frame encodes concatenate the
+//   per-frame recons in order.
+// - Rate control: --qp is the fixed base_q_idx 0..255 (0 = lossless keyframes
+//   and lossless low-delay P); --bitrate N enables one-pass CBR for 8/10/12-bit
+//   single-frame keyframes, all-intra multi-frame and low-delay P (one CBR
+//   session per low-delay P stream); --min-qp/--max-qp and the CBR tuning knobs
+//   apply to the CBR pick; CRF is refused (not wired).
+// - Tiles: --tiles CxR selects uniform multi-tile coding (power-of-two counts
+//   matching the frame's 64x64 SB grid; 3x2/2x1 mean tile log2 counts that
+//   cover the SB grid - see usage()); keyframes support single-frame and
+//   all-intra multi-frame; low-delay P requires 0/0 or its internal 64x64 grid.
+// - --bench prints one measured wall-clock line (no performance claim is made
+//   from a single run; AGENTS bench rule applies to perf changes).
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -197,7 +193,8 @@ void usage() {
         "                mode/MV prediction and symbols on the real format) with the\n"
         "                full filter chain\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
-        "  --qp N        base_q_idx 0..255 (default 100); 0 = lossless keyframes (P4-9)\n"
+        "  --qp N        base_q_idx 0..255 (default 100); 0 = lossless keyframes and\n"
+        "                lossless low-delay P (P4-9)\n"
         "  --bitrate N   one-pass CBR rate control (P4-12b / P4-12c / P4-12g; N in\n"
         "                1..2147483647 bits/sec): the l15 RC pick sets the keyframe and\n"
         "                low-delay P qindex from the target; low-delay P carries one RC\n"
@@ -219,9 +216,10 @@ void usage() {
         "                the average frame budget (0 = reference default: no cap;\n"
         "                requires --bitrate)\n"
         "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
-        "                ONLY_4X4 4x4 WHT keyframe walk (generic grid: multiples of 8\n"
-        "                up to 4096; 16x16 and 8x8 partial-edge leaves; single-tile or\n"
-        "                multi-tile, single-frame or all-intra multi-frame)\n"
+        "                ONLY_4X4 4x4 WHT residual walk for keyframes on the generic\n"
+        "                grid (multiples of 8 up to 4096; 16x16 and 8x8 partial-edge\n"
+        "                leaves; single-tile or multi-tile, single-frame or all-intra\n"
+        "                multi-frame) and for low-delay P leaves\n"
         "  --deblock     loop-deblock the recon (P5-3b / CDEF-4d R4b-10): pick the\n"
         "                filter levels by Q, filter the recon, declare the levels in\n"
         "                the frame header (8/10/12-bit 4:2:0, mono, 4:4:4 or 4:2:2;\n"
@@ -248,7 +246,9 @@ void usage() {
         "                Keyframes: single-frame or all-intra multi-frame, 64-multiple\n"
         "                or generic partial-edge grids; low-delay P: up to 128 tiles\n"
         "                and explicit logs must match its internal 64x64 tile grid\n"
-        "  --recon FILE  write the reconstructed frame(s) as raw video (per frame)\n"
+        "  --recon FILE  write the reconstructed frame(s) as raw video (per frame; Y then\n"
+        "                U then V at the format's plane sizes, Y only for mono; 2 bytes\n"
+        "                per sample little-endian for 10/12-bit)\n"
         "  --bench       print a measured encode timing line\n"
         "  --version     print the CLI/ABI version and exit\n");
 }
@@ -304,9 +304,9 @@ int cliMain(int argc, char** argv) {
         const std::string arg = argv[i];
         if (arg == "--version") {
             std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
-            std::printf("av1_gpu_enc ABI %s (CuSV1 8-bit keyframe: 64x64 decision walk + generic "
-                        "keyframe tree walk; P4-4 multi-tile; P4-6 multi-frame all-intra + "
-                        "low-delay P; P4-10 10-bit 4:2:0 keyframe)\n",
+            std::printf("av1_gpu_enc ABI %s (CuSV1: 8/10/12-bit 4:2:0/mono/4:4:4/4:2:2 keyframes, "
+                        "all-intra and low-delay P; lossless/lossy; multi-tile; deblock/CDEF/"
+                        "restoration; one-pass CBR)\n",
                         av1_gpu_enc_version());
             return kExitOk;
         }

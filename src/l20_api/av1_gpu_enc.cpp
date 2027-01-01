@@ -127,9 +127,11 @@ struct Av1GpuEnc {
     bool eos = false;
     int framesSent = 0;
     // P4-6 F1: low-delay P session state (gop_size > 1): the l19 carried-CDF
-    // chain (4:2:0/mono full-RD 8-bit and 10-bit downshifted; 4:4:4/4:2:2
-    // zero-MV 8-bit and 10-bit; primary_ref 0 + refresh_frame_context
-    // BACKWARD + LD-CQP RPS; see forced_inter_driver.h).
+    // chain (8-bit 4:2:0/mono searched full-RD; 10/12-bit 4:2:0/mono
+    // 8-bit-downshifted proxy + HBD re-rank; 8/10/12-bit 4:4:4/4:2:2 searched
+    // P leaf with real-plane re-rank; frame-level TRANSLATION/ROTZOOM GM;
+    // primary_ref 0 + refresh_frame_context BACKWARD + LD-CQP RPS; see
+    // forced_inter_driver.h).
     l19_encoder::LowDelayPEncoder* lowDelay = nullptr;
     // P4-12c F1-2: the previous frame's picked qindex, the refBaseQIdx the
     // next P-frame pick threads (LD-CQP single-LAST chain). Initialized to
@@ -306,9 +308,9 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
 // P4-6 F1: encode one low-delay P frame (gop_size > 1) through the l19
 // carried-CDF chain (keyframe on every gop boundary, P frames otherwise) and
 // queue its temporal unit. The session config is validated at create to the
-// F1 surface (64x64-grid low-delay P; 8-bit 4:2:0/mono qp 0..255, 8-bit and
-// 10-bit 4:4:4/4:2:2 zero-MV, 10-bit 4:2:0/mono; positive fps, level/max dims
-// threaded); the recon update is the frame's decode-
+// F1 surface (64x64-grid low-delay P; 8/10/12-bit 4:2:0, mono, 4:4:4 and
+// 4:2:2; qp 0..255; positive fps, level/max dims threaded); the recon update
+// is the frame's decode-
 // side reconstruction (most recent frame until the next send).
 bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                        const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
@@ -661,9 +663,10 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     const int lossless = enc->cfg.qp == 0 ? 1 : 0;
 
     // CDEF-4d R4b-2: the two-pass loop-restoration orchestration for the 8-bit
-    // path (lossless is refused at create; mono uses the drive's monochrome
-    // mode; multi-tile grids run through encodeKeyframeTilesGrid below; 10-bit
-    // grids run through encodeKeyframeTileGrid10/encodeKeyframeTilesGrid10).
+    // path (lossless frames accept the flag and bypass the filters; mono uses
+    // the drive's monochrome mode; 4:4:4/4:2:2 and multi-tile grids run
+    // through the generic keyframe grid walks; 10/12-bit grids run through
+    // encodeKeyframeTileGrid10/encodeKeyframeTilesGrid10).
     // Pass 1 builds the recon with no emission; deblock + CDEF run on it (the
     // reference order deblock -> CDEF -> restoration); the restoration search +
     // apply runs over tight-stride copies of the filtered recon and the source;
@@ -1692,21 +1695,22 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (chroma444) {
-        // Checkpoint 1: 8-bit and 10-bit 4:4:4 lossless and lossy keyframes
-        // on the generic grid, single-tile and multi-tile, with deblock, CDEF
-        // and restoration wired on lossy frames. 8-bit and 10-bit 4:4:4
-        // low-delay P are wired with zero-MV LAST prediction (lossless WHT4x4
-        // or lossy TX_64X64/TX_32X32 residual) and the full filter chain.
+        // Checkpoint 1: 8/10/12-bit 4:4:4 lossless and lossy keyframes on the
+        // generic grid, single-tile and multi-tile, with deblock, CDEF and
+        // restoration wired on lossy frames (8/10-bit HIGH profile, 12-bit
+        // PROFESSIONAL). 8/10/12-bit 4:4:4 low-delay P use the searched P leaf
+        // with the real-plane re-rank (lossless WHT4x4 or lossy
+        // TX_64X64/TX_32X32 residual) and the full filter chain.
     }
     if (cfg->chroma == AV1_GPU_CHROMA_422) {
-        // Checkpoint 1: 8-bit and 10-bit 4:2:2 lossless and lossy keyframes on
-        // the generic grid, single-tile and multi-tile (PROFESSIONAL profile,
+        // Checkpoint 1: 8/10/12-bit 4:2:2 lossless and lossy keyframes on the
+        // generic grid, single-tile and multi-tile (PROFESSIONAL profile,
         // subsampling 1/0): 64-multiple leaves use a 32x64 chroma block coded
         // as two TX_32X32 TUs, 16x16 leaves use TX_8X16 chroma and 8x8 leaves
         // use TX_4X8 chroma. Deblock, CDEF and restoration are wired on lossy
-        // frames. 8-bit and 10-bit 4:2:2 low-delay P are wired with zero-MV
-        // LAST prediction (lossless WHT4x4 or lossy TX_64X64/TX_32X32 residual)
-        // and the full filter chain.
+        // frames. 8/10/12-bit 4:2:2 low-delay P use the searched P leaf with
+        // the real-plane re-rank (lossless WHT4x4 or lossy TX_64X64/TX_32X32
+        // residual) and the full filter chain.
     }
     if (cfg->qp == 0) {
         // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
@@ -1724,27 +1728,25 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->bitrate != 0) {
-        // P4-12b/F0-1: one-pass CBR keyframe rate control. The picked qindex
-        // replaces cfg.qp as the frame's base_q_idx (enc->effQ, computed after
-        // fps normalization). Landed surfaces: single-frame still (gop_size ==
-        // 1, P4-12b) and all-intra multi-frame (gop_size == 0, P4-12c F0-1 -
-        // the reference's all-intra CBR forces every frame after frame 0 to
-        // frame 0's qindex, so the single effQ is the reference behavior).
-        // Low-delay P (gop_size > 1) RC is F1 (deferred).
+        // One-pass CBR rate control (P4-12b/F0-1 keyframes, P4-12c F1-2
+        // low-delay P, P4-12g every accepted bit depth, P4-12h stateful
+        // low-delay P session). Landed surfaces: single-frame still (gop_size
+        // == 1), all-intra multi-frame (gop_size == 0; the reference's
+        // all-intra CBR forces every frame after frame 0 to frame 0's qindex,
+        // so the single effQ is the reference behavior) and low-delay P
+        // (gop_size > 1; per-frame pick + lambda live in emitLowDelayFrame:
+        // the frame-0 keyframe pick seeds rcLastQIdx, each P frame picks over
+        // the previous frame's qindex). The picked qindex replaces cfg.qp as
+        // the frame's base_q_idx (enc->effQ for the still/all-intra surfaces).
         if (cfg->bitrate < 0) {
             createError() = "bitrate must be positive (0 = rate control off)";
             return nullptr;
         }
-        // P4-12g: one-pass CBR covers every accepted bit depth (8/10/12). The
-        // l15 pick entries already take the session bit depth; the HBD
-        // low-delay P path keeps the fixed-qp 8-bit proxy lambda (see
-        // emitLowDelayFrame), so the CBR stream equals the fixed-qp stream at
-        // the picked qindex.
-        // P4-12c F1-2: low-delay P (gop_size > 1) one-pass CBR is now wired.
-        // The per-frame pick + lambda live in emitLowDelayFrame (the frame-0
-        // keyframe pick seeds rcLastQIdx; each P frame picks over the previous
-        // frame's qindex). The single effQ below is the frame-0 keyframe pick
-        // and is not consumed by the low-delay P path.
+        // P4-12g: one-pass CBR covers every accepted bit depth (8/10/12); the
+        // l15 pick entries take the session bit depth. The single effQ below is
+        // the frame-0 keyframe pick and is not consumed by the low-delay P
+        // path (the per-frame picks live in emitLowDelayFrame; the HBD path
+        // uses the qindex-derived HBD lambda lowDelayPFullLambda(frameQIdx)).
         if (cfg->qp == 0) {
             createError() = "bitrate rate control conflicts with lossless (qp 0)";
             return nullptr;
@@ -1805,10 +1807,10 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->deblock != 0) {
-        // P5-3b: deblock is the 8-bit and 10-bit keyframe and low-delay P
-        // surface (4:2:0 or monochrome), width/height multiples of 64,
-        // single-tile and multi-tile (CDEF-4d R4b-10 wires 10-bit low-delay
-        // P). Lossless frames accept the flag but bypass deblock: the
+        // P5-3b: deblock is the 8/10/12-bit keyframe and low-delay P surface
+        // (4:2:0, monochrome, 4:4:4 or 4:2:2), width/height multiples of 64,
+        // single-tile and multi-tile. Lossless frames accept the flag but
+        // bypass deblock: the
         // reference disables dlf_ctrls when coded_lossless
         // (md_config_process.c:1035-1044) and the header writer omits the
         // loop-filter params.
@@ -1824,11 +1826,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         }
     }
 if (cfg->cdef != 0) {
-// P5 CDEF-1b: CDEF is the 8-bit and 10-bit keyframe and low-delay P
+// P5 CDEF-1b: CDEF is the 8/10/12-bit keyframe and low-delay P
 // surface (4:2:0, monochrome, 4:4:4 and 4:2:2), single-tile and
 // multi-tile. The glue builds the keyframe-tree mi-grid and the CDEF
 // driver clamps filter blocks at the frame edge, so partial-edge
-// geometries are supported. CDEF-4d R4b-10 wires 10-bit low-delay P.
+// geometries are supported.
 // Lossless frames accept the flag but bypass CDEF: the reference clears
 // cdef_level when coded_lossless (md_config_process.c:1035-1044).
 // The RDO search is CDEF-2.
@@ -1840,8 +1842,9 @@ return nullptr;
     if (cfg->restoration != 0) {
         // CDEF-4d R10: restoration drives the single-frame keyframe surface
         // (R4b-2), the all-intra multi-frame surface (gop_size == 0) and the
-        // low-delay P surface (R8/R9, keyframe + P frames). Multi-tile
-        // keyframes, all-intra frames and low-delay P frames are supported.
+        // low-delay P surface (R8/R9, keyframe + P frames), on 8/10/12-bit
+        // 4:2:0, monochrome, 4:4:4 and 4:2:2. Multi-tile keyframes, all-intra
+        // frames and low-delay P frames are supported.
         // Lossless frames accept the flag but bypass restoration: the reference
         // clears the frame-level enable_restoration when all_lossless
         // (md_config_process.c:1046-1048) and the header writer omits the

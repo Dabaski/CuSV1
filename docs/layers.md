@@ -8837,6 +8837,23 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   failures in isolated output dirs; Release CTest 25/25 in 283.17 s; Debug ASan
   CTest 25/25 in 1117.64 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 
+- Public C ABI contract and CLI diagnostics refresh (P4-12t) (2026-12-31):
+  documentation/diagnostic slice. The `av1_gpu_enc.h` contract block, `Av1GpuCfg`
+  field comments and create/send_frame/recon docs now describe the shipped
+  2026-12-31 surface (8/10/12-bit 4:2:0/mono/4:4:4/4:2:2 keyframes and low-delay
+  P; generic keyframe grid DC_PRED/UV_DC_PRED leaves as a named limitation; the
+  low-delay P decision/re-rank/GM/filter/CBR surfaces above). The CLI
+  maintainer header, usage text and --version banner were refreshed; the y4m
+  unsupported-bit-depth diagnostic now reports 8/10/12-bit 420/422/444/mono only
+  (9/14/16-bit rejected) instead of the stale P4-10a 4:2:0 subset; stale internal
+  contract comments in av1_gpu_enc.cpp were corrected and README's "what
+  works" lines updated to 12-bit and low-delay-P filters. RED on 706035e: new
+  CLI assertions in `P4-8: y4m frame reader` 2 failed (old message lacked the
+  shipped set and contained P4-10a); GREEN after the message fix 42/42. Full CLI
+  79/79 cases, 958,191 assertions; full Release CTest 25/25 in 259.21 s; Debug
+  ASan CTest 25/25 in 1094.30 s; GATE unchanged; FATE PASS 32 / FAIL 0. No
+  encoder path changed; probes/matrices not re-run.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
