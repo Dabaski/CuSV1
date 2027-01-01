@@ -8884,6 +8884,38 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   on this leaf; ROTZOOM, 4:4:4/4:2:2, HBD and the legacy 64x64 plain path keep
   EIGHTTAP_REGULAR; TX types stay DCT_DCT only.
 
+- Switchable interpolation filter search on the 8-bit 4:4:4/4:2:2 low-delay P
+  leaf (P4-12v) (2026-12-31): the P4-12u IFS wiring is extended to the real
+  8-bit 4:4:4/4:2:2 multi-tile P leaf. The 8-bit multi-tile P header now
+  signals interpolation_filter = SWITCHABLE (4) whenever gmBorder == 0 for
+  every format on that path; the 4:4:4/4:2:2 proxy decision enables IFS on the
+  real 64x64 luma plus the 4:2:0 chroma proxy, the real-plane re-rank scores
+  each candidate with its decided pack through the real-format prediction
+  adapter, and encodeFrameInterZeroMvChromaQ writes the per-leaf switchable
+  filter symbol on pass-1 and restoration pass-2. ROTZOOM frames (gmBorder >
+  0), 10/12-bit and the pinned legacy 64x64 plain path keep EIGHTTAP_REGULAR.
+  TDD: new l19 test `P4-12v: 8-bit low-delay P 4:4:4/4:2:2 selects switchable
+  interpolation filters` RED (16 assertions, 10 passed / 6 failed: both
+  formats d[1].ifs 0 vs 1, d[2].ifs 0 vs 1, d[1].interpFilters 0 vs 65537) and
+  GREEN 16/16 (pack 0x10001 = EIGHTTAP_SMOOTH for both formats). Existing
+  P4-12m expectation updated: with IFS on, the 4:2:2 real-plane re-rank picks
+  NEWMV (30,16) pack 0x10001 instead of the global-MV candidate while the
+  frame-level GM model is still applied (gmApplied 1, gmWmtype 1); 4:4:4 keeps
+  NEARESTMV (32,16) pack 0. Full l19 72/72 cases, 186,888 assertions; l17
+  205/205, 167,885; l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79,
+  958,191. 6 synthetic 4:4:4/4:2:2 IFS streams (128x128, 4 frames, qp 100,
+  blobs and sinusoids, incl. restoration pass-2) decode equal to recon under
+  FFmpeg/libdav1d and libaom-av1. probe_ldp_gm_444.py 30 ALL_OK: static
+  4:4:4/4:2:2 streams change at unchanged size (30,245 / 20,506 / 10,787 /
+  10,784 B; flags False -> True); probe_ldp_gm.py 22, probe_ldp_gm_rest.py 5,
+  probe_ldp_gm_hbd.py 42 ALL_OK; 16 legacy probes ALL_OK. Proof-matrix part 3
+  (936 cases, 499.2 s) and part 4 (1,392 cases, 744.8 s) re-run: 0 failures.
+  Release CTest 25/25 in 270.04 s; Debug ASan CTest 25/25 in 1112.05 s; GATE
+  unchanged; FATE PASS 32 / FAIL 0. Limits: IFS only on 8-bit multi-tile low-
+  delay P leaves; ROTZOOM, HBD and the legacy 64x64 plain path keep
+  EIGHTTAP_REGULAR; 4:4:4/4:2:2 IFS decision uses a 4:2:0 chroma proxy; dual
+  filter 0; TX types stay DCT_DCT only.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

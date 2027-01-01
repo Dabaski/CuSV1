@@ -398,9 +398,10 @@ struct F1FrameDecision {
     // Zero when no restoration pass ran.
     std::uint32_t pass2GmApplied;
     std::int32_t pass2Mode;
-    // P4-12u: tile-0 interpolation filter reporting for the 8-bit 4:2:0/mono
-    // low-delay P leaf. interpFilters is the decided pack (0 = EIGHTTAP_REGULAR;
-    // pack = y | (x << 16)); ifs is 1 when the frame header signalled switchable
+    // P4-12u/P4-12v: tile-0 interpolation filter reporting for the 8-bit
+    // low-delay P multi-tile leaf (4:2:0/mono P4-12u; 4:4:4/4:2:2 P4-12v).
+    // interpFilters is the decided pack (0 = EIGHTTAP_REGULAR; pack = y | (x
+    // << 16)); ifs is 1 when the frame header signalled switchable
     // interpolation filters on this P frame. Zero on keyframes and on paths
     // without IFS.
     std::uint32_t interpFilters;

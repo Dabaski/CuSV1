@@ -523,6 +523,13 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // searched mode/MV prediction through the wall with the real 4:4:4/4:2:2
 // subsampling, and the searched leaf symbols (mode, MV, predmv, DRL) are
 // written; the residual chain is unchanged.
+// P4-12v: switchableInterp (1 = frame-header SWITCHABLE) adds the per-leaf
+// write_mb_interp_filter symbol for the decided searchedDecision pack
+// (block_mi.interp_filters; 0 = EIGHTTAP_REGULAR) after the mode/MV suffix;
+// frameGmWmtype is the frame-level GM model of the LAST slot (index 1), so a
+// translational GLOBALMV leaf still signals its filter while nontranslation
+// GM/warp leaves do not. The defaults keep every pre-P4-12v caller and stream
+// byte-identical.
 void encodeFrameInterZeroMvChromaQ(
     const pixels::Plane& srcY, const pixels::Plane& srcU, const pixels::Plane& srcV,
     const pixels::Plane& refY, const pixels::Plane& refU, const pixels::Plane& refV,
@@ -535,7 +542,7 @@ void encodeFrameInterZeroMvChromaQ(
     const KeyframeRestorationState* rst = nullptr,
     const cl::ClBlk* searchedDecision = nullptr,
     cl::InterPredictionFn interPredictionFn = nullptr,
-    int gmBorder = 0);
+    int gmBorder = 0, int switchableInterp = 0, int frameGmWmtype = 0);
 
 // Checkpoint 1: 10-bit (HBD) twin of encodeFrameInterZeroMvChromaQ for one
 // 64x64 tile at 4:4:4 / 4:2:2. Planes are contiguous uint16 samples: luma

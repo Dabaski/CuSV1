@@ -5454,7 +5454,8 @@ void encodeFrameInterZeroMvChromaQ(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
     const KeyframeRestorationState* rst, const cl::ClBlk* searchedDecision,
-    cl::InterPredictionFn interPredictionFn, int gmBorder) {
+    cl::InterPredictionFn interPredictionFn, int gmBorder, int switchableInterp,
+    int frameGmWmtype) {
     if (w == nullptr || fc == nullptr) return;
     if (srcY.width() != 64 || srcY.height() != 64) return;
     const int cw = chroma444 ? 64 : 32;
@@ -5527,15 +5528,25 @@ void encodeFrameInterZeroMvChromaQ(
     // [is_inter=1][single ref LAST][NEARESTMV] block; use the searched form
     // with the zero-MV carrier so the bitstream matches the low-delay P path's
     // TX_MODE_SELECT leaf plan.
+    // P4-12v: switchable interpolation filters on the real 4:4:4/4:2:2 leaf.
+    // write_mb_interp_filter sits after the mode/MV suffix and before the
+    // tx-size/coefficient symbols; the frame-level GM model of the LAST slot
+    // decides whether a GLOBALMV leaf still needs the symbol.
+    int gmWmtypeLeaf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    gmWmtypeLeaf[1] = frameGmWmtype;
+    const int interpMode = switchableInterp != 0 ? 4 /* SWITCHABLE */ : 0;
     if (searched) {
         writeSearchedInterLeafSymbols(
             w, fc, static_cast<int>(searchedDecision->block_mi.mode),
             searchedDecision->block_mi.mv[0][0], searchedDecision->block_mi.mv[0][1],
             static_cast<std::int32_t>(searchedDecision->predmv[0].x),
             static_cast<std::int32_t>(searchedDecision->predmv[0].y),
-            searchedDecision->drl_index, 1, skip ? 1 : 0);
+            searchedDecision->drl_index, 1, skip ? 1 : 0, interpMode,
+            static_cast<std::uint32_t>(searchedDecision->block_mi.interp_filters),
+            gmWmtypeLeaf);
     } else {
-        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0,
+                                      interpMode, 0, gmWmtypeLeaf);
     }
     if (qindex != 0)
         writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, txDepth, skip ? 1 : 0, 16, 16);

@@ -2419,6 +2419,15 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12v: switchable interpolation filter search on the 8-bit
+                    // 4:4:4/4:2:2 low-delay P multi-tile leaf. The proxy decision's
+                    // IFS search runs on the real 64x64 luma and the 4:2:0 chroma
+                    // proxy; the real-plane re-rank below scores each candidate
+                    // with its decided pack through the real-format adapter.
+                    // ROTZOOM frames keep the regular header (the windowed warp
+                    // ignores the filter). The pinned legacy 64x64 plain path is
+                    // untouched.
+                    in.enableIfs = (gmBorder == 0) ? 1 : 0;
                     // P4-12m: the frame-level TRANSLATION model preset for the
                     // 4:4:4/4:2:2 proxy decision (and its real-plane re-rank).
                     if (gmWmtype != 0) {
@@ -2552,7 +2561,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                         enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, &blk,
-                        &interPredictAdapter, gmBorder);
+                        &interPredictAdapter, gmBorder, (gmBorder == 0) ? 1 : 0, gmWmtype);
                     tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
                         result->chosenIndex = rerankChosenIndex;
@@ -2569,6 +2578,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
                         result->gmWmtype = gmWmtype;
                         for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
+                        result->interpFilters =
+                            static_cast<std::uint32_t>(blk.block_mi.interp_filters);
+                        result->ifs = (gmBorder == 0) ? 1u : 0u;
                     }
                 } else {
                 pipeline::InterDecisionInput in{};
@@ -2910,7 +2922,8 @@ entUnits[p].data()
                             coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU,
                             eobsV, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                             enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile, &blk,
-                            &interPredictAdapter, gmBorder);
+                            &interPredictAdapter, gmBorder, (gmBorder == 0) ? 1 : 0,
+                            gmWmtype);
                     } else {
                     pipeline::InterDecisionInput in{};
                     in.srcY = &srcYT.at(0, 0);
@@ -3034,15 +3047,14 @@ entUnits[p].data()
         frame.allowHighPrecisionMv = 1;
         frame.txModeSelect = 1;
         frame.primaryRefFrame = hs.primary_ref_frame;
-        // P4-12u: switchable interpolation filters on the 8-bit 4:2:0/mono
-        // low-delay P multi-tile leaf (header value 4 = SWITCHABLE; the per-leaf
-        // write_mb_interp_filter symbols ride the searched leaf writer).
-        // ROTZOOM frames keep EIGHTTAP_REGULAR (their warp leaves signal no
-        // filter); 4:4:4/4:2:2 frames keep the regular header until their
-        // real-plane re-rank carries the filter packs. The HBD low-delay P
-        // header keeps its EIGHTTAP_REGULAR value (IFS not wired there yet).
-        frame.interpolationFilter =
-            (!enc->chroma444 && !enc->chroma422 && gmBorder == 0) ? 4 : 0;
+        // P4-12u/P4-12v: switchable interpolation filters on the 8-bit low-delay
+        // P multi-tile leaf for 4:2:0/mono (P4-12u) and 4:4:4/4:2:2 (P4-12v)
+        // (header value 4 = SWITCHABLE; the per-leaf write_mb_interp_filter
+        // symbols ride the searched leaf writers). ROTZOOM frames keep
+        // EIGHTTAP_REGULAR (their warp leaves signal no filter). The HBD
+        // low-delay P header keeps its EIGHTTAP_REGULAR value (IFS not wired
+        // there yet).
+        frame.interpolationFilter = (gmBorder == 0) ? 4 : 0;
         frame.isMotionModeSwitchable = 0;
         frame.allowWarpedMotion = 0;
         // P4-12j: the frame-level GM model for LAST_FRAME (index 1). Zero
