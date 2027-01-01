@@ -5105,7 +5105,7 @@ static bool encodeHbd10InterLeaf(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst, int bitDepth) {
+    const KeyframeRestorationState* rst, int bitDepth, int gmBorder) {
     const int bd = bitDepth;
     if (srcY == nullptr || refY == nullptr || reconY == nullptr ||
         interPredictionFn == nullptr || searchedDecision == nullptr || w == nullptr ||
@@ -5149,6 +5149,17 @@ static bool encodeHbd10InterLeaf(
     blk.block_mi.skip = skip ? 1 : 0;
     blk.block_mi.tx_depth = static_cast<std::uint8_t>(txDepth);
 
+    if (gmBorder > 0 && searchedDecision->wm[0].wmtype > 1 /* ROTZOOM/AFFINE */ &&
+        (int)searchedDecision->block_mi.mode == 15 /* GLOBALMV */) {
+        // P4-12r: HBD ROTZOOM GLOBALMV leaf on the real 4:2:0/mono planes:
+        // native 16-bit windowed warp on Y (and U/V when present); the adapter
+        // warp arm is 8-bit only.
+        if (!predictGmWarpWindowHbd(
+                refY, refStrideY, refU, refStrideU, refV, refStrideV, gmBorder,
+                (int)searchedDecision->wm[0].wmtype, searchedDecision->wm[0].wmmat,
+                0, 0, bd, monochrome ? 1 : 0, reconY, 64u, reconU, 32u, reconV, 32u))
+            return false;
+    } else {
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
     carrier.ed = &ed;
@@ -5195,6 +5206,7 @@ static bool encodeHbd10InterLeaf(
                        reinterpret_cast<std::uint8_t*>(reconY), 64,
                        reinterpret_cast<std::uint8_t*>(reconU), 32,
                        reinterpret_cast<std::uint8_t*>(reconV), 32);
+    }
 
     if (rst != nullptr) {
         emitKeyframeRestorationSb(rst, fc, rst->miRow, rst->miCol,
@@ -5664,7 +5676,8 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
     const KeyframeRestorationState* rst, int bitDepth,
     const cl::ClBlk* searchedDecision, cl::InterPredictionFn interPredictionFn,
-    std::uint32_t refStrideY, std::uint32_t refStrideU, std::uint32_t refStrideV) {
+    std::uint32_t refStrideY, std::uint32_t refStrideU, std::uint32_t refStrideV,
+    int gmBorder) {
     if (w == nullptr || fc == nullptr || srcY == nullptr || refY == nullptr ||
         reconY == nullptr)
         return;
@@ -5694,7 +5707,19 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     w->allow_update_cdf = 1;
     w->pos = 0;
     if (searched) {
-        if (!predictInterSearchedChroma(
+        bool predOk;
+        if (gmBorder > 0 && (chroma444 || chroma422) &&
+            searchedDecision->wm[0].wmtype > 1 /* ROTZOOM/AFFINE */ &&
+            (int)searchedDecision->block_mi.mode == 15 /* GLOBALMV */) {
+            // P4-12r: HBD ROTZOOM GLOBALMV leaf on the real 4:4:4/4:2:2
+            // planes: native 16-bit windowed warp on Y/U/V.
+            predOk = predictGmWarpWindowHbd(
+                refY, rSY, refU, rSU, refV, rSV, gmBorder,
+                (int)searchedDecision->wm[0].wmtype, searchedDecision->wm[0].wmmat,
+                chroma444, chroma422, bd, 0 /* monochrome */, reconY, 64u, reconU,
+                static_cast<std::uint32_t>(uvW), reconV, static_cast<std::uint32_t>(uvW));
+        } else {
+            predOk = predictInterSearchedChroma(
                 *searchedDecision, interPredictionFn,
                 reinterpret_cast<const std::uint8_t*>(refY), rSY,
                 reinterpret_cast<const std::uint8_t*>(refU), rSU,
@@ -5702,8 +5727,9 @@ void encodeFrameInterZeroMvChromaHbd10Q(
                 reinterpret_cast<std::uint8_t*>(reconY), 64u,
                 reinterpret_cast<std::uint8_t*>(reconU), static_cast<std::uint32_t>(uvW),
                 reinterpret_cast<std::uint8_t*>(reconV), static_cast<std::uint32_t>(uvW),
-                chroma444, chroma422, bd, 1))
-            return;
+                chroma444, chroma422, bd, 1);
+        }
+        if (!predOk) return;
     } else {
         // Zero-MV single-reference LAST prediction: copy the reference tile.
         for (int y = 0; y < 64; ++y)
@@ -5893,11 +5919,11 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst, int bitDepth) {
+    const KeyframeRestorationState* rst, int bitDepth, int gmBorder) {
     (void)encodeHbd10InterLeaf(srcY, srcU, srcV, refY, refStrideY, refU, refStrideU,
                                 refV, refStrideV, reconY, reconU, reconV, qindex, w, fc,
                                 naY, naU, naV, interPredictionFn, searchedDecision,
-                                keepCdfState, monochrome, rst, bitDepth);
+                                keepCdfState, monochrome, rst, bitDepth, gmBorder);
 }
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,

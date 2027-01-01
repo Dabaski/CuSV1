@@ -49,7 +49,11 @@ void copyFamily(Dst& dst, const Src& src) {
 
 void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std::uint8_t allowHighPrecisionMv) {
     if (out == nullptr) return;
-    *out = InterRateTables{};
+    // P4-12r: zero the (large) table in place. `*out = InterRateTables{}`
+    // materializes an ~850 KB temporary on the stack; the HBD re-rank chain
+    // (lowDelayPEncodeFrame10 -> chooseInterHbdCandidate -> here) tripped the
+    // Release 1 MB stack with it. out is a heap InterRateTables.
+    std::memset(out, 0, sizeof(*out));
 
     // P2-12b: these three CDF aggregate locals total ~32 KB; they live on the
     // heap so the decision-driver call chain keeps a healthy stack margin

@@ -3494,12 +3494,12 @@ std::uint32_t lowDelayPEncodeFrame10(
     // decisions get the fixed model as a preset and the frame header carries
     // the same model for LAST_FRAME. Named deviation: the ME-SAD level gate
     // uses the zero-motion frame SAD proxy like the 8-bit path. P4-12o: every
-    // tile grid is eligible for the TRANSLATION model. P4-12p leaves the HBD
-    // path on the TRANSLATION-only rule: ROTZOOM/AFFINE keep the identity
-    // model here (the HBD re-rank predicts on real HBD planes with translation
-    // MC; warp prediction of the HBD leaves is still open).
+    // tile grid is eligible for the TRANSLATION model. P4-12r: ROTZOOM is
+    // accepted under the same ldpGmRotzoomFits footprint check and emitted
+    // through the native 16-bit windowed warp; AFFINE stays identity.
     int gmWmtype = 0;
     int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
+    int gmBorder = 0;
     pixels::Plane src8Full(W, H, kF1Border);
     {
         const int sh8 = enc->bitDepth - 8;
@@ -3535,6 +3535,29 @@ std::uint32_t lowDelayPEncodeFrame10(
                 if (gr.applied && gr.field.wmtype == 1 /* TRANSLATION */) {
                     gmWmtype = 1;
                     for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+                } else if (gr.applied && gr.field.wmtype == 2 /* ROTZOOM */ &&
+                           ldpGmRotzoomFits(gr.field.wmmat, W, H)) {
+                    // P4-12r: same acceptance and header-precision quantization
+                    // as the 8-bit path (translation >> 10, alpha >> 1, signed
+                    // subexp bounds); the HBD tile reference windows are padded
+                    // by kF1Border = 128 px, so gmBorder = kF1Border.
+                    gmWmtype = 2;
+                    for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+                    gmWmmat[4] = -gmWmmat[3];
+                    gmWmmat[5] = gmWmmat[2];
+                    gmWmmat[0] = (gmWmmat[0] >> 10) << 10;
+                    gmWmmat[1] = (gmWmmat[1] >> 10) << 10;
+                    gmWmmat[2] = (gmWmmat[2] >> 1) << 1;
+                    gmWmmat[3] = (gmWmmat[3] >> 1) << 1;
+                    const int t0 = gmWmmat[0] >> 10, t1 = gmWmmat[1] >> 10;
+                    const int a2 = (gmWmmat[2] >> 1) - 32768, a3 = gmWmmat[3] >> 1;
+                    if (t0 < -4096 || t0 > 4096 || t1 < -4096 || t1 > 4096 ||
+                        a2 < -4096 || a2 > 4096 || a3 < -4096 || a3 > 4096) {
+                        gmWmtype = 0;
+                        for (int k = 0; k < 6; ++k) gmWmmat[k] = 0;
+                    } else {
+                        gmBorder = kF1Border;
+                    }
                 }
             }
         }
@@ -3735,9 +3758,16 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
                     // P4-12n: the frame-level TRANSLATION model preset.
+                    // P4-12r: on ROTZOOM frames the proxy decision gets a
+                    // TRANSLATION preset at the tile-centre global MV.
                     if (gmWmtype != 0) {
-                        in.gmPresetWmtype = gmWmtype;
-                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        if (gmBorder > 0) {
+                            in.gmPresetWmtype = 1;
+                            ldpGmRotzoomPreset(gmWmmat, px, py, in.gmPresetWmmat);
+                        } else {
+                            in.gmPresetWmtype = gmWmtype;
+                            for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        }
                     }
                     pipeline::cl::ClBlk blk{};
                     pipeline::InterDecisionTrace tr{};
@@ -3745,6 +3775,23 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
                     blk.block_mi.skip = 0;
                     blk.block_mi.tx_depth = 0;
+                    if (gmBorder > 0) {
+                        // P4-12r: ROTZOOM frame - every leaf is coded GLOBALMV
+                        // and emitted through the native 16-bit windowed warp
+                        // with the frame model in tile-window coordinates.
+                        int winWm[6];
+                        int mvx = 0, mvy = 0;
+                        ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                        ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                        blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                        blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                        for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                        blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                        blk.block_mi.mv[0][0] = mvx;
+                        blk.block_mi.mv[0][1] = mvy;
+                        blk.block_mi.mv[1][0] = 0;
+                        blk.block_mi.mv[1][1] = 0;
+                    }
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = tcw + 2 * kF1Border;
                     std::vector<std::uint16_t> refYTp(
@@ -3790,7 +3837,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     std::uint32_t hbdChosenIndex = tr.chosenIndex;
                     std::uint64_t hbdChosenCost = tr.chosenCost;
                     std::uint64_t hbdChosenDist = tr.fullDist;
-                    if (tr.numCands > 0) {
+                    if (gmBorder == 0 && tr.numCands > 0) {
                         std::uint32_t hbdLambda0 = 0, hbdLambda1 = 0;
                         pipeline::interDecisionLambdas(baseQIdx, &hbdLambda0, &hbdLambda1);
                         (void)hbdLambda0;
@@ -3857,7 +3904,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, enc->bitDepth,
                         &blk, &interPredictAdapter, static_cast<std::uint32_t>(strideYPad),
                         static_cast<std::uint32_t>(strideCPad),
-                        static_cast<std::uint32_t>(strideCPad));
+                        static_cast<std::uint32_t>(strideCPad), gmBorder);
                     tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
                         result->chosenIndex = hbdChosenIndex;
@@ -3929,9 +3976,16 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 in.allowHighPrecisionMv = 1;
                 in.distToCostTh = 0xFFFF;
                 // P4-12n: the frame-level TRANSLATION model preset.
+                // P4-12r: on ROTZOOM frames the proxy decision gets a
+                // TRANSLATION preset at the tile-centre global MV.
                 if (gmWmtype != 0) {
-                    in.gmPresetWmtype = gmWmtype;
-                    for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    if (gmBorder > 0) {
+                        in.gmPresetWmtype = 1;
+                        ldpGmRotzoomPreset(gmWmmat, px, py, in.gmPresetWmmat);
+                    } else {
+                        in.gmPresetWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    }
                 }
                 pipeline::cl::ClBlk blk{};
                 pipeline::InterDecisionTrace tr{};
@@ -3943,6 +3997,23 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 // result match what is actually signalled.
                 blk.block_mi.tx_depth = 0;
                 blk.block_mi.skip = 0;
+                if (gmBorder > 0) {
+                    // P4-12r: ROTZOOM frame - every leaf is coded GLOBALMV and
+                    // emitted through the native 16-bit windowed warp with the
+                    // frame model in tile-window coordinates.
+                    int winWm[6];
+                    int mvx = 0, mvy = 0;
+                    ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                    ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                    blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                    blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                    for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                    blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                    blk.block_mi.mv[0][0] = mvx;
+                    blk.block_mi.mv[0][1] = mvy;
+                    blk.block_mi.mv[1][0] = 0;
+                    blk.block_mi.mv[1][1] = 0;
+                }
                 tileDecisions[(std::size_t)tileIndex] = blk;
                 if (tileIndex == 0 && result != nullptr) {
                     result->chosenIndex = tr.chosenIndex;
@@ -4005,7 +4076,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 // interPredictAdapter, measures real uint16 distortion and
                 // selects with full_lambda_md[1]. The winner replaces the
                 // mode/MV/predmv fields the HBD emitter encodes.
-                if (tr.numCands > 0) {
+                if (gmBorder == 0 && tr.numCands > 0) {
                     std::uint32_t hbdLambda0 = 0, hbdLambda1 = 0;
                     pipeline::interDecisionLambdas(baseQIdx, &hbdLambda0, &hbdLambda1);
                     (void)hbdLambda0;
@@ -4084,8 +4155,9 @@ nullptr : srcVT, refYc,
                     static_cast<std::uint32_t>(strideCPad), recYT, mono ?
 nullptr : recUT,
                     mono ?
-nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
-                    &interPredictAdapter, &blk, true, mono, nullptr, enc->bitDepth);
+                    nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
+                    &interPredictAdapter, &blk, true, mono, nullptr, enc->bitDepth,
+                    gmBorder);
                 }
             }
             if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -4370,7 +4442,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             enc->bitDepth, &blk, &interPredictAdapter,
                             static_cast<std::uint32_t>(strideYPad),
                             static_cast<std::uint32_t>(strideCPad),
-                            static_cast<std::uint32_t>(strideCPad));
+                            static_cast<std::uint32_t>(strideCPad), gmBorder);
                     } else {
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = 32 + 2 * kF1Border;
@@ -4430,7 +4502,7 @@ nullptr : recUT, mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile,
                         &naY, &naU, &naV, &interPredictAdapter,
                         &tileDecisions[(std::size_t)tileIndex], true, mono, &rstTile,
-                        enc->bitDepth);
+                        enc->bitDepth, gmBorder);
                     }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;

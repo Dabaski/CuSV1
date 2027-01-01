@@ -3641,3 +3641,92 @@ TEST_CASE("P4-12q: 8-bit 4:4:4/4:2:2 low-delay P carries a frame-level ROTZOOM m
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12r: HBD ROTZOOM on the low-delay P leaf. The HBD driver now accepts the
+// frame-level ROTZOOM model under the same ldpGmRotzoomFits footprint check as
+// the 8-bit path; the 8-bit downshifted proxy decision keeps a TRANSLATION
+// preset at the tile-centre global MV, every leaf is emitted GLOBALMV through
+// the native 16-bit windowed warp on the real 10/12-bit planes (4:2:0, mono,
+// 4:4:4 and 4:2:2). RED on 9bd58a4: the HBD path accepted only TRANSLATION,
+// so 4-degree rotated content kept identity GM (gmApplied 0, gmWmtype 0).
+TEST_CASE("P4-12r: HBD low-delay P carries a frame-level ROTZOOM model") {
+    struct HbdRotCfg { int bd; bool mono; bool c444; bool c422; };
+    const HbdRotCfg cfgs[5] = {{10, false, false, false}, {12, false, false, false},
+                               {10, true, false, false}, {10, false, true, false},
+                               {10, false, false, true}};
+    const int W = 128, H = 128;
+    const double rad = 4.0 * 3.14159265358979323846 / 180.0;
+    const double cs = std::cos(rad), sn = std::sin(rad);
+    auto rotSample = [](const std::vector<std::uint16_t>& p, int w, int h, int rx, int ry) {
+        rx = std::max(0, std::min(w - 1, rx));
+        ry = std::max(0, std::min(h - 1, ry));
+        return p[(std::size_t)ry * w + rx];
+    };
+    for (const HbdRotCfg& cfg : cfgs) {
+        const int cw = cfg.mono ? 0 : (cfg.c444 ? W : W / 2);
+        const int ch = cfg.mono ? 0 : ((cfg.c444 || cfg.c422) ? H : H / 2);
+        std::vector<std::uint16_t> baseY((std::size_t)W * H), baseU((std::size_t)cw * ch),
+            baseV((std::size_t)cw * ch);
+        std::uint32_t s = 777001u + (std::uint32_t)cfg.bd * 13u + (cfg.mono ? 5u : 0u) +
+                          (cfg.c444 ? 7u : 0u) + (cfg.c422 ? 11u : 0u);
+        const int shiftBits = 32 - cfg.bd;
+        for (std::size_t i = 0; i < baseY.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            baseY[i] = (std::uint16_t)(s >> shiftBits);
+        }
+        for (std::size_t i = 0; i < baseU.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            baseU[i] = (std::uint16_t)(s >> shiftBits);
+            s = s * 1664525u + 1013904223u;
+            baseV[i] = (std::uint16_t)(s >> shiftBits);
+        }
+        std::vector<std::uint16_t> f0Y((std::size_t)W * H), f1Y((std::size_t)W * H);
+        std::vector<std::uint16_t> f0U((std::size_t)cw * ch), f1U((std::size_t)cw * ch);
+        std::vector<std::uint16_t> f0V((std::size_t)cw * ch), f1V((std::size_t)cw * ch);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const double dx = x - W / 2.0, dy = y - H / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + W / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + H / 2.0);
+                f0Y[(std::size_t)y * W + x] = baseY[(std::size_t)y * W + x];
+                f1Y[(std::size_t)y * W + x] = rotSample(baseY, W, H, rx, ry);
+            }
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                const double dx = x - cw / 2.0, dy = y - ch / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + cw / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + ch / 2.0);
+                f0U[(std::size_t)y * cw + x] = baseU[(std::size_t)y * cw + x];
+                f0V[(std::size_t)y * cw + x] = baseV[(std::size_t)y * cw + x];
+                f1U[(std::size_t)y * cw + x] = rotSample(baseU, cw, ch, rx, ry);
+                f1V[(std::size_t)y * cw + x] = rotSample(baseV, cw, ch, rx, ry);
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, cfg.mono, true, false, false, cfg.c444, cfg.c422, cfg.bd);
+        CAPTURE(cfg.bd);
+        CAPTURE(cfg.mono);
+        CAPTURE(cfg.c444);
+        CAPTURE(cfg.c422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        std::vector<std::uint16_t> recY((std::size_t)W * H, 0),
+            recU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            recV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                    enc, f0Y.data(), cfg.mono ? nullptr : f0U.data(),
+                    cfg.mono ? nullptr : f0V.data(), dst.data(), (std::uint32_t)dst.size(),
+                    recY.data(), cfg.mono ? nullptr : recU.data(),
+                    cfg.mono ? nullptr : recV.data(), &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                    enc, f1Y.data(), cfg.mono ? nullptr : f1U.data(),
+                    cfg.mono ? nullptr : f1V.data(), dst.data(), (std::uint32_t)dst.size(),
+                    recY.data(), cfg.mono ? nullptr : recU.data(),
+                    cfg.mono ? nullptr : recV.data(), &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        CHECK(d0.gmApplied == 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 2);  // ROTZOOM
+        CHECK(d1.mode == 15);     // GLOBALMV
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

@@ -8757,6 +8757,49 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   Full Release CTest 25/25 in 281.73 s; full Debug ASan CTest 25/25 in
   1128.65 s; GATE unchanged; FATE PASS 32 / FAIL 0. HBD still keeps
   identity for nontranslational estimates.
+
+- HBD ROTZOOM global motion on the 10/12-bit low-delay P leaf (P4-12r)
+  (2026-12-31): the HBD low-delay P multi-tile path (4:2:0, mono, 4:4:4 and
+  4:2:2) accepts the frame-level ROTZOOM model under the same
+  ldpGmRotzoomFits footprint check and header-precision quantization as
+  the 8-bit path (gmBorder = kF1Border = 128); the 8-bit downshifted proxy
+  decision keeps a TRANSLATION preset at the tile-centre global MV, the
+  HBD real-plane re-rank is skipped on ROTZOOM frames (skip=0, tx_depth=0
+  emitted), every leaf is forced to GLOBALMV at the tile-centre MV with the
+  window model, and pass-1/restoration pass-2 emission pass gmBorder. The
+  emission predicts on the real uint16 planes via the new
+  pipeline::predictGmWarpWindowHbd (src/l6_pipeline/gm_warp_window.cpp/.h)
+  and the new l17 native 16-bit warp highbdWarpPlane16
+  (src/l17_inter/warped_motion.h/.cpp: same integer arithmetic and ROTZOOM
+  expansion/shear terms as highbdWarpPlane over plain uint16 reference
+  planes - named deviation: the reference highbd warp reads the packed
+  8+2-bit form limited to 10-bit samples; the twin lets 10-bit and 12-bit
+  share one path). encodeFrameInterZeroMvChromaHbd10Q and
+  encodeFrameInterHbd10Q gained trailing gmBorder (default 0). Release
+  stack finding: buildDefaultInterRateTables zeroes the heap
+  InterRateTables in place with std::memset(out, 0, sizeof(*out)); the old
+  `*out = InterRateTables{}` materialized an ~850 KB stack temporary
+  (measured frame 849,728 B) that tripped the Release 1 MB stack in the HBD
+  re-rank chain once the driver frame grew (frame now below 2 KB, emitted
+  bits unchanged). RED on 9bd58a4: l19 P4-12r (10-bit 4:2:0, 12-bit 4:2:0,
+  10-bit mono, 10-bit 4:4:4, 10-bit 4:2:2 rotated 4 deg, textured chroma)
+  gmApplied 0 vs 1, gmWmtype 0 vs 2, mode 16 vs 15; 35 assertions, 15
+  failed. GREEN: full l17 205/205, 167,885 (new l17 twin test 12
+  assertions); l19 67/67, 186,802; l6 579/579, 1,499,098; l15 312/312,
+  31,611; CLI 79/79, 958,189; probe_ldp_gm_hbd.py 42 cases ALL_OK (rotated
+  10-bit 4:2:0 50,620 -> 25,169 B, 12-bit 4:2:0 50,611 -> 25,168 B, 10-bit
+  4:2:0 restoration 50,696 -> 25,258 B, 12-bit 4:2:0 restoration 50,678 ->
+  25,247 B, mono 10-bit 31,392 -> 8,019 B, 4:4:4 108,461 -> 76,228 B, 4:2:2
+  70,233 -> 47,531 B, 4:4:4 restoration 108,580 -> 76,355 B, 4:2:2
+  restoration 70,326 -> 47,635 B, 4:4:4 3x2 grid 162,651 -> 114,140 B, 4:2:2
+  2x4 grid 140,836 -> 95,000 B, rotated static unchanged; both decoders match
+  encoder recon); probe_ldp_gm.py 22 ALL_OK; probe_ldp_gm_rest.py 5 ALL_OK;
+  probe_ldp_gm_444.py 30 ALL_OK; 16 legacy probes ALL_OK; part-3 (936 cases,
+  512.7 s) and part-4 (1,392 cases, 768.0 s) matrix reruns 0 failures in
+  isolated output dirs. Full Release CTest 25/25 in 282.02 s; full Debug
+  ASan CTest 25/25 in 1133.55 s; GATE unchanged; FATE PASS 32 / FAIL 0. HBD
+  ROTZOOM frames skip the HBD real-plane re-rank (proxy skip/tx normalized
+  to 0/0, always GLOBALMV); AFFINE is not produced.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

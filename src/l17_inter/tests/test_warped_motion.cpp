@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "warped_motion.h"
+#include <enc_prediction.h>
 
 // A3W - the warped-motion surface. Every expectation derives from the vendored
 // reference (third_party/SVT-AV1/Source/Lib/Codec/warped_motion.c, "wm";
@@ -1213,4 +1214,56 @@ TEST_CASE("select_samples matches the oracle over a dense grid (wm:935-:955)") {
     CHECK(l17_inter::selectSamples(l17_inter::Mv{0, 0}, p3, r3, 2, l17_inter::BLOCK_4X4) == 2);
     std::int32_t p4[4] = {0, 0, 1, 1}, r4[4] = {17, 0, 0, 0};
     CHECK(l17_inter::selectSamples(l17_inter::Mv{0, 0}, p4, r4, 2, l17_inter::BLOCK_4X4) == 1);
+}
+
+// P4-12r: the native 16-bit highbd warp twin. highbdWarpPlane16 runs the same
+// integer arithmetic as highbdWarpPlane over plain uint16 reference planes; on
+// 10-bit inputs the packed 8-bit + 2-bit form is an exact oracle. Covers a
+// translation and two ROTZOOM models, luma (ss 0/0) and chroma (ss 1/1), and a
+// block at a non-zero (pCol, pRow) inside a wider reference plane.
+TEST_CASE("P4-12r: highbdWarpPlane16 matches the packed highbdWarpPlane on 10-bit planes") {
+    struct Variant { int wmtype; std::int32_t mat[6]; };
+    const Variant variants[3] = {
+        {l17_inter::Translation, {24 << 10, -16 << 10, 1 << 16, 0, 0, 1 << 16}},
+        {l17_inter::Rotzoom, {100 << 10, -50 << 10, (1 << 16) + 400, 900, -900, (1 << 16) + 400}},
+        {l17_inter::Rotzoom, {-120 << 10, 80 << 10, (1 << 16) - 300, -600, 600, (1 << 16) - 300}},
+    };
+    const int W = 96, H = 80;
+    std::vector<std::uint16_t> ref16((std::size_t)W * H);
+    std::vector<std::uint8_t> ref8b((std::size_t)W * H), ref2b((std::size_t)W * H);
+    std::uint32_t s = 424242u;
+    for (std::size_t i = 0; i < ref16.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        const std::uint16_t v = (std::uint16_t)((s >> 22) & 0x3FF);
+        ref16[i] = v;
+        ref8b[i] = (std::uint8_t)(v >> 2);
+        ref2b[i] = (std::uint8_t)((v & 3) << 6);
+    }
+    for (int ss = 0; ss < 2; ++ss) {
+        const int ssX = ss, ssY = ss;
+        const int pW = ss ? 32 : 64, pH = ss ? 32 : 64;
+        const int pCol = ss ? 8 : 12, pRow = ss ? 8 : 8;
+        const int pStride = ss ? 32 : 80;
+        for (const Variant& v : variants) {
+            l17_inter::WarpedMotionParams wn{};
+            wn.wmtype = (l17_inter::TransformationType)v.wmtype;
+            for (int k = 0; k < 6; ++k) wn.wmmat[k] = v.mat[k];
+            REQUIRE(l17_inter::getShearParams(&wn));
+            l17_inter::WarpedMotionParams wp = wn;
+            inter::ConvolveParams cp = inter::getConvParamsNoRound(0, nullptr, 0, 0, 10);
+            std::vector<std::uint16_t> predP((std::size_t)pStride * 64, 0x5A5A);
+            std::vector<std::uint16_t> predN((std::size_t)pStride * 64, 0x5A5A);
+            l17_inter::av1WarpPlane(&wp, 1, 10, ref8b.data(), ref2b.data(), W >> ssX, H >> ssY, W,
+                                    reinterpret_cast<std::uint8_t*>(predP.data()), pCol, pRow, pW,
+                                    pH, pStride, ssX, ssY, &cp);
+            l17_inter::highbdWarpPlane16(&wn, 10, ref16.data(), W >> ssX, H >> ssY, W, predN.data(),
+                                         pCol, pRow, pW, pH, pStride, ssX, ssY, &cp);
+            int mismatches = 0;
+            for (int r = 0; r < pH; ++r)
+                for (int c = 0; c < pW; ++c)
+                    if (predP[(std::size_t)r * pStride + c] != predN[(std::size_t)r * pStride + c])
+                        ++mismatches;
+            CHECK(mismatches == 0);
+        }
+    }
 }

@@ -23,4 +23,23 @@ bool predictGmWarpWindowQ8(const pixels::Plane& refY, const pixels::Plane& refU,
                            pixels::Plane& reconY, pixels::Plane& reconU,
                            pixels::Plane& reconV);
 
+// P4-12r: HBD (10/12-bit) twin of the windowed ROTZOOM leaf warp. refY/refU/
+// refV are the tile-origin uint16 reference pointers (strides in elements,
+// kF1Border = 128 px of padding available before/after the tile in every
+// direction); reconY/U/V are the tile-local uint16 reconstruction planes at
+// their tile origin. The model is in the tile window's luma coordinates
+// (window origin px-gmBorder, py-gmBorder), the block origin inside the window
+// is gmBorder luma pixels (chroma origin gmBorder >> real subsampling), and
+// the prediction is written at the recon tile origin. The warp runs on a
+// native 16-bit twin of the l17 highbd warp (l17 highbdWarpPlane16) so 10-bit
+// and 12-bit planes share one path. monochrome skips U/V.
+bool predictGmWarpWindowHbd(const std::uint16_t* refY, std::uint32_t refStrideY,
+                            const std::uint16_t* refU, std::uint32_t refStrideU,
+                            const std::uint16_t* refV, std::uint32_t refStrideV,
+                            int gmBorder, int wmtype, const int wmmat[6], int chroma444,
+                            int chroma422, int bitDepth, int monochrome,
+                            std::uint16_t* reconY, std::uint32_t reconStrideY,
+                            std::uint16_t* reconU, std::uint32_t reconStrideU,
+                            std::uint16_t* reconV, std::uint32_t reconStrideV);
+
 }  // namespace pipeline

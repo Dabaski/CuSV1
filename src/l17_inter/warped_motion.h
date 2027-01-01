@@ -215,6 +215,19 @@ void av1WarpPlane(WarpedMotionParams* wm, int useHbd, int bd, const std::uint8_t
                        int pCol, int pRow, int pWidth, int pHeight, int pStride, int subsamplingX,
                        int subsamplingY, inter::ConvolveParams* convParams);
 
+// P4-12r: native 16-bit twin of highbdWarpPlane over plain uint16 reference
+// planes (element strides). NAMED DEVIATION: the reference's highbd warp
+// reads the packed 8-bit + 2-bit plane pair (10-bit samples only); the native
+// twin performs the identical integer arithmetic directly on uint16 samples
+// so 10-bit and 12-bit reference planes share one path (the 10-bit packed
+// oracle is test_forced_inter_driver / the l17 warp twin test; 12-bit is
+// verified end-to-end against dav1d/libaom). ROTZOOM expansion of wmmat[4]/[5]
+// and the alpha/beta/gamma/delta shear terms follow highbdWarpPlane exactly.
+void highbdWarpPlane16(WarpedMotionParams* wm, int bd, const std::uint16_t* ref, int width, int height,
+                       int stride, std::uint16_t* pred, int pCol, int pRow, int pWidth, int pHeight,
+                       int pStride, int subsamplingX, int subsamplingY,
+                       inter::ConvolveParams* convParams);
+
 // svt_warp_plane, warped_motion.c:686-:717. The ROTZOOM expansion
 // (wmmat[5] = wmmat[2], wmmat[4] = -wmmat[3]) then dispatch to warpAffineC.
 void warpPlane(WarpedMotionParams* wm, const std::uint8_t* ref, int width, int height, int stride, std::uint8_t* pred,

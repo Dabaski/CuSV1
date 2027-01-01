@@ -477,7 +477,8 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10);
+    const KeyframeRestorationState* rst = nullptr, int bitDepth = 10,
+    int gmBorder = 0);
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
@@ -556,7 +557,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     const cl::ClBlk* searchedDecision = nullptr,
     cl::InterPredictionFn interPredictionFn = nullptr,
     std::uint32_t refStrideY = 64, std::uint32_t refStrideU = 0,
-    std::uint32_t refStrideV = 0);
+    std::uint32_t refStrideV = 0, int gmBorder = 0);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
