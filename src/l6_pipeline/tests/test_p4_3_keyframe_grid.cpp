@@ -24,6 +24,7 @@
 // gate in tools/conformance_matrix.ps1.
 #include <doctest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -53,7 +54,10 @@ struct WalkOut {
     entropy::EcFrameContext fc{};
 };
 
-WalkOut runWalk(int W, int H, bool monochrome) {
+WalkOut runWalk(int W, int H, bool monochrome,
+                const std::vector<std::uint8_t>* yOverride = nullptr,
+                const std::vector<std::uint8_t>* uOverride = nullptr,
+                const std::vector<std::uint8_t>* vOverride = nullptr) {
     WalkOut o;
     o.W = W;
     o.H = H;
@@ -66,12 +70,14 @@ WalkOut runWalk(int W, int H, bool monochrome) {
     pixels::Plane sY(W, H, 8), rY(W, H, 8);
     pixels::Plane sU(cw, ch, 8), sV(cw, ch, 8), rU(cw, ch, 8), rV(cw, ch, 8);
     for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) sY.at(x, y) = srcY(x, y);
+        for (int x = 0; x < W; ++x)
+            sY.at(x, y) = yOverride ? (*yOverride)[(std::size_t)y * W + x] : srcY(x, y);
     if (!monochrome) {
         for (int y = 0; y < ch; ++y)
             for (int x = 0; x < cw; ++x) {
-                sU.at(x, y) = srcU(x, y);
-                sV.at(x, y) = srcV(x, y);
+                const std::size_t i = (std::size_t)y * cw + x;
+                sU.at(x, y) = uOverride ? (*uOverride)[i] : srcU(x, y);
+                sV.at(x, y) = vOverride ? (*vOverride)[i] : srcV(x, y);
             }
     }
     o.coeffsY.assign((std::size_t)leafCount * 1024, 0);
@@ -119,19 +125,24 @@ struct ReadCtx {
     entropy::EcFrameContext fcR{};
     entropy::AomReader r{};
     entropy::DcSignLevelCoeffNaWide naY, naU, naV;
-    std::int16_t lscan32[1024]{}, lscan16[256]{}, uscan32[1024]{}, uscan8[64]{};
+    std::int16_t lscan32[1024]{}, lscan16[256]{}, lscan8[64]{}, uscan32[1024]{},
+        uscan8[64]{};
     std::uint8_t pAbove[1024]{}, pLeft[1024]{};
     int leafIdx = 0;
     int anyLumaEob = 0;
     std::uint64_t chromaEnergy = 0;
+    std::vector<entropy::TxType>* yTypes;
 
-    ReadCtx(const WalkOut& out, bool mono) : o(out), monochrome(mono) {}
+    ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types)
+        : o(out), monochrome(mono), yTypes(types) {}
 
     void leaf(int px, int py, int b) {
         const int W = o.W, H = o.H;
         const int miRow = py / 4, miCol = px / 4;
         const int idx = leafIdx++;
-        const entropy::BlockSize bs = (b == 64) ? entropy::BLOCK_64X64 : entropy::BLOCK_16X16;
+        const entropy::BlockSize bs = (b == 64)   ? entropy::BLOCK_64X64
+                                      : (b == 16) ? entropy::BLOCK_16X16
+                                                  : entropy::BLOCK_8X8;
         CAPTURE(W);
         CAPTURE(H);
         CAPTURE(px);
@@ -149,32 +160,39 @@ struct ReadCtx {
         CHECK(entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle) ==
               entropy::DC_PRED);
         CHECK(angle == 0);
-        if (b == 16) {
+        if (b == 16 || b == 8) {
+            const entropy::BlockSize fbs = (b == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
             if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1, entropy::DC_PRED) ==
                                    entropy::UV_DC_PRED);
             // filter_intra flag: allowed for DC_PRED at bsize <= 32x32; the
             // walk never picks filter intra, so the symbol is 0.
-            CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
+            CHECK(entropy::filterIntraAllowed(1, fbs, 0,
                                               static_cast<std::uint32_t>(
                                                   entropy::DC_PRED)) == 1);
-            CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[entropy::BLOCK_16X16],
-                                          2) == 0);
+            CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[fbs], 2) == 0);
         } else if (!monochrome) {
             CHECK(entropy::readUvMode(&r, &fcR, 0, entropy::DC_PRED) == entropy::UV_DC_PRED);
         }
         // ---- luma chain ----
         std::int32_t rl[1024] = {0};
+        entropy::TxType txRead = entropy::DCT_DCT;
         const int leob =
             (b == 64)
                 ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32, entropy::TX_64X64,
                                            entropy::BLOCK_64X64, miRow, miCol, 1,
                                            entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
-                                           nullptr, 0, lumaMiCols, lumaMiRows)
-                : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
-                                           entropy::BLOCK_16X16, miRow, miCol, 1,
-                                           entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
-                                           nullptr, 0, lumaMiCols, lumaMiRows);
+                                           &txRead, 0, lumaMiCols, lumaMiRows)
+                : (b == 16)
+                      ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
+                                                 entropy::BLOCK_16X16, miRow, miCol, 1,
+                                                 entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                                 &txRead, 0, lumaMiCols, lumaMiRows)
+                      : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan8, entropy::TX_8X8,
+                                                 entropy::BLOCK_8X8, miRow, miCol, 1,
+                                                 entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                                 &txRead, 0, lumaMiCols, lumaMiRows);
         CHECK(leob == (int)o.eobsY[idx]);
+        if (yTypes) yTypes->push_back(txRead);
         if (leob > 0) ++anyLumaEob;
         {
             int bad = 0;
@@ -183,6 +201,7 @@ struct ReadCtx {
             CHECK(bad == 0);
         }
         if (monochrome) return;
+        REQUIRE(b != 8);
         // ---- chroma chains (U then V; 32x32 for a 64x64 leaf, 8x8 for a
         // 16x16 leaf) ----
         const int uvX = px / 2, uvY = py / 2;
@@ -214,15 +233,13 @@ struct ReadCtx {
         const int hasRows = (py + half) < H ? 1 : 0;
         const int hasCols = (px + half) < W ? 1 : 0;
         const int miRow = py / 4, miCol = px / 4;
-        const entropy::BlockSize bs = (size == 64)  ? entropy::BLOCK_64X64
+        const entropy::BlockSize bs = (size == 64)   ? entropy::BLOCK_64X64
                                       : (size == 32) ? entropy::BLOCK_32X32
-                                                     : entropy::BLOCK_16X16;
-        // The forced tree: 64 -> NONE iff both flags; 32 -> SPLIT; 16 -> NONE.
-        const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
-        if (size == 16) {
-            REQUIRE(hasRows);
-            REQUIRE(hasCols);
-        }
+                                      : (size == 16) ? entropy::BLOCK_16X16
+                                                     : entropy::BLOCK_8X8;
+        // The forced tree: 64/16 -> NONE iff both flags; 32 -> SPLIT; 8 -> NONE.
+        const bool leafHere = (size == 64 && hasRows && hasCols) ||
+                              (size == 16 && hasRows && hasCols) || size == 8;
         const entropy::PartitionType want =
             leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
         CAPTURE(W);
@@ -247,9 +264,10 @@ struct ReadCtx {
 };
 
 // Independent l7 read-back of the emitted tile for one geometry.
-void readBack(const WalkOut& o, bool monochrome) {
+void readBack(const WalkOut& o, bool monochrome,
+              std::vector<entropy::TxType>* yTypes = nullptr) {
     const int W = o.W, H = o.H;
-    ReadCtx c(o, monochrome);
+    ReadCtx c(o, monochrome, yTypes);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (W / 2) / 4;
@@ -262,6 +280,7 @@ void readBack(const WalkOut& o, bool monochrome) {
     std::memset(&c.naV, 0xFF, sizeof(c.naV));
     transforms::defaultScan32x32(c.lscan32);
     transforms::defaultScan16x16(c.lscan16);
+    transforms::defaultScan8x8(c.lscan8);
     transforms::defaultScan32x32(c.uscan32);
     transforms::defaultScan8x8(c.uscan8);
     std::memset(c.pAbove, INVALID_NEIGHBOR_DATA, sizeof(c.pAbove));
@@ -280,6 +299,24 @@ void readBack(const WalkOut& o, bool monochrome) {
     const int tell = entropy::odEcDecTell(&c.r.ec);
     CHECK(tell <= (int)o.tileSize * 8);
     CHECK(tell >= (int)o.tileSize * 8 - 64);
+}
+
+std::vector<std::uint8_t> constantLuma(int W, int H, std::uint8_t value) {
+    return std::vector<std::uint8_t>((std::size_t)W * H, value);
+}
+
+// A smooth 2D DCT-II (1,1) basis bump inside one leaf. The DC predictor on
+// that leaf is 128 (the surrounding source and reconstructed edges are 128),
+// so the residual is the cosine bump itself and DCT_DCT is the natural type.
+void fillCosineBump(std::vector<std::uint8_t>& y, int W, int px, int py, int B) {
+    const double kPi = 3.14159265358979323846;
+    for (int r = 0; r < B; ++r) {
+        for (int c = 0; c < B; ++c) {
+            const double v =
+                128.0 + 60.0 * std::cos(kPi * (c + 0.5) / B) * std::cos(kPi * (r + 0.5) / B);
+            y[(std::size_t)(py + r) * W + px + c] = static_cast<std::uint8_t>(std::lround(v));
+        }
+    }
 }
 
 }  // namespace
@@ -453,4 +490,60 @@ TEST_CASE("P4-3: every accepted residue class round-trips") {
         }
     }
     CHECK(cases == 28);
+}
+
+TEST_CASE("P3-7a: keyframe 16x16 leaf luma runs intra TXT and selects IDTX for a corner impulse") {
+    std::vector<std::uint8_t> y = constantLuma(128, 96, 128);
+    y[(std::size_t)64 * 128 + 0] = 248;  // +120 impulse at leaf (0,64)
+    WalkOut o = runWalk(128, 96, false, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    readBack(o, false, &types);
+    REQUIRE(types.size() == 18);
+    CHECK(types[0] == entropy::DCT_DCT);  // 64x64 leaf: DCTONLY
+    CHECK(types[2] == entropy::IDTX);     // 16x16 leaf at (0,64)
+    CHECK(o.eobsY[2] > 0);
+    CHECK(o.reconY[(std::size_t)64 * 128 + 0] > 200);
+}
+
+TEST_CASE("P3-7a: keyframe 16x16 leaf luma keeps DCT_DCT on a smooth cosine residual") {
+    std::vector<std::uint8_t> y = constantLuma(128, 96, 128);
+    fillCosineBump(y, 128, 0, 64, 16);
+    WalkOut o = runWalk(128, 96, false, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    readBack(o, false, &types);
+    REQUIRE(types.size() == 18);
+    CHECK(types[2] == entropy::DCT_DCT);
+    CHECK(o.eobsY[2] > 0);
+}
+
+TEST_CASE("P3-7a: keyframe 8x8 leaf luma runs intra TXT and selects IDTX for a corner impulse") {
+    std::vector<std::uint8_t> y = constantLuma(72, 72, 128);
+    y[0 * 72 + 64] = 248;  // +120 impulse at leaf (64,0)
+    WalkOut o = runWalk(72, 72, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    readBack(o, true, &types);
+    REQUIRE(types.size() == 18);
+    CHECK(types[0] == entropy::DCT_DCT);  // 64x64 leaf: DCTONLY
+    CHECK(types[1] == entropy::IDTX);     // 8x8 leaf at (64,0)
+    CHECK(o.eobsY[1] > 0);
+    CHECK(o.reconY[64] > 200);
+}
+
+TEST_CASE("P3-7a: keyframe 8x8 leaf luma keeps DCT_DCT on a smooth cosine residual") {
+    std::vector<std::uint8_t> y = constantLuma(72, 72, 128);
+    fillCosineBump(y, 72, 64, 0, 8);
+    WalkOut o = runWalk(72, 72, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    readBack(o, true, &types);
+    REQUIRE(types.size() == 18);
+    CHECK(types[1] == entropy::DCT_DCT);
+    CHECK(o.eobsY[1] > 0);
 }

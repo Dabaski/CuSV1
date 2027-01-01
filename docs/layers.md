@@ -9108,6 +9108,50 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   non-reduced tx sets, intra TXT, ssim/ac_bias and update_skip_ctx_dc_sign_ctx
   remain open.
 
+- Intra multi-type transform search (TXT) on the 8-bit keyframe 16x16/8x8
+  lossy luma leaves (P3-7a) (2026-12-31): encodeKeyframeGridLeaf16 (TX_16X16)
+  and encodeKeyframeGridLeaf8 (TX_8X8) now call chooseIntraLumaTxt<B> instead
+  of fixed DCT_DCT. The search follows the reference tx_type_search for
+  reduced_tx_set = 1, is_inter = 0 and allintra ENC_MR txt_level = 2: the
+  DTT4_IDTX set {DCT_DCT, ADST_ADST, ADST_DCT, DCT_ADST, IDTX} in reference
+  group order, rate gate 250 against dct_dct_cost, fixed 20% intra SATD early
+  exit (satd_th_q_weight = 1, qp scaling off at ENC_MR), rejection of a non-
+  DCT type with eob 0, the early distortion prune and strict RDCOST. MD stage
+  3 has spatial SSE on for all-intra, so distortion is the TU reconstruction
+  SSE << 4; the rate is txbEstimateCoeffBits over the frame-start default
+  keyframe tables (buildDefaultInterRateTables; mds_fast_coeff_est_level = 1,
+  subres step 0) and includes the tx-type estimate; the pre-transform gate
+  uses transformTypeRateEstimation; the full lambda is rdliteLambda (29,748 at
+  qindex 100). The reference TX_8X8 reduced DTT4_IDTX rate row is unpopulated
+  (0), so its tx-type estimate is 0 as in the reference. The chosen type
+  drives writeBlockCoeffs (luma tx-type symbol), the inverse transform and the
+  reconstruction. KeyframeGridCtx carries txtTables/txtLambda and
+  initKeyframeTxt runs in both encodeFrameKeyframeGridQ and
+  encodeFrameKeyframeTilesQ. Keyframe chroma stays DCT_DCT; 64x64 leaves,
+  lossless qindex 0, HBD keyframe leaves, the low-delay P leaves and the
+  legacy 64x64 path are unchanged. TDD: 4 new l6 tests in
+  test_p4_3_keyframe_grid.cpp (128x96 4:2:0 leaf16 and 72x72 mono leaf8
+  corner-impulse IDTX plus smooth-cosine DCT controls): RED 4 cases / 880
+  assertions, 2 passed / 2 failed, 878 passed / 2 failed assertions (the two
+  corner-impulse tests: `types[2]` 0 vs 9 at leaf16 and `types[1]` 0 vs 9 at
+  leaf8; both smooth controls passed); GREEN 4 cases / 880 assertions; full l6
+  586/586 cases, 1,500,371 assertions (was 582/582, 1,499,137); all-DCT
+  candidate mutation fails exactly the two impulse tests (2 passed / 2 failed,
+  878/880). Decoder validation probe_p3_7a.py 19/19 (128x96 leaf16 C420 102 ->
+  74 B, SSE 4,071 -> 16; C444 101 -> 72 B; C422 100 -> 72 B; Cmono 95 -> 66 B;
+  72x72 leaf8 C420 91 -> 76 B, SSE 1,116 -> 16; C444 89 -> 74 B; C422 89 -> 74
+  B; Cmono 83 -> 69 B; 2x1 tile 114 -> 86 B / 113 -> 85 B; full filters 114 ->
+  87 B; smooth, 128x128 and HBD controls unchanged; FFmpeg/libdav1d and
+  libaom-av1 equal recon). 16 legacy probes ALL_OK; probe_ldp_gm_hbd.py 42,
+  probe_ldp_gm_444.py 30, probe_ldp_gm.py 22, probe_ldp_gm_rest.py 5 ALL_OK.
+  Proof-matrix part 3 (936 cases, 509.1 s) and part 4 (1,392 cases, 761.0 s)
+  re-run: 0 failures. Release CTest 25/25 in 279.32 s; Debug ASan CTest 25/25
+  in 1156.79 s; GATE unchanged; FATE PASS 32 / FAIL 0. Limits: intra TXT on
+  the 8-bit keyframe 16x16/8x8 lossy luma leaves (DTT4_IDTX under
+  reduced_tx_set = 1); keyframe 64x64 leaves, HBD keyframe leaves, keyframe
+  chroma and legacy 64x64 stay DCT_DCT only; non-reduced tx sets, keyframe
+  intra mode search, ssim/ac_bias and update_skip_ctx_dc_sign_ctx remain open.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

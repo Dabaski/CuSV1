@@ -4,11 +4,13 @@
 #include <analysis.h>
 #include <cassert>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <transform_hbd.h>
 
 #include "coding_loop_helpers.h"
 #include "gpu_intra64.h"
+#include "inter_rate_bridge.h"
 #include "inter_emission.h"
 #include "rc_arith.h"
 
@@ -2762,7 +2764,189 @@ struct KeyframeGridCtx {
     // CDEF-4c-4c: restoration state threaded from the caller (nullptr = no
     // restoration emission).
     const KeyframeRestorationState* rst;
+    // P3-7a: keyframe intra TXT rate tables (frame-start default CDFs) and
+    // the keyframe full lambda for the 16x16/8x8 lossy luma leaves.
+    std::unique_ptr<InterRateTables> txtTables;
+    std::uint32_t txtLambda = 0;
 };
+
+// P3-7a: keyframe intra TXT setup. Allintra ENC_MR selects txt_level = 2
+// (enc_mode_config.c:10058-10069; ENC_MR = -1 <= ENC_M3: txt enabled, all
+// intra groups MAX_TX_TYPE_GROUP, satd_early_exit_th_intra 20,
+// satd_th_q_weight 1, txt_rate_cost_th 250). The qp-based threshold scaling
+// is off at ENC_MR (enc_handle.c:3768-3781), so the intra SATD early exit is
+// the fixed 20%. The keyframe full lambda is rdliteLambda (the reference
+// 8-bit KEY_FRAME RD multiplier: 29,748 at qindex 100). reduced_tx_set = 1
+// and is_inter = 0 give the DTT4_IDTX set {DCT_DCT, ADST_DCT, DCT_ADST,
+// ADST_ADST, IDTX}. qindex == 0 emits no tx-type symbol (av1_write_tx_type
+// gate), so q0/lossless leaves stay DCT_DCT.
+void initKeyframeTxt(KeyframeGridCtx& g) {
+    if (g.qindex <= 0) return;
+    g.txtTables = std::make_unique<InterRateTables>();
+    buildDefaultInterRateTables(g.txtTables.get(), g.qindex, 0);
+    g.txtLambda = rdliteLambda(g.qindex);
+}
+
+template <int B>
+void intraTxtTransform(const std::int16_t* residual, std::int32_t* coeff,
+                       std::int32_t* qc, std::int32_t* dq, std::uint16_t* eob,
+                       const transforms::QuantTables& qt, const std::int16_t* scan,
+                       transforms::TxType tt) {
+    if constexpr (B == 16) {
+        transforms::fwdTxfm2d16x16(residual, coeff, 16, tt);
+        transforms::quantizeFp16x16(coeff, qt, scan, qc, dq, eob);
+    } else {
+        transforms::fwdTxfm2d8x8(residual, coeff, 8, tt);
+        transforms::quantizeFp8x8(coeff, qt, scan, qc, dq, eob);
+    }
+}
+
+// P3-7a: the reference tx_type_search (product_coding_loop.c:4534-5037) for
+// one keyframe-intra luma TU at tx_depth 0. Under reduced_tx_set = 1 the
+// intra DTT4_IDTX set is walked in the reference group order: DCT_DCT, then
+// ADST_ADST (group 2), ADST_DCT and DCT_ADST (group 3), then IDTX (group 4;
+// FLIPADST_FLIPADST is filtered out by av1_ext_tx_used). The pinned build's
+// allintra ENC_MR settings are txt_level 2: rate gate 250 against dct_dct_cost,
+// 20% intra SATD early exit (satd_th_q_weight 1, qp scaling off), no
+// non-DCT type with eob 0, strict RDCOST. MD stage 3 has spatial SSE enabled
+// (spatial_sse_full_loop_level 3, enc_mode_config.c:10108), so the reference
+// takes the reconstruction-SSE arm: distance = spatial SSE << 4, and the rate
+// is txb_estimate_coeff_bits (which includes the tx-type symbol estimate;
+// av1_txt_rate_est is the separate pre-transform gate). The coefficient-bit
+// estimate uses the frame-start default rate tables (mds_fast_coeff_est_level
+// 1, subres step 0) and the keyframe full lambda. The tx-type table is the
+// reference's: for TX_8X8 with reduced_tx_set = 1 the DTT4_IDTX row is not
+// populated by estimate_syntax_rate (use_intra_ext_tx_for_txsize[2][TX_8X8]
+// is 0, md_rate_estimation.h:145-149), so its tx-type estimate is 0 exactly
+// as in the reference. Chroma has no TXT and no tx-type symbol (UV_DC_PRED
+// derives DCT_DCT).
+template <int B>
+transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
+                                      const std::int16_t* residual, const std::uint8_t* pred,
+                                      std::int32_t* qcOut, std::int32_t* dqOut,
+                                      std::uint16_t* eobOut) {
+    constexpr int N = B * B;
+    const entropy::TxSize txSize = (B == 16) ? entropy::TX_16X16 : entropy::TX_8X8;
+    const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
+    const int txSet = entropy::getExtTxSet(txSize, 0, 1);
+    const int sqr = static_cast<int>(entropy::txsizeSqrMap[txSize]);
+    const std::int32_t* txRates = me.intraTxTypeFacBits[txSet][sqr][static_cast<int>(entropy::DC_PRED)];
+    const std::uint32_t lambda = g.txtLambda;
+    const std::int16_t* scan = (B == 16) ? g.lscan16 : g.uscan8;
+    // tx_type_group order for DTT4_IDTX: DCT_DCT, ADST_ADST, ADST_DCT,
+    // DCT_ADST, IDTX (definitions.h:1056-1069 minus the unused groups).
+    static const int kCand[5] = {0, 3, 1, 2, 9};
+    std::uint64_t bestCost = ~0ULL;
+    std::uint64_t dctCost = ~0ULL;
+    int bestSatd = 2147483647;
+    std::uint16_t bestEob = 0;
+    transforms::TxType bestType = transforms::TxType::DCT_DCT;
+    std::int32_t bestQc[256] = {0};
+    std::int32_t bestDq[256] = {0};
+    std::uint8_t levels[TX_PAD_2D];
+    std::int8_t coeffCtx[l16_rdo::kMaxTxSquare];
+    for (int ci = 0; ci < 5; ++ci) {
+        const int tti = kCand[ci];
+        const transforms::TxType tt = static_cast<transforms::TxType>(tti);
+        if (tti != 0) {
+            const std::uint64_t gate =
+                static_cast<std::uint64_t>(
+                    RDCOST(static_cast<std::int64_t>(lambda),
+                           static_cast<std::int64_t>(txRates[tti]), 0)) *
+                1000u;
+            if (gate > dctCost * 250u) continue;
+        }
+        std::int32_t cb[256] = {0}, qc[256] = {0}, dq[256] = {0};
+        std::uint16_t eob = 0;
+        intraTxtTransform<B>(residual, cb, qc, dq, &eob, g.qt, scan, tt);
+        const std::int32_t satd = l16_rdo::satd(cb, N);
+        if (satd < bestSatd) {
+            bestSatd = satd;
+        } else if ((satd - bestSatd) * 100 > bestSatd * 20) {
+            continue;
+        }
+        if (eob == 0 && tti != 0) continue;
+        std::uint64_t sse = 0;
+        if (eob > 0) {
+            std::uint8_t blk[256] = {0};
+            for (int i = 0; i < N; ++i) blk[i] = pred[i];
+            if constexpr (B == 16)
+                transforms::invTxfm2dAdd16x16(dq, blk, 16, tt);
+            else
+                transforms::invTxfm2dAdd8x8(dq, blk, 8, tt);
+            for (int y = 0; y < B; ++y)
+                for (int x = 0; x < B; ++x) {
+                    const int d = static_cast<int>(blk[y * B + x]) -
+                                  static_cast<int>(g.srcY->at(px + x, py + y));
+                    sse += static_cast<std::uint64_t>(d * d);
+                }
+        } else {
+            for (int y = 0; y < B; ++y)
+                for (int x = 0; x < B; ++x) {
+                    const int d = static_cast<int>(pred[y * B + x]) -
+                                  static_cast<int>(g.srcY->at(px + x, py + y));
+                    sse += static_cast<std::uint64_t>(d * d);
+                }
+        }
+        const std::uint64_t dist = sse << 4;
+        const std::uint64_t earlyCost = static_cast<std::uint64_t>(
+            RDCOST(static_cast<std::int64_t>(lambda), 0, static_cast<std::int64_t>(dist)));
+        if (earlyCost > bestCost) continue;
+        std::memset(levels, 0, sizeof(levels));
+        std::memset(coeffCtx, 0, sizeof(coeffCtx));
+        l16_rdo::TxbEstimateCtx tc{};
+        tc.me = &me;
+        tc.mdsSubresStep = 0;
+        tc.mdsFastCoeffEstLevel = 1;
+        tc.levelsBuf = levels;
+        tc.coeffContexts = coeffCtx;
+        tc.lumaMode = static_cast<std::int32_t>(entropy::DC_PRED);
+        tc.filterIntraMode = 5;
+        tc.isInter = false;
+        tc.reducedTxSet = true;
+        tc.lumaTxbSkipCtx = 0;
+        tc.cbTxbSkipCtx = 0;
+        tc.crTxbSkipCtx = 0;
+        tc.lumaDcSignCtx = 0;
+        tc.cbDcSignCtx = 0;
+        tc.crDcSignCtx = 0;
+        tc.allowUpdateCdf = 0;
+        tc.fc = nullptr;
+        tc.fcSyntax = nullptr;
+        l16_rdo::TxbCoeffBufs bufs{
+            reinterpret_cast<const std::uint8_t*>(qc), nullptr, nullptr};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = eob;
+        tin.cbEob = 0;
+        tin.crEob = 0;
+        tin.txSize = static_cast<std::int32_t>(txSize);
+        tin.txSizeUv = 0;
+        tin.txType = tti;
+        tin.txTypeUv = 0;
+        tin.componentType = l16_rdo::kComponentLuma;
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+            static_cast<std::int64_t>(lambda), static_cast<std::int64_t>(tout.y),
+            static_cast<std::int64_t>(dist)));
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestType = tt;
+            bestEob = eob;
+            std::memcpy(bestQc, qc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+            std::memcpy(bestDq, dq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+            if (tti == 0) dctCost = cost;
+        }
+    }
+    std::memcpy(qcOut, bestQc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+    std::memcpy(dqOut, bestDq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+    *eobOut = bestEob;
+    return bestType;
+}
 
 // P4-9: lossless 4x4 WHT TU helper (reference svt_aom_estimate_transform
 // lossless branch, transforms.c:3440-3451; fwht4x4 transforms.c:3369-3421;
@@ -3355,12 +3539,18 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
         for (int x = 0; x < 16; ++x)
             residual[y * 16 + x] =
                 static_cast<std::int16_t>(g.srcY->at(px + x, py + y) - pred[y * 16 + x]);
-    // luma: TX_16X16 DCT_DCT (keyframe TX_MODE_LARGEST; TX_MODE_SELECT is not
-    // wired, so no tx-size symbol and the tx type is the derived intra type).
+    // luma: TX_16X16 with P3-7a intra TXT (DTT4_IDTX set under reduced_tx_set
+    // 1: DCT_DCT, ADST_ADST, ADST_DCT, DCT_ADST, IDTX). q0/lossless keeps
+    // DCT_DCT (the decoder's q0 rule; no tx-type symbol is emitted).
     std::int32_t cb[256] = {0}, qc[256] = {0}, dq[256] = {0};
     std::uint16_t eob = 0;
-    transforms::fwdTxfm2d16x16(residual, cb, 16, transforms::TxType::DCT_DCT);
-    transforms::quantizeFp16x16(cb, g.qt, g.lscan16, qc, dq, &eob);
+    transforms::TxType txType = transforms::TxType::DCT_DCT;
+    if (g.qindex > 0 && g.txtTables) {
+        txType = chooseIntraLumaTxt<16>(g, px, py, residual, pred, qc, dq, &eob);
+    } else {
+        transforms::fwdTxfm2d16x16(residual, cb, 16, transforms::TxType::DCT_DCT);
+        transforms::quantizeFp16x16(cb, g.qt, g.lscan16, qc, dq, &eob);
+    }
     if (g.coeffsY)
         for (int i = 0; i < 256; ++i) g.coeffsY[idx * 1024 + i] = qc[i];
     if (g.eobsY) g.eobsY[idx] = eob;
@@ -3384,13 +3574,15 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
         }
         entropy::writeBlockCoeffs(g.w, g.fc, g.naY, qc, g.lscan16, entropy::TX_16X16,
                                   entropy::BLOCK_16X16, eob, miRow, miCol, 1, entropy::DC_PRED,
-                                  entropy::COMPONENT_LUMA, entropy::DCT_DCT, g.qindex, 0,
+                                  entropy::COMPONENT_LUMA,
+                                  static_cast<entropy::TxType>(static_cast<int>(txType)),
+                                  g.qindex, 0,
                                   g.lumaMiCols, g.lumaMiRows);
     }
     {
         std::uint8_t blk[256] = {0};
         for (int i = 0; i < 256; ++i) blk[i] = pred[i];
-        transforms::invTxfm2dAdd16x16(dq, blk, 16, transforms::TxType::DCT_DCT);
+        if (eob > 0) transforms::invTxfm2dAdd16x16(dq, blk, 16, txType);
         for (int y = 0; y < 16; ++y)
             for (int x = 0; x < 16; ++x) g.reconY->at(px + x, py + y) = blk[y * 16 + x];
     }
@@ -3624,7 +3816,7 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         if (g.eobsV) g.eobsV[idx] = 0xFFFF;
         return;
     }
-    // ---- lossy luma: 8x8 DC_PRED + TX_8X8 DCT_DCT ----
+    // ---- lossy luma: 8x8 DC_PRED + P3-7a intra TXT on TX_8X8 ----
     std::uint8_t above[9] = {0}, left[9] = {0}, pred[64] = {0};
     if (hasTop)
         for (int i = 0; i < 8; ++i) above[i] = g.reconY->at(px + i, py - 1);
@@ -3644,8 +3836,13 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
                 static_cast<std::int16_t>(g.srcY->at(px + x, py + y) - pred[y * 8 + x]);
     std::int32_t lb[64] = {0}, qc[64] = {0}, dq[64] = {0};
     std::uint16_t eob = 0;
-    transforms::fwdTxfm2d8x8(residual, lb, 8, transforms::TxType::DCT_DCT);
-    transforms::quantizeFp8x8(lb, g.qt, g.uscan8, qc, dq, &eob);
+    transforms::TxType txType = transforms::TxType::DCT_DCT;
+    if (g.qindex > 0 && g.txtTables) {
+        txType = chooseIntraLumaTxt<8>(g, px, py, residual, pred, qc, dq, &eob);
+    } else {
+        transforms::fwdTxfm2d8x8(residual, lb, 8, transforms::TxType::DCT_DCT);
+        transforms::quantizeFp8x8(lb, g.qt, g.uscan8, qc, dq, &eob);
+    }
     if (g.coeffsY)
         for (int i = 0; i < 64; ++i) g.coeffsY[idx * 1024 + i] = qc[i];
     if (g.eobsY) g.eobsY[idx] = eob;
@@ -3653,13 +3850,14 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         entropy::writeBlockCoeffs(g.w, g.fc, g.naY, qc, g.uscan8, entropy::TX_8X8,
                                   entropy::BLOCK_8X8, eob, miRow, miCol, 1,
                                   entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  entropy::DCT_DCT, g.qindex, 0, g.lumaMiCols,
+                                  static_cast<entropy::TxType>(static_cast<int>(txType)),
+                                  g.qindex, 0, g.lumaMiCols,
                                   g.lumaMiRows);
     }
     {
         std::uint8_t blk[64] = {0};
         for (int i = 0; i < 64; ++i) blk[i] = pred[i];
-        transforms::invTxfm2dAdd8x8(dq, blk, 8, transforms::TxType::DCT_DCT);
+        if (eob > 0) transforms::invTxfm2dAdd8x8(dq, blk, 8, txType);
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x) g.reconY->at(px + x, py + y) = blk[y * 8 + x];
     }
@@ -4909,6 +5107,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan8x16(g.uscan8x16);
     transforms::defaultScan4x8(g.uscan4x8);
     transforms::defaultScan4x4(g.lscan4);
+    initKeyframeTxt(g);
     if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     if (g.chroma444 && g.monochrome)
         return;
@@ -5005,6 +5204,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan8x16(g.uscan8x16);
     transforms::defaultScan4x8(g.uscan4x8);
     transforms::defaultScan4x4(g.lscan4);
+    initKeyframeTxt(g);
     int t = 0;
     for (int tr = 0; tr < rows; ++tr) {
         for (int tc = 0; tc < cols; ++tc, ++t) {
