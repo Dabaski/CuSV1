@@ -9063,6 +9063,51 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   reduced tx sets, intra TXT, ssim/ac_bias and update_skip_ctx_dc_sign_ctx
   remain open.
 
+- Multi-type transform search (TXT) on the HBD (10/12-bit) 4:4:4/4:2:2 low-
+  delay P leaf (P3-6g) (2026-12-31): the P3-6f HBD TXT search is extended to
+  the HBD 4:4:4/4:2:2 low-delay P multi-tile leaf. The 8-bit downshifted proxy
+  decision keeps its DCT-only fold; the HBD real-plane re-rank
+  (evaluateHbdLossy in inter_decision.cpp, shared with P3-6f) evaluates
+  DCT_DCT and IDTX for each lossy depth-1 luma TX_32X32 TU under the ENC_MR
+  level-3 TXT controls (tx-type symbol rate gate 250, 15% inter SATD early
+  exit, no non-DCT type with eob 0, strict RDCOST with the IDTX symbol rate in
+  the non-skip rate; HBD transform chain highbdFwdTxfmHb / quantizeFpHb /
+  invTxfm2dAddHb32x32, raw HBD reconstruction SSE with fullLambdaHbd), and
+  encodeFrameInterZeroMvChromaHbd10Q transforms, quantizes, writes (per-TU tx-
+  type symbol) and inverse-transforms each depth-1 luma TU with
+  searchedDecision->tx_type[ti] and each chroma TU with the luma type at its
+  origin (av1_get_tx_type: 4:4:4 TUs 1:1 to luma TU0..TU3; 4:2:2 chroma TU0 ->
+  luma TU0 and chroma TU1 (0,32) -> luma TU2). hrIn.txtSearch = 1 is set on
+  the HBD 4:4:4/4:2:2 re-rank; InterHbdRerankResult::candHbdTxType is carried
+  into blk.tx_type[0..3]/blk.tx_type_uv and tile-0 reports txTypeY/txTypeUv
+  plus txTypeYTu[4]/txTypeUvTu[4]; restoration pass-2 (reusing the pass-1
+  block) emits the same types the drive filtered. TX depth 0, lossless qindex
+  0, skip=1, keyframes/intra, the legacy 64x64 path, the proxy decision and
+  the HBD 4:2:0/mono leaf stay as before. TDD: 3 new l19 tests over 128x128
+  (10/12-bit 4:4:4 + 10-bit 4:2:2 corner-TU0 IDTX; 4:4:4/4:2:2 chroma-follows-
+  luma mapping; smooth-ramp DCT control): RED 3 cases / 111 assertions, 87
+  passed / 24 failed; GREEN 3 cases / 111 assertions; full l19 84/84 cases,
+  187,244 assertions (was 81/81, 187,133); hrIn.txtSearch=0 mutation fails the
+  corner and mapping tests (1 passed / 2 failed, 87/111) while the ramp
+  control passes; the HBD 4:4:4/4:2:2 chroma-always-DCT emission mutation
+  fails exactly the 7 chroma-residual decoder-probe streams. Decoder
+  validation: probe_p3_6g.py 20/20 cases (10-bit 4:4:4 corner 57 -> 74 B,
+  frame-1 luma SSE 3,686,400 -> 4,201; 12-bit 4:4:4 161 -> 75 B, SSE 2,146,145
+  -> 57,516; 10-bit 4:2:2 58 -> 75 B; 12-bit 4:2:2 161 -> 75 B; luma+chroma
+  TU0 57 -> 107 B / 58 -> 108 B; chroma mapping 57 -> 106 B / 58 -> 107 B;
+  stride-3 57 -> 89 B / 58 -> 90 B; ramp/flat/noise and 4:2:0/mono controls
+  unchanged; restoration+deblock+CDEF 66 -> 127 B / 67 -> 128 B;
+  FFmpeg/libdav1d and libaom-av1 equal recon). 16 legacy probes ALL_OK;
+  probe_ldp_gm_hbd.py 42, probe_ldp_gm_444.py 30, probe_ldp_gm.py 22,
+  probe_ldp_gm_rest.py 5 ALL_OK. Proof-matrix part 3 (936 cases, 482.4 s) and
+  part 4 (1,392 cases, 720.1 s) re-run: 0 failures. Release CTest 25/25 in
+  264.14 s; Debug ASan CTest 25/25 in 1123.98 s; GATE unchanged; FATE PASS 32
+  / FAIL 0. Limits: TXT on the 8-bit 4:2:0/mono, 8-bit 4:4:4/4:2:2 and HBD
+  4:2:0/mono and 4:4:4/4:2:2 low-delay P leaves (DCT_DCT/IDTX under
+  reduced_tx_set = 1); keyframes/intra and legacy 64x64 stay DCT_DCT only;
+  non-reduced tx sets, intra TXT, ssim/ac_bias and update_skip_ctx_dc_sign_ctx
+  remain open.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

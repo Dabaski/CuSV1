@@ -3985,6 +3985,11 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         hrIn.interPredictionFn = &interPredictAdapter;
                         hrIn.skipSearch = 1;
                         hrIn.txSearch = 1;
+                        // P3-6g: multi-type TXT in the HBD 4:4:4/4:2:2
+                        // re-rank: the lossy depth-1 luma TUs evaluate
+                        // DCT_DCT vs IDTX and the emitter carries the chosen
+                        // types (chroma follows the luma TU at its origin).
+                        hrIn.txtSearch = 1;
                         if (gmBorder > 0) {
                             // P4-12s: ROTZOOM frame - score only the GLOBALMV
                             // candidate, predicted through the native 16-bit
@@ -4018,6 +4023,14 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
                             blk.block_mi.tx_depth = hr.candHbdTxDepth[hbdChosen];
+                            // P3-6g: carry the HBD re-rank's per-TU luma types
+                            // and the chroma TU0 type (luma TU0) into the
+                            // emitter.
+                            for (int ti = 0; ti < 4; ++ti)
+                                blk.tx_type[ti] = static_cast<entropy::TxType>(
+                                    hr.candHbdTxType[hbdChosen][ti]);
+                            blk.tx_type_uv = static_cast<entropy::TxType>(
+                                hr.candHbdTxType[hbdChosen][0]);
                             if (gmBorder > 0) {
                                 // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
                                 // tile-centre MV with the window model; only
@@ -4071,6 +4084,25 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         result->interpFilters =
                             static_cast<std::uint32_t>(blk.block_mi.interp_filters);
                         result->ifs = (gmBorder == 0) ? 1u : 0u;
+                        result->txTypeY = static_cast<std::uint32_t>(blk.tx_type[0]);
+                        result->txTypeUv = static_cast<std::uint32_t>(blk.tx_type_uv);
+                        for (int ti = 0; ti < 4; ++ti) {
+                            result->txTypeYTu[ti] =
+                                static_cast<std::uint32_t>(blk.tx_type[ti]);
+                            result->txTypeUvTu[ti] = 0;
+                        }
+                        if (enc->chroma444) {
+                            // Chroma TUs (0,0),(32,0),(0,32),(32,32) map 1:1 to
+                            // luma TU0..TU3.
+                            for (int ti = 0; ti < 4; ++ti)
+                                result->txTypeUvTu[ti] =
+                                    static_cast<std::uint32_t>(blk.tx_type[ti]);
+                        } else {
+                            // 4:2:2: chroma TU0 (0,0) maps to luma TU0; chroma
+                            // TU1 (0,32) maps to luma TU2 at (0,32).
+                            result->txTypeUvTu[0] = static_cast<std::uint32_t>(blk.tx_type[0]);
+                            result->txTypeUvTu[1] = static_cast<std::uint32_t>(blk.tx_type[2]);
+                        }
                     }
                 } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
