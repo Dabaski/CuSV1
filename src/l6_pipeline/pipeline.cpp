@@ -5964,9 +5964,18 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
     const bool haveTR = keyframeGridTopRightPx(px, py, 16, 0, 0, width, height) > 0;
     const bool haveBL = keyframeGridBottomLeftPx(px, py, 16, 0, 0, width, height) > 0;
     const int nTop = hasTop ? 8 : 0;
-    const int nTR = haveTR ? 8 : 0;
+    // P3-8n fix-forward for P3-8m: the reference limits the top-right and
+    // bottom-left reference pixels to the frame edge:
+    // n_topright_px = clamp(xr, 0, txwpx), n_bottomleft_px = clamp(yd, 0,
+    // txhpx) with xr = cw - (uvX + 8) and yd = ch - (uvY + 8)
+    // (reconintra.c:1739-1754, :1804-1820). The availability table can say
+    // have_tr/have_bl while a partial right/bottom superblock column has
+    // fewer than 8 chroma pixels left (for example 88x72 or 72x88).
+    const int nTR =
+        haveTR ? ((cw - (uvX + 8)) < 8 ? (cw - (uvX + 8)) : 8) : 0;
     const int nLeft = hasLeft ? 8 : 0;
-    const int nBL = haveBL ? 8 : 0;
+    const int nBL =
+        haveBL ? ((ch - (uvY + 8)) < 8 ? (ch - (uvY + 8)) : 8) : 0;
     std::uint16_t above[2][16] = {}, left[2][16] = {}, al[2] = {}, srcBuf[2][64] = {};
     for (int comp = 0; comp < 2; ++comp) {
         const std::uint16_t* cr = comp ? reconV : reconU;
@@ -6128,6 +6137,225 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
         const std::uint64_t uvRate = static_cast<std::uint64_t>(l16_rdo::getIntraUvFastRate(
             &me, f, static_cast<std::int32_t>(entropy::BLOCK_16X16), 16, 16, px, py, false, 0,
             0));
+        const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+            static_cast<std::int64_t>(lambda),
+            static_cast<std::int64_t>(tout.cb + tout.cr + uvRate),
+            static_cast<std::int64_t>(sse << 4)));
+        if (!haveBest || cost < bestCost) {
+            haveBest = true;
+            bestCost = cost;
+            out->uvMode = c.uv;
+            out->angle = c.angle;
+            out->txType = tt;
+            out->eobU = eob[0];
+            out->eobV = eob[1];
+            std::memcpy(out->qcU, qc[0], sizeof(out->qcU));
+            std::memcpy(out->dqU, dq[0], sizeof(out->dqU));
+            std::memcpy(out->qcV, qc[1], sizeof(out->qcV));
+            std::memcpy(out->dqV, dq[1], sizeof(out->dqV));
+            std::memcpy(out->predU, rec[0], sizeof(out->predU));
+            std::memcpy(out->predV, rec[1], sizeof(out->predV));
+        }
+    }
+}
+
+// P3-8n: independent chroma UV mode search on the HBD 4:2:0 keyframe 8x8
+// lossy leaf (4x4 chroma block at uvX = px/2, uvY = py/2, TX_4X4), the HBD
+// analog of P3-8i on the 8-bit chain. Same candidate list/loop as
+// chooseKeyframeChroma420Hb at DB = 4: 13 UV modes with the 7 angle deltas for
+// the directional ones (61 candidates), fn_ptr->vf_hbd_10 distortion
+// (svt_aom_highbd_10_variance4x4_c, svt_psnr.c:146-180) summed over Cb/Cr with
+// the reference stable selection sort, the 16 lowest candidates plus
+// UV_DC_PRED when absent, then the reference full loop (product_coding_loop.c:
+// 7617-7731) with TX_4X4 (getIntraUvTxType), HBD forward/quantizeFpHb/inverse,
+// txbEstimateCoeffBits and get_intra_uv_fast_rate at BLOCK_8X8 under the leaf
+// luma row. Chroma SSE << 4, HBD keyframe lambda, strict '<'. CFL stays a
+// named deviation for the HBD path (no HBD CFL kernels yet).
+struct KeyframeChromaChoiceHb4 {
+    int uvMode = static_cast<int>(intra::UV_DC_PRED);
+    int angle = 0;
+    transforms::TxType txType = transforms::TxType::DCT_DCT;
+    std::uint16_t eobU = 0, eobV = 0;
+    std::int32_t qcU[16] = {}, dqU[16] = {}, qcV[16] = {}, dqV[16] = {};
+    std::uint16_t predU[16] = {}, predV[16] = {};
+};
+
+void chooseKeyframeChroma420Hb4(const l16_rdo::MdRateEstimationContext& me,
+                                std::uint32_t lambda, const transforms::QuantTables& qt,
+                                const std::int16_t* scan4, const std::uint16_t* srcU,
+                                const std::uint16_t* srcV, const std::uint16_t* reconU,
+                                const std::uint16_t* reconV, int cw, int ch, int width,
+                                int height, int px, int py, int lumaRow, int bd,
+                                int aboveUv, int leftUv, KeyframeChromaChoiceHb4* out) {
+    (void)ch;
+    const int uvX = px / 2, uvY = py / 2;
+    const bool hasTop = uvY > 0;
+    const bool hasLeft = uvX > 0;
+    const bool haveTR = keyframeGridTopRightPx(px, py, 8, 0, 0, width, height) > 0;
+    const bool haveBL = keyframeGridBottomLeftPx(px, py, 8, 0, 0, width, height) > 0;
+    const int nTop = hasTop ? 4 : 0;
+    // P3-8n: same frame-edge clamp as the 16x16-leaf helper (reconintra.c:
+    // 1739-1754, :1804-1820); with 8x8-aligned partial superblocks a
+    // 4-aligned chroma leaf has either a full 4-pixel reference or none, so
+    // this is defensive for the 8x8 leaves.
+    const int nTR =
+        haveTR ? ((cw - (uvX + 4)) < 4 ? (cw - (uvX + 4)) : 4) : 0;
+    const int nLeft = hasLeft ? 4 : 0;
+    const int nBL =
+        haveBL ? ((ch - (uvY + 4)) < 4 ? (ch - (uvY + 4)) : 4) : 0;
+    std::uint16_t above[2][8] = {}, left[2][8] = {}, al[2] = {}, srcBuf[2][16] = {};
+    for (int comp = 0; comp < 2; ++comp) {
+        const std::uint16_t* cr = comp ? reconV : reconU;
+        const std::uint16_t* cs = comp ? srcV : srcU;
+        for (int i = 0; i < nTop + nTR; ++i) above[comp][i] = cr[(uvY - 1) * cw + uvX + i];
+        for (int i = 0; i < nLeft + nBL; ++i) left[comp][i] = cr[(uvY + i) * cw + uvX - 1];
+        al[comp] = (hasTop && hasLeft) ? cr[(uvY - 1) * cw + uvX - 1] : 0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                srcBuf[comp][y * 4 + x] = cs[(uvY + y) * cw + uvX + x];
+    }
+    intra::NeighborContext nctx;
+    nctx.aboveMode = static_cast<intra::PredictionMode>(
+        intra::uv2y(static_cast<intra::UvPredictionMode>(aboveUv)));
+    nctx.leftMode = static_cast<intra::PredictionMode>(
+        intra::uv2y(static_cast<intra::UvPredictionMode>(leftUv)));
+    struct UvCand {
+        int uv;
+        int angle;
+    };
+    UvCand cands[64];
+    int nCand = 0;
+    for (int uv = 0; uv <= static_cast<int>(intra::UV_PAETH_PRED); ++uv) {
+        const bool directional = uv >= static_cast<int>(intra::UV_V_PRED) &&
+                                 uv <= static_cast<int>(intra::UV_D67_PRED);
+        const int count = directional ? 7 : 1;
+        for (int c = 0; c < count; ++c) {
+            cands[nCand].uv = uv;
+            cands[nCand].angle = directional ? (c - 3) : 0;
+            ++nCand;
+        }
+    }
+    auto predict = [&](const UvCand& c, std::uint16_t pred[2][16]) {
+        for (int comp = 0; comp < 2; ++comp) {
+            intra::buildIntraPredictorsHigh(
+                pred[comp], 4, intra::uv2y(static_cast<intra::UvPredictionMode>(c.uv)),
+                c.angle, 4, 4, al[comp], above[comp], nTop, nTR, left[comp], nLeft, nBL, nctx,
+                -1, false, bd);
+        }
+    };
+    std::uint32_t fastCost[64] = {0};
+    for (int i = 0; i < nCand; ++i) {
+        std::uint16_t pred[2][16] = {};
+        predict(cands[i], pred);
+        std::uint32_t sse = 0;
+        fastCost[i] = analysis::temporal::highbd10Var4x4(pred[0], 4, srcBuf[0], 4, &sse) +
+                      analysis::temporal::highbd10Var4x4(pred[1], 4, srcBuf[1], 4, &sse);
+    }
+    int order[64];
+    for (int i = 0; i < nCand; ++i) order[i] = i;
+    for (int i = 0; i < nCand - 1; ++i)
+        for (int j = i + 1; j < nCand; ++j)
+            if (fastCost[order[j]] < fastCost[order[i]]) {
+                const int tmp = order[i];
+                order[i] = order[j];
+                order[j] = tmp;
+            }
+    int nfl = 16;
+    bool dcFound = false;
+    for (int k = 0; k < (nCand < nfl ? nCand : nfl); ++k) {
+        if (cands[order[k]].uv == static_cast<int>(intra::UV_DC_PRED)) {
+            dcFound = true;
+            break;
+        }
+    }
+    if (!dcFound) {
+        order[nfl] = 0;  // UV_DC_PRED is candidate 0 (first injected)
+        ++nfl;
+        nfl = nCand < nfl ? nCand : nfl;
+    }
+    const int txSizeInt = static_cast<int>(entropy::TX_4X4);
+    std::uint64_t bestCost = ~0ULL;
+    bool haveBest = false;
+    for (int k = 0; k < nfl; ++k) {
+        const UvCand c = cands[order[k]];
+        std::uint16_t pred[2][16] = {};
+        predict(c, pred);
+        const int txTypeInt = l16_rdo::getIntraUvTxType(c.uv, txSizeInt, 1);
+        const transforms::TxType tt = static_cast<transforms::TxType>(txTypeInt);
+        std::int32_t qc[2][16] = {}, dq[2][16] = {};
+        std::uint16_t eob[2] = {0, 0};
+        std::uint64_t sse = 0;
+        std::uint16_t rec[2][16] = {};
+        for (int comp = 0; comp < 2; ++comp) {
+            std::int16_t res[16];
+            for (int i = 0; i < 16; ++i)
+                res[i] = static_cast<std::int16_t>(srcBuf[comp][i] - pred[comp][i]);
+            std::int32_t cb[16] = {0};
+            std::uint16_t blk[16];
+            std::memcpy(blk, pred[comp], sizeof(blk));
+            transforms::fwdTxfm2d4x4N2(res, cb, 4, tt, bd);
+            transforms::quantizeFpHb(cb, qt, scan4, 16, 0, qc[comp], dq[comp], &eob[comp]);
+            transforms::invTxfm2dAddHb(dq[comp], blk, 4, transforms::TxSize::TX_4X4, tt, bd);
+            for (int i = 0; i < 16; ++i) {
+                const int d = static_cast<int>(blk[i]) - static_cast<int>(srcBuf[comp][i]);
+                sse += static_cast<std::uint64_t>(d * d);
+                rec[comp][i] = blk[i];
+            }
+        }
+        std::uint8_t levels[TX_PAD_2D];
+        std::int8_t coeffCtx[l16_rdo::kMaxTxSquare];
+        std::memset(levels, 0, sizeof(levels));
+        std::memset(coeffCtx, 0, sizeof(coeffCtx));
+        l16_rdo::TxbEstimateCtx tc{};
+        tc.me = &me;
+        tc.mdsSubresStep = 0;
+        tc.mdsFastCoeffEstLevel = 1;
+        tc.levelsBuf = levels;
+        tc.coeffContexts = coeffCtx;
+        tc.lumaMode = 0;
+        tc.filterIntraMode = 5;
+        tc.isInter = false;
+        tc.reducedTxSet = true;
+        tc.lumaTxbSkipCtx = 0;
+        tc.cbTxbSkipCtx = 0;
+        tc.crTxbSkipCtx = 0;
+        tc.lumaDcSignCtx = 0;
+        tc.cbDcSignCtx = 0;
+        tc.crDcSignCtx = 0;
+        tc.allowUpdateCdf = 0;
+        tc.fc = nullptr;
+        tc.fcSyntax = nullptr;
+        l16_rdo::TxbCoeffBufs bufs{
+            nullptr, reinterpret_cast<const std::uint8_t*>(qc[0]),
+            reinterpret_cast<const std::uint8_t*>(qc[1])};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = 0;
+        tin.cbEob = eob[0];
+        tin.crEob = eob[1];
+        tin.txSize = txSizeInt;
+        tin.txSizeUv = txSizeInt;
+        tin.txType = 0;
+        tin.txTypeUv = txTypeInt;
+        tin.componentType = l16_rdo::kComponentChroma;
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        l16_rdo::IntraFastCandidate f{};
+        f.mode = lumaRow;
+        f.uvMode = c.uv;
+        f.angleDelta[0] = 0;
+        f.angleDelta[1] = c.angle;
+        f.filterIntraMode = 5;
+        f.cflAlphaSigns = 0;
+        f.cflAlphaIdx = 0;
+        f.useIntrabc = false;
+        f.paletteSize[0] = -1;
+        f.paletteSize[1] = -1;
+        const std::uint64_t uvRate = static_cast<std::uint64_t>(l16_rdo::getIntraUvFastRate(
+            &me, f, static_cast<std::int32_t>(entropy::BLOCK_8X8), 8, 8, px, py, false, 0, 0));
         const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
             static_cast<std::int64_t>(lambda),
             static_cast<std::int64_t>(tout.cb + tout.cr + uvRate),
@@ -6687,7 +6915,12 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         // P3-8m: HBD 4:2:0 16x16-leaf independent chroma UV mode search. The
         // search runs before the symbols are written; it needs only the
         // reconstructed chroma edges and neighbour UV modes, not this leaf's
-        // luma recon.
+        // luma recon. P3-8n fix-forward: the get_intra_uv_fast_rate luma row
+        // is the reference best_uv_mode row - the emitted luma mode for a
+        // regular candidate, or fimode_to_intramode[fi] for a filter-intra
+        // candidate (mode_decision.c:3323-3327, definitions.h:1304, same as
+        // the 8-bit leaf8/leaf16 search). P3-8m passed the FI symbol DC_PRED
+        // row.
         KeyframeChromaChoiceHb chroma;
         bool chromaChosen = false;
         if (!monochrome && !chroma444 && !chroma422 && txtTables) {
@@ -6696,9 +6929,13 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                        : static_cast<int>(intra::UV_DC_PRED);
             const int leftUv = hasLeft ? uvModeLeft[uvmiRowT]
                                        : static_cast<int>(intra::UV_DC_PRED);
+            const int uvRow =
+                (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                    ? l16_rdo::fimodeToIntraMode[choice.filterIntra]
+                    : choice.mode;
             chooseKeyframeChroma420Hb(txtTables->me, txtLambda, qt, scan8, srcU, srcV,
                                       reconU, reconV, cw, ch, width, height, px, py,
-                                      choice.mode, bd, aboveUv, leftUv, &chroma);
+                                      uvRow, bd, aboveUv, leftUv, &chroma);
             chromaChosen = true;
         }
         {
@@ -7051,6 +7288,27 @@ const int uvX = px / 2, uvY = py / 2;
                 modeAbove[miCol + cc] = static_cast<std::uint8_t>(choice.mode);
                 modeLeft[miRow + rr] = static_cast<std::uint8_t>(choice.mode);
             }
+        // P3-8n: HBD 4:2:0 8x8-leaf independent chroma UV mode search. The
+        // search runs before the symbols are written; it needs only the
+        // reconstructed chroma edges and neighbour UV modes, not this leaf's
+        // luma recon (there is no CFL candidate on the HBD path).
+        KeyframeChromaChoiceHb4 chroma;
+        bool chromaChosen = false;
+        if (!monochrome && !chroma444 && !chroma422 && txtTables) {
+            const int uvmiColT = (px / 2) / 4, uvmiRowT = (py / 2) / 4;
+            const int aboveUv = hasTop ? uvModeAbove[uvmiColT]
+                                       : static_cast<int>(intra::UV_DC_PRED);
+            const int leftUv = hasLeft ? uvModeLeft[uvmiRowT]
+                                       : static_cast<int>(intra::UV_DC_PRED);
+            const int uvRow =
+                (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                    ? l16_rdo::fimodeToIntraMode[choice.filterIntra]
+                    : choice.mode;
+            chooseKeyframeChroma420Hb4(txtTables->me, txtLambda, qt, scan4, srcU, srcV,
+                                       reconU, reconV, cw, ch, width, height, px, py,
+                                       uvRow, bd, aboveUv, leftUv, &chroma);
+            chromaChosen = true;
+        }
         {
             int topCtx = 0, leftCtx = 0;
             entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode,
@@ -7062,7 +7320,14 @@ const int uvX = px / 2, uvY = py / 2;
                 const int cflAllowed = 1;
                 entropy::writeUvMode(writer, fc, cflAllowed,
                                      static_cast<entropy::PredictionMode>(choice.mode),
-                                     entropy::UV_DC_PRED);
+                                     chromaChosen
+                                         ? static_cast<entropy::UvPredictionMode>(chroma.uvMode)
+                                         : entropy::UV_DC_PRED);
+                if (chromaChosen) {
+                    entropy::writeUvAngleDelta(
+                        writer, fc, entropy::BLOCK_8X8,
+                        static_cast<entropy::UvPredictionMode>(chroma.uvMode), chroma.angle);
+                }
             }
             if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
                                             static_cast<std::uint32_t>(choice.mode))) {
@@ -7202,12 +7467,41 @@ const int uvX = px / 2, uvY = py / 2;
             }
             return;
         }
-        // 4:2:0 lossy chroma: 4x4 DC_PRED block, one TX_4X4 DCT_DCT TU per plane.
+        // 4:2:0 lossy chroma: 4x4 block, one TX_4X4 TU per plane.
         // The pinned highbd forward dispatcher no-ops TX_4X4; the reference's
         // default estimate path routes 4x4 through svt_av1_fwd_txfm2d_4x4, which
         // the N2 core models with the live bit depth.
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+        if (chromaChosen) {
+            // P3-8n: 4:2:0 lossy chroma uses the searched UV mode (4x4
+            // TX_4X4) and its UV-derived tx type; the chroma mi mode arrays
+            // carry the mode for the neighbour filt-type context of later
+            // leaves.
+            uvModeAbove[uvmiCol] = static_cast<std::uint8_t>(chroma.uvMode);
+            uvModeLeft[uvmiRow] = static_cast<std::uint8_t>(chroma.uvMode);
+            for (int comp = 0; comp < 2; ++comp) {
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                const std::int32_t* cqc = comp ? chroma.qcV : chroma.qcU;
+                const std::uint16_t* crec = comp ? chroma.predV : chroma.predU;
+                const std::uint16_t ceob = comp ? chroma.eobV : chroma.eobU;
+                entropy::writeBlockCoeffs(
+                    writer, fc, cna, cqc, scan4, entropy::TX_4X4, entropy::BLOCK_4X4, ceob,
+                    uvmiRow, uvmiCol, 1,
+                    static_cast<entropy::PredictionMode>(
+                        intra::uv2y(static_cast<intra::UvPredictionMode>(chroma.uvMode))),
+                    entropy::COMPONENT_CHROMA,
+                    static_cast<entropy::TxType>(static_cast<int>(chroma.txType)), qindex, 0,
+                    chromaMiCols, chromaMiRows);
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x)
+                        crecon[(uvY + y) * cw + uvX + x] = crec[y * 4 + x];
+            }
+            return;
+        }
+        uvModeAbove[uvmiCol] = static_cast<std::uint8_t>(intra::UV_DC_PRED);
+        uvModeLeft[uvmiRow] = static_cast<std::uint8_t>(intra::UV_DC_PRED);
         const bool cHasTop = uvY > 0;
         const bool cHasLeft = uvX > 0;
         const int nTop = cHasTop ? ((cw - uvX) < 4 ? (cw - uvX) : 4) : 0;

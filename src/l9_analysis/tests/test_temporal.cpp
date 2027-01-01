@@ -2248,6 +2248,68 @@ TEST_CASE("l9 temporal highbd10Var instances") {
     CHECK_EQ(sseOut, sse16);
 }
 
+TEST_CASE("l9 temporal highbd10Var4x4 instance") {
+    // P3-8n: the reference's HIGHBD_VAR(4, 4) instance (svt_psnr.c:180), the
+    // fn_ptr->vf_hbd_10 target for the 4x4 chroma block of an 8x8 luma leaf
+    // (BLOCK_4X4). Same accumulation core and ROUND_POWER_OF_TWO dispatch
+    // shifts as the other HBD instances: *sse = (sseLong + 8) >> 4,
+    // sum = (sumLong + 2) >> 2, var = sse - sum*sum/16, clamp at 0.
+    using analysis::temporal::highbd10Var4x4;
+    auto oracle = [](const std::uint16_t* pa, const std::uint16_t* pb, int stride,
+                     std::uint32_t* sseOut) -> std::uint32_t {
+        std::uint64_t sseLong = 0;
+        std::int64_t sumLong = 0;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) {
+                const int diff = static_cast<int>(pa[r * stride + c]) -
+                                 static_cast<int>(pb[r * stride + c]);
+                sumLong += diff;
+                sseLong += static_cast<std::uint32_t>(diff * diff);
+            }
+        *sseOut = static_cast<std::uint32_t>((sseLong + 8) >> 4);
+        const std::int32_t sum = static_cast<std::int32_t>((sumLong + 2) >> 2);
+        const std::int64_t var =
+            static_cast<std::int64_t>(*sseOut) - (static_cast<std::int64_t>(sum) * sum) / 16;
+        return (var >= 0) ? static_cast<std::uint32_t>(var) : 0;
+    };
+    // Stride 8 with 6 rows: only the top-left 4x4 window is scored, the rest of
+    // the carrier is poison that would change the result if read.
+    constexpr int kStride = 8;
+    constexpr int kRows = 6;
+    std::vector<std::uint16_t> a(kStride * kRows), b(kStride * kRows);
+    for (int r = 0; r < kRows; ++r)
+        for (int c = 0; c < kStride; ++c) {
+            const int diff = (r < 4 && c < 4) ? (((r * 7 + c * 2) % 5) - 2) : 700;
+            a[(std::size_t)r * kStride + c] = static_cast<std::uint16_t>(500 + r * 11 + c * 5);
+            b[(std::size_t)r * kStride + c] =
+                static_cast<std::uint16_t>(static_cast<int>(a[(std::size_t)r * kStride + c]) +
+                                           diff);
+        }
+    std::uint32_t expectSse = 0, gotSse = 0;
+    const std::uint32_t expect = oracle(a.data(), b.data(), kStride, &expectSse);
+    const std::uint32_t got = highbd10Var4x4(a.data(), kStride, b.data(), kStride, &gotSse);
+    CHECK_EQ(got, expect);
+    CHECK_EQ(gotSse, expectSse);
+    CHECK(got > 0);  // the mixed pattern is non-degenerate
+
+    // Zero residual: sse 0 and variance 0.
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) b[(std::size_t)r * kStride + c] = a[(std::size_t)r * kStride + c];
+    CHECK_EQ(highbd10Var4x4(a.data(), kStride, b.data(), kStride, &gotSse), 0u);
+    CHECK_EQ(gotSse, 0u);
+
+    // Constant offset: all diffs equal, so sse == sum*sum/16 and variance 0.
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            b[(std::size_t)r * kStride + c] =
+                static_cast<std::uint16_t>(a[(std::size_t)r * kStride + c] + 5);
+    expectSse = 0;
+    const std::uint32_t expectConst = oracle(a.data(), b.data(), kStride, &expectSse);
+    CHECK_EQ(highbd10Var4x4(a.data(), kStride, b.data(), kStride, &gotSse), expectConst);
+    CHECK_EQ(gotSse, expectSse);
+    CHECK_EQ(gotSse, 25u);
+}
+
 TEST_CASE("l9 temporal convert64x64InfoTo32x32Info hbd") {
     // A11D-T4: the reference's hbd branch (the reference's :2549-:2567).
     // The reference's vf_hbd_10 = the HIGHBD_VAR instances (svt_psnr.c:155-:172).

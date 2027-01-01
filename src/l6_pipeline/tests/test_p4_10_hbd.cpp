@@ -781,9 +781,14 @@ HbdChromaTarget hbdChromaTarget420(int W, int H, int px, int py, int uvMode, int
         }
     }
     const int nTop = hasTop ? db : 0;
-    const int nTR = haveTR ? db : 0;
+    // P3-8n fix-forward: the reference clamps the top-right/bottom-left counts
+    // to the frame edge (n_topright_px = clamp(xr, 0, txwpx),
+    // n_bottomleft_px = clamp(yd, 0, txhpx), reconintra.c:1739-1754,
+    // :1804-1820), so a partial right/bottom superblock column yields fewer
+    // than db reference pixels.
+    const int nTR = haveTR ? ((cw - (uvX + db)) < db ? (cw - (uvX + db)) : db) : 0;
     const int nLeft = hasLeft ? db : 0;
-    const int nBL = haveBL ? db : 0;
+    const int nBL = haveBL ? ((ch - (uvY + db)) < db ? (ch - (uvY + db)) : db) : 0;
     std::uint16_t above[2][64] = {}, left[2][64] = {}, al[2] = {}, pred[2][1024] = {};
     for (int comp = 0; comp < 2; ++comp) {
         const std::vector<std::uint16_t>& rc = comp ? o0.recV : o0.recU;
@@ -835,28 +840,37 @@ HbdChromaTarget hbdChromaTarget420(int W, int H, int px, int py, int uvMode, int
 }
 
 // P3-8m: 10-bit/12-bit chroma base scaled from the 8-bit P3-8j fixture. The
-// target above row (y == 39, x >= 56) alternates 80/800 (scaled), the left
-// column (x == 55, y >= 40) is 800 and the above-left sample is 400, so the
-// pure vertical copy is the unique zero-residual predictor.
-void hbdChromaVBase(int cw, int ch, int bd, std::vector<std::uint16_t>& bu,
-                    std::vector<std::uint16_t>& bv) {
+// target above row (y == uvY - 1, x >= uvX) alternates 80/800 (scaled), the
+// left column (x == uvX - 1, y >= uvY) is 800 and the above-left sample is
+// 400, so the pure vertical copy is the unique zero-residual predictor and
+// PAETH/SMOOTH/DC cannot match it. P3-8n generalizes the target origin and
+// block size so the same fixture serves the 4x4 chroma block of an 8x8 leaf
+// (hbdChromaVBase keeps the P3-8m 8x8 block at chroma (56, 40)).
+void hbdChromaVBaseAt(int cw, int ch, int uvX, int uvY, int bd,
+                      std::vector<std::uint16_t>& bu, std::vector<std::uint16_t>& bv) {
     bu.assign((std::size_t)cw * ch, 0);
     bv.assign((std::size_t)cw * ch, 0);
     const int shift = bd - 10;
     const int maxv = (1 << bd) - 1;
+    const int top = uvY - 1, lx = uvX - 1;
     for (int y = 0; y < ch; ++y)
         for (int x = 0; x < cw; ++x) {
             int val = 120;
-            if (y == 39) {
-                if (x >= 56) val = ((x - 56) & 1) ? 200 : 20;
-                else if (x == 55) val = 100;
-            } else if (x == 55 && y >= 40) {
+            if (y == top) {
+                if (x >= uvX) val = ((x - uvX) & 1) ? 200 : 20;
+                else if (x == lx) val = 100;
+            } else if (x == lx && y >= uvY) {
                 val = 200;
             }
             const int u = val << shift;
             bu[(std::size_t)y * cw + x] = static_cast<std::uint16_t>(u);
             bv[(std::size_t)y * cw + x] = static_cast<std::uint16_t>(maxv - u);
         }
+}
+
+void hbdChromaVBase(int cw, int ch, int bd, std::vector<std::uint16_t>& bu,
+                    std::vector<std::uint16_t>& bv) {
+    hbdChromaVBaseAt(cw, ch, 56, 40, bd, bu, bv);
 }
 
 }  // namespace
@@ -1418,4 +1432,260 @@ TEST_CASE("P3-8m: HBD 12-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_
     CHECK(m.uvAngles[target] == 0);
     CHECK(m.eobsU[target] == 0);
     CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8n: HBD 10-bit 8x8 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    // 72x72 4:2:0: one 64x64 leaf plus 17 8x8 leaves; leaf 17 at (64,64) has a
+    // 4x4 chroma block at (32,32) with TX_4X4 and luma-based 8x8 availability
+    // (no top-right or bottom-left pixels on the frame edge).
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBaseAt(cw, ch, 32, 32, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 18, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    REQUIRE(m.eobsU.size() == 18);
+    REQUIRE(m.eobsV.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 4; ++rr)
+        for (int cc = 0; cc < 4; ++cc) {
+            const std::size_t i = (std::size_t)(32 + rr) * cw + 32 + cc;
+            diff += (r.recU[i] != c.u[i]) ? 1 : 0;
+            diff += (r.recV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8n: HBD 10-bit 8x8 leaf chroma search selects UV_H_PRED for a horizontal chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_H_PRED), 0, 0, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_H_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8n: HBD 10-bit 8x8 leaf chroma search selects UV_PAETH_PRED for a PAETH chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_PAETH_PRED), 0, 0, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_PAETH_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8n: HBD 10-bit 8x8 leaf coded chroma residual under a non-DC UV mode uses TX_4X4") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBaseAt(cw, ch, 32, 32, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 18, &bu, &bv);
+    // A vertical ramp offset over the 4x4 chroma block (row r: +64*r in U,
+    // -64*r in V) lets a non-DC directional/smooth chroma mode win while
+    // forcing a coded residual with eob > 0; the offset stays inside the
+    // 10-bit range.
+    std::vector<std::uint16_t> tu = c.u, tv = c.v;
+    for (int rr = 0; rr < 4; ++rr)
+        for (int cc = 0; cc < 4; ++cc) {
+            const std::size_t i = (std::size_t)(32 + rr) * cw + 32 + cc;
+            const int d = 64 * rr;
+            tu[i] = static_cast<std::uint16_t>(c.u[i] + d);
+            tv[i] = static_cast<std::uint16_t>(c.v[i] - d);
+        }
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, tu, tv, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] != static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.eobsU[target] > 0);
+    CHECK(m.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8n: HBD flat chroma keeps the independent UV_DC_PRED winner on the 8x8 leaves") {
+    const int W = 72, H = 72, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    const int flat = 1 << (bd - 1);
+    std::vector<std::uint16_t> y((std::size_t)W * H, (std::uint16_t)flat);
+    std::vector<std::uint16_t> uv((std::size_t)cw * ch, (std::uint16_t)flat);
+    TxtRun r = runTxt(W, H, false, y, uv, uv, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8n: HBD 12-bit 8x8 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 12;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBaseAt(cw, ch, 32, 32, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 18, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8n: HBD 80x72 mixed geometry searches the 8x8 leaf chroma and keeps the 64x64 leaf DC") {
+    // 80x72 4:2:0: leaf 0 is 64x64, then four 16x16 leaves, then ten 8x8
+    // leaves along the bottom row. Leaf (8,64) is an 8x8 leaf with a 4x4
+    // chroma block whose top-right pixels exist (above row is inside the 64x64
+    // leaf) while bottom-left does not (bottom frame edge).
+    const int W = 80, H = 72, bd = 10;
+    int lumaB = 0;
+    const int target = hbdLeafIndexAt420(W, H, 8, 64, &lumaB);
+    REQUIRE(lumaB == 8);
+    REQUIRE(target >= 0);
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBaseAt(cw, ch, 4, 32, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, 8, 64, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 15, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 15);
+    REQUIRE(m.uvModes.size() == 15);
+    REQUIRE(m.uvAngles.size() == 15);
+    CAPTURE(target);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[0] == static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 4; ++rr)
+        for (int cc = 0; cc < 4; ++cc) {
+            const std::size_t i = (std::size_t)(32 + rr) * cw + 4 + cc;
+            diff += (r.recU[i] != c.u[i]) ? 1 : 0;
+            diff += (r.recV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8n: HBD 10-bit 8x8 leaf chroma search selects a UV angle delta with zero residual") {
+    // 72x72 target leaf 17 with the V-base fixture: the target block is the
+    // V_PRED predictor at angle +3 of the reconstructed edges, so the zero-
+    // residual mode is the angle-delta candidate.
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBaseAt(cw, ch, 32, 32, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 3, 0, bd, 18, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    REQUIRE(m.eobsU.size() == 18);
+    REQUIRE(m.eobsV.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 3);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 4; ++rr)
+        for (int cc = 0; cc < 4; ++cc) {
+            const std::size_t i = (std::size_t)(32 + rr) * cw + 32 + cc;
+            diff += (r.recU[i] != c.u[i]) ? 1 : 0;
+            diff += (r.recV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8n: HBD 88x72 16x16 leaf chroma search clamps top-right pixels to the frame edge") {
+    // 88x72 4:2:0: leaf 4 at (64,16) is a 16x16 leaf with an 8x8 chroma block
+    // at (32,8). Its above-right reference row starts at chroma (40,7): only
+    // four top-right chroma pixels exist before the frame's right edge
+    // (cw = 44), while the luma availability table says have_tr = 1. The
+    // reference clamps n_topright_px to xr = cw - (uvX + 8) = 4
+    // (reconintra.c:1739-1754, :1804-1820). Before the P3-8n fix-forward the
+    // search read 8 top-right pixels past the row and its recon disagreed with
+    // libdav1d/libaom. The target block is the D45_PRED predictor (angle 0) of
+    // the reconstructed edges, which consumes the top-right pixels.
+    const int W = 88, H = 72, px = 64, py = 16, bd = 10;
+    int lumaB = 0;
+    const int target = hbdLeafIndexAt420(W, H, px, py, &lumaB);
+    REQUIRE(lumaB == 16);
+    REQUIRE(target == 4);
+    const int cw = W / 2;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_D45_PRED), 0, 0, bd, 24);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 24);
+    REQUIRE(m.uvModes.size() == 24);
+    REQUIRE(m.uvAngles.size() == 24);
+    REQUIRE(m.eobsU.size() == 24);
+    REQUIRE(m.eobsV.size() == 24);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_D45_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 8; ++rr)
+        for (int cc = 0; cc < 8; ++cc) {
+            const std::size_t i = (std::size_t)(8 + rr) * cw + 32 + cc;
+            diff += (r.recU[i] != c.u[i]) ? 1 : 0;
+            diff += (r.recV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
 }

@@ -1110,6 +1110,19 @@ std::uint32_t highbd10Var8x4(const std::uint16_t* a, int aStride, const std::uin
     return (var >= 0) ? (std::uint32_t)var : 0;
 }
 
+// P3-8n: HIGHBD_VAR(4, 4) (svt_psnr.c:180) - the fn_ptr->vf_hbd_10 target for
+// a 4x4 chroma block (8x8 luma leaf, BLOCK_4X4). Same core, same shifts.
+std::uint32_t highbd10Var4x4(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 4, 4, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (4 * 4);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
 // A11D-T4: 1:1 port of convert_64x64_info_to_32x32_info
 // (temporal_filtering.c:2509-2569). The four 32x32 sub-blocks of the
 // 64x64 luma block; each block-error = fn_ptr->vf(pred, stride << shift,
