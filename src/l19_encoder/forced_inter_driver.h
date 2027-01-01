@@ -413,6 +413,16 @@ struct F1FrameDecision {
     // HBD leaves).
     std::uint32_t txTypeY;
     std::uint32_t txTypeUv;
+    // P3-6e: per-TU transform types for tile 0 of the 8-bit 4:4:4/4:2:2
+    // low-delay P leaf. txTypeYTu is in txOrg[64x64][inter][depth 1] raster
+    // order (TU0 (0,0), TU1 (32,0), TU2 (0,32), TU3 (32,32)); txTypeUvTu is
+    // in chroma TU order with each entry derived from the luma TU at that
+    // chroma TU's origin (4:4:4: 4 entries 1:1; 4:2:2: entries 0,1 are the
+    // chroma TUs at (0,0) and (0,32), mapped from luma TU0 and TU2). Values
+    // are 0 = DCT_DCT, 9 = IDTX. Zero on paths without multi-type TXT and
+    // on keyframes.
+    std::uint32_t txTypeYTu[4];
+    std::uint32_t txTypeUvTu[4];
     // P3-6d: the restoration pass-2 re-decision's tile-0 transform types
     // (blk2.tx_type[0] / blk2.tx_type_uv at the pass-2 decideInterBlock64).
     // Pass 2 must run the same TXT search as pass 1 so the emitted stream

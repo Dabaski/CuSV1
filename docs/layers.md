@@ -8981,6 +8981,46 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   HBD leaves stay DCT_DCT only; non-reduced tx sets, intra TXT, ssim/ac_bias
   and update_skip_ctx_dc_sign_ctx remain open.
 
+- Multi-type transform search (TXT) on the 8-bit 4:4:4/4:2:2 low-delay P leaf
+  (P3-6e) (2026-12-31): the P3-6d TXT search is extended to the real 8-bit
+  4:4:4/4:2:2 low-delay P multi-tile leaf. The proxy decision keeps its DCT-
+  only fold; the real-plane re-rank (evaluateLossy8 in inter_decision.cpp)
+  evaluates DCT_DCT and IDTX for each lossy depth-1 luma TX_32X32 TU under the
+  ENC_MR level-3 TXT controls (tx-type symbol rate gate 250, 15% inter SATD
+  early exit, no non-DCT type with eob 0, strict RDCOST with the IDTX symbol
+  rate in the non-skip rate; re-rank raw-SSE/lambda scaling), and the emitter
+  encodeFrameInterZeroMvChromaQ transforms, quantizes, writes (per-TU tx-type
+  symbol) and inverse-transforms each luma TU with
+  searchedDecision->tx_type[ti]. Inter chroma follows the luma transform type
+  at the chroma TU's origin (av1_get_tx_type): 4:4:4 TUs map 1:1 to luma
+  TU0..TU3; the 4:2:2 chroma TU at (0,32) maps to luma TU2.
+  InterRerankInput::txtSearch gates the search, InterRerankResult::candTxType
+  carries the per-TU types into blk.tx_type[0..3]/blk.tx_type_uv, and
+  restoration pass-2 (which reuses the pass-1 block for 4:4:4/4:2:2) emits the
+  same types the drive filtered. TX depth 0, lossless qindex 0, skip=1,
+  keyframes/intra, the legacy 64x64 path, the HBD leaves and the proxy
+  decision stay DCT_DCT. TDD: 3 new l19 tests over 128x128 4:4:4 and 4:2:2
+  (corner-TU0 IDTX, chroma-follows-luma mixed TU, DCT smooth-ramp control):
+  compile RED then behavioral RED 3 cases / 88 assertions, 64 passed / 24
+  failed; GREEN 3 cases / 88 assertions; full l19 79/79 cases, 187,061
+  assertions (was 76/76, 186,973); rrIn.txtSearch=0 mutation fails both IDTX
+  tests (1 passed / 2 failed, 68/88) while the control passes; the emitter
+  chroma-mapping mutation fails exactly the three mixed-TU decoder-probe
+  streams. Decoder validation: probe_p3_6e.py 14/14 cases (4:4:4 and 4:2:2
+  corner-TU0 IDTX 57 -> 74 B, frame-1 luma SSE 230,400 -> 556; mixed-TU 57 ->
+  106 B; stride-3 57 -> 89 B; restoration+deblock+CDEF 66 -> 87 B / 126 B;
+  ramp/flat/noise controls unchanged; FFmpeg/libdav1d and libaom-av1 equal
+  recon). 16 legacy probes ALL_OK; probe_ldp_gm_444.py 30, probe_ldp_gm.py 22,
+  probe_ldp_gm_rest.py 5, probe_ldp_gm_hbd.py 42 ALL_OK; probe_p3_6d.py 12/12
+  after its superseded imp_444_128 control was updated. Proof-matrix part 3
+  (936 cases, 497.3 s) and part 4 (1,392 cases, 744.6 s) re-run: 0 failures.
+  Release CTest 25/25 in 261.09 s; Debug ASan CTest 25/25 in 1134.13 s; GATE
+  unchanged; FATE PASS 32 / FAIL 0. Limits: TXT on the 8-bit 4:2:0/mono and
+  4:4:4/4:2:2 low-delay P leaves (DCT_DCT/IDTX under reduced_tx_set = 1);
+  keyframes/intra, legacy 64x64 and HBD leaves stay DCT_DCT only; non-reduced
+  tx sets, intra TXT, ssim/ac_bias and update_skip_ctx_dc_sign_ctx remain
+  open.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -2501,6 +2501,11 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         rrIn.interPredictionFn = &interPredictAdapter;
                         rrIn.skipSearch = 1;
                         rrIn.txSearch = 1;
+                        // P3-6e: multi-type TXT in the real-plane re-rank: the
+                        // lossy depth-1 luma TUs evaluate DCT_DCT vs IDTX and
+                        // the emitter carries the chosen types (chroma follows
+                        // the luma TU at its origin).
+                        rrIn.txtSearch = 1;
                         if (gmBorder > 0) {
                             // P4-12s: ROTZOOM frame - score only the GLOBALMV
                             // candidate, predicted through the windowed warp
@@ -2534,6 +2539,14 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = rr.candSkip[chosen8];
                             blk.block_mi.tx_depth = rr.candTxDepth[chosen8];
+                            // P3-6e: carry the re-rank's per-TU luma types and
+                            // the chroma TU0 type (luma TU0 at the chroma
+                            // origin) into the emitter.
+                            for (int ti = 0; ti < 4; ++ti)
+                                blk.tx_type[ti] = static_cast<entropy::TxType>(
+                                    rr.candTxType[chosen8][ti]);
+                            blk.tx_type_uv = static_cast<entropy::TxType>(
+                                rr.candTxType[chosen8][0]);
                             if (gmBorder > 0) {
                                 // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
                                 // tile-centre MV with the window model; only
@@ -2581,6 +2594,24 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         result->interpFilters =
                             static_cast<std::uint32_t>(blk.block_mi.interp_filters);
                         result->ifs = (gmBorder == 0) ? 1u : 0u;
+                        result->txTypeY = static_cast<std::uint32_t>(blk.tx_type[0]);
+                        result->txTypeUv = static_cast<std::uint32_t>(blk.tx_type_uv);
+                        for (int ti = 0; ti < 4; ++ti) {
+                            result->txTypeYTu[ti] = static_cast<std::uint32_t>(blk.tx_type[ti]);
+                            result->txTypeUvTu[ti] = 0;
+                        }
+                        if (enc->chroma444) {
+                            // Chroma TUs (0,0),(32,0),(0,32),(32,32) map 1:1 to
+                            // luma TU0..TU3.
+                            for (int ti = 0; ti < 4; ++ti)
+                                result->txTypeUvTu[ti] =
+                                    static_cast<std::uint32_t>(blk.tx_type[ti]);
+                        } else {
+                            // 4:2:2: chroma TU0 (0,0) maps to luma TU0; chroma
+                            // TU1 (0,32) maps to luma TU2 at (0,32).
+                            result->txTypeUvTu[0] = static_cast<std::uint32_t>(blk.tx_type[0]);
+                            result->txTypeUvTu[1] = static_cast<std::uint32_t>(blk.tx_type[2]);
+                        }
                     }
                 } else {
                 pipeline::InterDecisionInput in{};
@@ -2673,6 +2704,9 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     result->ifs = (!enc->chroma444 && !enc->chroma422 && gmBorder == 0) ? 1u : 0u;
                     result->txTypeY = static_cast<std::uint32_t>(blk.tx_type[0]);
                     result->txTypeUv = static_cast<std::uint32_t>(blk.tx_type_uv);
+                    for (int ti = 0; ti < 4; ++ti)
+                        result->txTypeYTu[ti] = static_cast<std::uint32_t>(blk.tx_type[ti]);
+                    result->txTypeUvTu[0] = static_cast<std::uint32_t>(blk.tx_type_uv);
                 }
                 pipeline::encodeFrameInterQ(
                     srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,

@@ -407,8 +407,9 @@ std::uint32_t chooseInterHbdCandidate(const InterDecisionTrace& trace,
 // 0/0, 4:2:2 1/0, 4:2:0 1/1). Lossless qindex == 0 scores the real-plane
 // prediction SSE with the trace candidate's totalRate; lossy qindex > 0 scores
 // the fixed-emission 8-bit chain (TX_64X64 luma DCT_DCT compacted to the 32x32
-// token domain, TX_32X32 chroma TUs: four per 64x64 4:4:4 plane, two per
-// 32x64 4:2:2 plane), quantize with buildQuantTables(qindex), inverse
+// token domain at depth 0, four TX_32X32 luma TUs at depth 1, TX_32X32 chroma
+// TUs: four per 64x64 4:4:4 plane, two per 32x64 4:2:2 plane), quantize with
+// buildQuantTables(qindex), inverse
 // transform on the prediction for the reconstruction SSE, and the
 // txbEstimateCoeffBits coefficient-bit estimate (rate = fastLumaRate + coeff
 // bits). The candidate cost is RDCOST(full_lambda_md[0], rate, dist);
@@ -445,6 +446,14 @@ struct InterRerankInput {
     // (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) for the 8-bit
     // 4:4:4/4:2:2 low-delay P leaf, mirroring the HBD re-rank txSearch.
     int txSearch;
+    // P3-6e: multi-type TXT in the 8-bit real-plane re-rank. When set (with
+    // txSearch) each lossy depth-1 luma TX_32X32 TU evaluates DCT_DCT and
+    // IDTX under the ENC_MR level-3 TXT controls (tx-type symbol rate gate
+    // txtRateCostTh 250; 15% inter SATD early exit; IDTX with eob 0 is
+    // rejected) and the chosen type is reported per TU in
+    // InterRerankResult::candTxType. Inter chroma TUs follow the luma TU at
+    // their origin (av1_get_tx_type). Zero keeps DCT_DCT only.
+    int txtSearch;
     // P4-12s: ROTZOOM frame leaf scoring. When gmBorder > 0 only the
     // GLOBALMV single-reference candidate is eligible and its prediction is
     // the windowed warp (the frame ROTZOOM model in tile-window coordinates,
@@ -465,6 +474,10 @@ struct InterRerankResult {
     std::uint64_t candCoeffBits[kInterDecisionMaxCands];  // coefficient bits in that rate
     std::uint8_t candSkip[kInterDecisionMaxCands];        // 1 = skip option chosen
     std::uint8_t candTxDepth[kInterDecisionMaxCands];     // luma TX depth chosen (0 or 1)
+    // P3-6e: chosen luma TX_32X32 transform types in txOrg raster order
+    // (TU0 (0,0), TU1 (32,0), TU2 (0,32), TU3 (32,32); 0 = DCT_DCT, 9 = IDTX).
+    // All zero when skip is chosen, TX depth 0 won, TXT is off or lossless.
+    std::uint8_t candTxType[kInterDecisionMaxCands][4];
     std::uint32_t evaluated;
 };
 
@@ -480,6 +493,11 @@ struct InterRerankResult {
 // when strictly cheaper. With in.txSearch the lossy path also scores luma TX
 // depth 1 (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) and keeps the
 // cheaper RDCOST option (candTxDepth; skip always reports depth 0). Lossless
+// With in.txtSearch the depth-1 luma TUs also search DCT_DCT vs IDTX (the
+// ENC_MR level-3 rate-cost threshold 250 and 15% inter SATD early exit) and
+// the chosen per-TU types are reported in candTxType; the tx-type symbol rate
+// joins the non-skip rate and the chroma TUs use the type of the luma TU at
+// their origin. Lossless
 // qindex == 0 uses the real-plane 4x4 WHT coefficient bits with the same
 // fullCost rate arms: a coded residual costs fastLumaRate + fastChromaRate +
 // coefficient bits + skipFacBits[0][0] (TX-size bits are 0 at lossless; the

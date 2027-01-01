@@ -5614,49 +5614,67 @@ void encodeFrameInterZeroMvChromaQ(
             for (int y = 0; y < 64; ++y)
                 for (int x = 0; x < 64; ++x) reconY.at(x, y) = lblk[y * 64 + x];
         } else {
-            // Luma TX depth 1: four TX_32X32 DCT_DCT TUs in txOrg[64x64][inter]
-            // order, each transformed/quantized/reconstructed per TU.
+            // Luma TX depth 1: four TX_32X32 TUs in txOrg[64x64][inter] order,
+            // each transformed/quantized/reconstructed per TU. P3-6e: the
+            // searched leaf carries the chosen transform type per TU (IDTX
+            // under multi-type TXT, DCT_DCT otherwise).
             buildTxOrg();
             const entropy::TxSize txSize = entropy::txDepthToTxSize[1][entropy::BLOCK_64X64];
             const int tuCount = entropy::txBlocksPerDepth[entropy::BLOCK_64X64][1];
             for (int ti = 0; ti < tuCount; ++ti) {
                 const int ox = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].x);
                 const int oy = static_cast<int>(txOrg[entropy::BLOCK_64X64][1][1][ti].y);
+                const transforms::TxType lumaTxType =
+                    searched ? static_cast<transforms::TxType>(searchedDecision->tx_type[ti])
+                             : transforms::TxType::DCT_DCT;
                 std::int16_t lres[1024];
                 for (int y = 0; y < 32; ++y)
                     for (int x = 0; x < 32; ++x)
                         lres[y * 32 + x] = static_cast<std::int16_t>(
                             srcY.at(ox + x, oy + y) - reconY.at(ox + x, oy + y));
                 std::int32_t lcb[1024] = {0}, lqc[1024] = {0}, ldq[1024] = {0};
-                transforms::fwdTxfm2d32x32(lres, lcb, 32, transforms::TxType::DCT_DCT);
+                transforms::fwdTxfm2d32x32(lres, lcb, 32, lumaTxType);
                 std::uint16_t leob = 0;
                 transforms::quantizeFp32x32(lcb, qt, lscan, lqc, ldq, &leob);
                 entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, txSize,
                                           entropy::BLOCK_64X64, leob, oy / 4, ox / 4, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                          entropy::DCT_DCT, qindex, 1);
+                                          static_cast<entropy::TxType>(lumaTxType), qindex, 1);
                 std::uint8_t lblk[1024];
                 for (int y = 0; y < 32; ++y)
                     for (int x = 0; x < 32; ++x)
                         lblk[y * 32 + x] = reconY.at(ox + x, oy + y);
-                transforms::invTxfm2dAdd32x32(ldq, lblk, 32, transforms::TxType::DCT_DCT);
+                transforms::invTxfm2dAdd32x32(ldq, lblk, 32, lumaTxType);
                 for (int y = 0; y < 32; ++y)
                     for (int x = 0; x < 32; ++x)
                         reconY.at(ox + x, oy + y) = lblk[y * 32 + x];
             }
         }
-        // Chroma: TX_32X32 DCT_DCT TUs (four per 64x64 4:4:4 plane, two per
-        // 32x64 4:2:2 plane). The zero-MV prediction is already in recon; the
-        // residual is transformed directly with no intra DC prediction.
+        // Chroma: TX_32X32 TUs (four per 64x64 4:4:4 plane, two per 32x64
+        // 4:2:2 plane). The zero-MV prediction is already in recon; the
+        // residual is transformed directly with no intra DC prediction. P3-6e:
+        // the inter chroma transform type follows the luma transform type at
+        // the chroma TU's origin (av1_get_tx_type: the luma TU at
+        // (tx << ss_x, ty << ss_y) in luma pixels): 4:4:4 TUs map 1:1 to luma
+        // TU0..TU3; the 4:2:2 chroma TU at (0,32) maps to luma TU2 at (0,32).
         const entropy::BlockSize cbs =
             chroma444 ? entropy::BLOCK_64X64 : entropy::BLOCK_32X64;
         const int planeMiCols = cw / 4, planeMiRows = ch / 4;
+        const int ssx = chroma444 ? 0 : 1;
+        const int ssy = (chroma444 || chroma422) ? 0 : 1;
         for (int comp = 0; comp < 2; ++comp) {
             const pixels::Plane& csrc = comp ? srcV : srcU;
             pixels::Plane& crecon = comp ? reconV : reconU;
             entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
             for (int ty = 0; ty < ch; ty += 32)
                 for (int tx = 0; tx < cw; tx += 32) {
+                    const int lx = tx << ssx;
+                    const int ly = ty << ssy;
+                    const int lumaTi = (ly / 32) * 2 + (lx / 32);
+                    const transforms::TxType uvTxType =
+                        searched ? static_cast<transforms::TxType>(
+                                       searchedDecision->tx_type[lumaTi])
+                                 : transforms::TxType::DCT_DCT;
                     std::int16_t cres[1024] = {0};
                     for (int y = 0; y < 32; ++y)
                         for (int x = 0; x < 32; ++x)
@@ -5664,19 +5682,19 @@ void encodeFrameInterZeroMvChromaQ(
                                 csrc.at(tx + x, ty + y) - crecon.at(tx + x, ty + y));
                     std::int32_t cCb[1024] = {0}, cQc[1024] = {0}, cDq[1024] = {0};
                     std::uint16_t cEob = 0;
-                    transforms::fwdTxfm2d32x32(cres, cCb, 32, transforms::TxType::DCT_DCT);
+                    transforms::fwdTxfm2d32x32(cres, cCb, 32, uvTxType);
                     transforms::quantizeFp32x32(cCb, qt, lscan, cQc, cDq, &cEob);
                     entropy::writeBlockCoeffs(w, fc, cna, cQc, lscan, entropy::TX_32X32,
                                               cbs, cEob, ty / 4, tx / 4, 1,
                                               entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                              entropy::DCT_DCT, qindex, 0, planeMiCols,
+                                              static_cast<entropy::TxType>(uvTxType), qindex, 0,
+                                              planeMiCols,
                                               planeMiRows);
                     std::uint8_t cblk[1024] = {0};
                     for (int y = 0; y < 32; ++y)
                         for (int x = 0; x < 32; ++x)
                             cblk[y * 32 + x] = crecon.at(tx + x, ty + y);
-                    transforms::invTxfm2dAdd32x32(cDq, cblk, 32,
-                                                  transforms::TxType::DCT_DCT);
+                    transforms::invTxfm2dAdd32x32(cDq, cblk, 32, uvTxType);
                     for (int y = 0; y < 32; ++y)
                         for (int x = 0; x < 32; ++x)
                             crecon.at(tx + x, ty + y) = cblk[y * 32 + x];

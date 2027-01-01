@@ -4349,3 +4349,180 @@ TEST_CASE("P3-6d: restoration pass-2 re-decision carries the TXT transform type"
     CHECK(d[1].pass2TxTypeUv == 9u);
     l19_encoder::lowDelayPDestroy(enc);
 }
+
+// P3-6e: multi-type TXT on the 8-bit 4:4:4/4:2:2 low-delay P leaf. The
+// real-plane re-rank evaluates DCT_DCT and IDTX for each lossy depth-1
+// TX_32X32 luma TU (ENC_MR level-3 controls: rate-cost threshold 250, 15%
+// inter SATD early exit) and the emitter carries the chosen types. Corner
+// TU0 fixture (frame 1 = flat 128 + 4x4 block of +120 impulses at the TU0
+// origin, chroma flat): the luma TU0 residual is a corner impulse so IDTX
+// wins (txTypeY 9) and the inter chroma TU0 follows luma TU0 (txTypeUv 9);
+// TUs 1..3 have a zero residual and stay DCT_DCT.
+TEST_CASE("P3-6e: 8-bit low-delay P 4:4:4/4:2:2 selects IDTX for a corner TU0 residual") {
+    const int W = 128, H = 128;
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        const bool is444 = (fmt == 0);
+        const int cw = is444 ? W : W / 2;
+        const int ch = H;
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, false, false, false, is444, !is444, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+        pixels::Plane fY(W, H, 8), fU(cw, ch, 8), fV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d[2]{};
+        for (int f = 0; f < 2; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+            for (int r = 0; r < ch; ++r)
+                for (int c = 0; c < cw; ++c) {
+                    fU.at(c, r) = 128;
+                    fV.at(c, r) = 128;
+                }
+            if (f == 1) {
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x) fY.at(x, y) = 248;
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                        &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+        }
+        CHECK(d[0].txTypeY == 0u);   // keyframe: TXT off
+        CHECK(d[0].txTypeUv == 0u);
+        CHECK(d[1].skip == 0u);
+        CHECK(d[1].txDepth == 1u);
+        CHECK(d[1].txTypeY == 9u);   // IDTX for luma TU0
+        CHECK(d[1].txTypeUv == 9u);  // chroma TU0 follows luma TU0
+        CHECK(d[1].txTypeYTu[0] == 9u);
+        CHECK(d[1].txTypeYTu[1] == 0u);
+        CHECK(d[1].txTypeYTu[2] == 0u);
+        CHECK(d[1].txTypeYTu[3] == 0u);
+        CHECK(d[1].txTypeUvTu[0] == 9u);
+        CHECK(d[1].txTypeUvTu[1] == 0u);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
+// P3-6e: inter chroma follows the luma transform type at the chroma TU's
+// origin (av1_get_tx_type: luma tx_type_map at the subsampled origin). 4:4:4:
+// a bottom-right impulse makes luma TU3 and chroma TU3 IDTX while TU0..2 stay
+// DCT_DCT. 4:2:2: a left-middle impulse at luma (0,32) makes luma TU2 IDTX;
+// the chroma TU at (0,32) (chroma TU1) maps to luma TU2 and follows it.
+TEST_CASE("P3-6e: 8-bit low-delay P 4:4:4/4:2:2 chroma follows the luma TU at its origin") {
+    const int W = 128, H = 128;
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        const bool is444 = (fmt == 0);
+        const int cw = is444 ? W : W / 2;
+        const int ch = H;
+        // Impulse origins in luma and chroma coordinates.
+        const int lx = is444 ? 32 : 0;
+        const int ly = 32;
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, false, false, false, is444, !is444, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+        pixels::Plane fY(W, H, 8), fU(cw, ch, 8), fV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d[2]{};
+        for (int f = 0; f < 2; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+            for (int r = 0; r < ch; ++r)
+                for (int c = 0; c < cw; ++c) {
+                    fU.at(c, r) = 128;
+                    fV.at(c, r) = 128;
+                }
+            if (f == 1) {
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x) fY.at(lx + x, ly + y) = 248;
+                if (is444) {
+                    for (int y = 0; y < 4; ++y)
+                        for (int x = 0; x < 4; ++x) {
+                            fU.at(32 + x, 32 + y) = 248;
+                            fV.at(32 + x, 32 + y) = 248;
+                        }
+                } else {
+                    for (int y = 0; y < 4; ++y)
+                        for (int x = 0; x < 4; ++x) {
+                            fU.at(0 + x, 32 + y) = 248;
+                            fV.at(0 + x, 32 + y) = 248;
+                        }
+                }
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                        &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+        }
+        CHECK(d[1].skip == 0u);
+        CHECK(d[1].txDepth == 1u);
+        CHECK(d[1].txTypeY == 0u);   // luma TU0 is flat
+        CHECK(d[1].txTypeUv == 0u);  // chroma TU0 maps to luma TU0
+        if (is444) {
+            CHECK(d[1].txTypeYTu[0] == 0u);
+            CHECK(d[1].txTypeYTu[1] == 0u);
+            CHECK(d[1].txTypeYTu[2] == 0u);
+            CHECK(d[1].txTypeYTu[3] == 9u);
+            CHECK(d[1].txTypeUvTu[0] == 0u);
+            CHECK(d[1].txTypeUvTu[1] == 0u);
+            CHECK(d[1].txTypeUvTu[2] == 0u);
+            CHECK(d[1].txTypeUvTu[3] == 9u);
+        } else {
+            CHECK(d[1].txTypeYTu[0] == 0u);
+            CHECK(d[1].txTypeYTu[1] == 0u);
+            CHECK(d[1].txTypeYTu[2] == 9u);
+            CHECK(d[1].txTypeYTu[3] == 0u);
+            CHECK(d[1].txTypeUvTu[0] == 0u);
+            CHECK(d[1].txTypeUvTu[1] == 9u);
+        }
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
+// P3-6e: the re-rank TXT search is a real RD comparison, not an unconditional
+// IDTX preference. Frame 1 carries a dense smooth ramp (128 + x + y) in the
+// top-left 32x32 TU only, zeros elsewhere: depth 1 localizes the residual to
+// TU0 (TUs 1..3 are all-zero) and inside TU0 the DCT_DCT RD cost (a few
+// low-frequency coefficients) beats IDTX (1024 dense identity coefficients),
+// so the TUs stay DCT_DCT. (The 15% inter SATD early exit is the same TU
+// search's gate; on this fixture the RD comparison already favours DCT.)
+TEST_CASE("P3-6e: 8-bit low-delay P 4:4:4/4:2:2 keeps DCT_DCT on a smooth localized ramp") {
+    const int W = 128, H = 128;
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        const bool is444 = (fmt == 0);
+        const int cw = is444 ? W : W / 2;
+        const int ch = H;
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, false, false, false, is444, !is444, 8);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+        pixels::Plane fY(W, H, 8), fU(cw, ch, 8), fV(cw, ch, 8);
+        l19_encoder::F1FrameDecision d[2]{};
+        for (int f = 0; f < 2; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) fY.at(c, r) = 128;
+            for (int r = 0; r < ch; ++r)
+                for (int c = 0; c < cw; ++c) {
+                    fU.at(c, r) = 128;
+                    fV.at(c, r) = 128;
+                }
+            if (f == 1) {
+                for (int r = 0; r < 32; ++r)
+                    for (int c = 0; c < 32; ++c)
+                        fY.at(c, r) = static_cast<std::uint8_t>(128 + c + r);
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                        &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+        }
+        CHECK(d[1].skip == 0u);
+        CHECK(d[1].txDepth == 1u);
+        CHECK(d[1].txTypeY == 0u);
+        CHECK(d[1].txTypeUv == 0u);
+        for (int ti = 0; ti < 4; ++ti) {
+            CHECK(d[1].txTypeYTu[ti] == 0u);
+            CHECK(d[1].txTypeUvTu[ti] == 0u);
+        }
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
