@@ -8800,6 +8800,43 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   ASan CTest 25/25 in 1133.55 s; GATE unchanged; FATE PASS 32 / FAIL 0. HBD
   ROTZOOM frames skip the HBD real-plane re-rank (proxy skip/tx normalized
   to 0/0, always GLOBALMV); AFFINE is not produced.
+- ROTZOOM leaves run the real-plane skip/TX-depth decision (P4-12s)
+  (2026-12-31): ROTZOOM leaves on the 8-bit 4:4:4/4:2:2 and HBD low-delay P
+  paths no longer emit the proxy's forced skip=0/tx_depth=0. The real-plane
+  re-rank predicts the single eligible GLOBALMV single-reference candidate
+  through the windowed warp (8-bit: new pipeline::predictGmWarpWindowQ8Raw,
+  with predictGmWarpWindowQ8 forwarding to it; HBD: predictGmWarpWindowHbd)
+  and runs the existing skip option / luma TX-depth 0/1 / lossless WHT
+  scoring on that prediction. InterRerankInput/InterHbdRerankInput gained
+  gmBorder/gmWmtype/gmWmmat[6]; evaluateCandidate8/evaluateHbdCandidate
+  restrict the gmBorder > 0 path to the GLOBALMV single-reference candidate
+  and keep the adapter path for every other caller. The driver's three
+  ROTZOOM re-rank sites (8-bit 4:4:4/4:2:2 pass-1, HBD 4:4:4/4:2:2, HBD
+  4:2:0/mono) pass ldpGmRotzoomWindowModel and keep the leaf GLOBALMV at the
+  tile-centre MV with the window model after the winner is copied;
+  restoration pass-2 re-emits tileDecisions with the chosen skip/tx. RED on
+  1d1d517: l19 P4-12s behavioral 40 assertions, 5 failed (skip 0 vs 1 for the
+  five 8-bit 4:4:4/4:2:2 and HBD 4:2:0/4:4:4/4:2:2 configs at qindex 255;
+  captured before the 8-bit lambda was switched to the qindex-derived value)
+  and oracle compile RED C2039 on the missing gm* members. GREEN: P4-12s 3
+  cases, 58 assertions; full l19 70/70, 186,860; l17 205/205, 167,885; l6 579/579, 1,499,098; l15
+  312/312, 31,611; CLI 79/79, 958,189; probe_ldp_gm_444.py 30 ALL_OK (rotated 8-bit 4:4:4
+  128x128 31,299 -> 28,421 B, 192x128 46,906 -> 42,503 B, 128x256 62,722 ->
+  56,506 B, restoration 31,352 -> 28,474 B; 4:2:2 31,297 -> 28,420 B, 46,903 ->
+  42,501 B, 62,719 -> 56,503 B, restoration 31,350 -> 28,472 B; rotated static
+  unchanged; the forced P4-12q output was 8,007 B because the skipped re-rank
+  suppressed TX-depth/skip options); probe_ldp_gm_hbd.py 42 ALL_OK (rotated
+  10-bit 4:2:0 50,620 -> 45,662 B, 12-bit 4:2:0 50,611 -> 45,658 B, 10-bit
+  4:2:0 restoration 50,696 -> 45,732 B, 12-bit 4:2:0 restoration 50,678 ->
+  45,711 B, mono 10-bit 31,392 -> 28,514 B, 4:4:4 108,461 -> 96,726 B, 4:2:2
+  70,233 -> 68,030 B, 4:4:4 restoration 108,580 -> 96,830 B, 4:2:2 restoration
+  70,326 -> 68,112 B, 4:4:4 3x2 162,651 -> 144,804 B, 4:2:2 2x4 140,836 ->
+  135,741 B, rotated static unchanged; both decoders match encoder recon);
+  probe_ldp_gm.py 22 ALL_OK; probe_ldp_gm_rest.py 5 ALL_OK; 16 legacy probes
+  ALL_OK; part-3 (936 cases, 501.0 s) and part-4 (1,392 cases, 748.0 s) 0
+  failures in isolated output dirs; Release CTest 25/25 in 283.17 s; Debug ASan
+  CTest 25/25 in 1117.64 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

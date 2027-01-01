@@ -343,6 +343,14 @@ struct InterHbdRerankInput {
     // records the cheaper depth in candHbdTxDepth. The HBD leaf emits the
     // chosen depth. The 4:4:4/4:2:2 HBD leaf stays depth 0.
     int txSearch;
+    // P4-12s: see InterRerankInput::gmBorder. When gmBorder > 0 only the
+    // GLOBALMV single-reference candidate is eligible and is predicted through
+    // the native 16-bit windowed warp on the real HBD planes, so skip and luma
+    // TX depth are decided on the real planes for ROTZOOM leaves too. Zero
+    // keeps the adapter prediction path.
+    int gmBorder;
+    int gmWmtype;
+    int gmWmmat[6];
 };
 
 struct InterHbdRerankResult {
@@ -430,6 +438,15 @@ struct InterRerankInput {
     // (four TX_32X32 TUs) beside depth 0 (one TX_64X64 TU) for the 8-bit
     // 4:4:4/4:2:2 low-delay P leaf, mirroring the HBD re-rank txSearch.
     int txSearch;
+    // P4-12s: ROTZOOM frame leaf scoring. When gmBorder > 0 only the
+    // GLOBALMV single-reference candidate is eligible and its prediction is
+    // the windowed warp (the frame ROTZOOM model in tile-window coordinates,
+    // passed as gmWmtype/gmWmmat, refs at the tile origin with gmBorder pixels
+    // of padding) on the real planes; skip and luma TX depth are then decided
+    // on the real planes. Zero keeps the translational adapter path.
+    int gmBorder;
+    int gmWmtype;
+    int gmWmmat[6];
 };
 
 struct InterRerankResult {

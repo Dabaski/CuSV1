@@ -43,6 +43,7 @@
 #include <coding_loop_helpers.h>
 
 #include "inter_grid_ctx.h"
+#include "gm_warp_window.h"
 #include "inter_rate_bridge.h"
 #include "global_me.h"
 
@@ -3088,6 +3089,20 @@ bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput&
     blk.block_mi.skip = 0;
     blk.block_mi.tx_depth = 0;
 
+    if (in.gmBorder > 0) {
+        // P4-12s: ROTZOOM leaf - only the GLOBALMV single-reference candidate
+        // is eligible; its prediction is the windowed warp on the real HBD
+        // planes (the same warp the emitter writes).
+        if (c.mode != 15 /* GLOBALMV */ || c.refFrame[0] != 1 /* LAST */ || c.refFrame[1] > 0)
+            return false;
+        if (!predictGmWarpWindowHbd(in.refY, in.refStrideY, in.refU, in.refStrideU, in.refV,
+                                    in.refStrideV, in.gmBorder, in.gmWmtype, in.gmWmmat,
+                                    in.chroma444, in.chroma422, in.bitDepth,
+                                    in.monochrome ? 1 : 0, predY, 64u, predU,
+                                    static_cast<std::uint32_t>(cw), predV,
+                                    static_cast<std::uint32_t>(cw)))
+            return false;
+    } else {
     // Real-subampling prediction through the wall: 4:2:0 (1,1), 4:2:2 (1,0) and
     // 4:4:4 (0,0). The destination planes are block-local uint16 buffers with
     // element strides 64 / cw.
@@ -3125,6 +3140,7 @@ bool evaluateHbdCandidate(const InterDecisionCand& c, const InterHbdRerankInput&
                          reinterpret_cast<std::uint8_t*>(predY), 64,
                          reinterpret_cast<std::uint8_t*>(predU), static_cast<std::uint32_t>(cw),
                          reinterpret_cast<std::uint8_t*>(predV), static_cast<std::uint32_t>(cw));
+    }
 
     // Distortion on the real uint16 planes: luma SSE on 64x64 plus both chroma
     // planes on their real geometry (cw x ch: 32x32 4:2:0, 32x64 4:2:2,
@@ -3496,6 +3512,19 @@ bool evaluateCandidate8(const InterDecisionCand& c, const InterRerankInput& in,
     blk.block_mi.skip = 0;
     blk.block_mi.tx_depth = 0;
 
+    if (in.gmBorder > 0) {
+        // P4-12s: ROTZOOM leaf - only the GLOBALMV single-reference candidate
+        // is eligible; its prediction is the windowed warp on the real 8-bit
+        // planes at the real chroma subsampling.
+        if (c.mode != 15 /* GLOBALMV */ || c.refFrame[0] != 1 /* LAST */ || c.refFrame[1] > 0)
+            return false;
+        if (!predictGmWarpWindowQ8Raw(in.refY, in.refStrideY, in.refU, in.refStrideU, in.refV,
+                                      in.refStrideV, in.gmBorder, in.gmWmtype, in.gmWmmat,
+                                      in.chroma444, in.chroma422, predY, 64u, predU,
+                                      static_cast<std::uint32_t>(cw), predV,
+                                      static_cast<std::uint32_t>(cw)))
+            return false;
+    } else {
     cl::InterPredictionArgs ia{};
     ia.blk = &blk;
     ia.bsize = entropy::BLOCK_64X64;
@@ -3529,6 +3558,7 @@ bool evaluateCandidate8(const InterDecisionCand& c, const InterRerankInput& in,
     in.interPredictionFn(ed, ia, nullptr, nullptr, nullptr, predY, 64, predU,
                          static_cast<std::uint32_t>(cw), predV,
                          static_cast<std::uint32_t>(cw));
+    }
 
     std::uint64_t sse = 0;
     for (int r = 0; r < 64; ++r) {

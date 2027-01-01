@@ -2470,7 +2470,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     std::uint32_t rerankChosenIndex = tr.chosenIndex;
                     std::uint64_t rerankChosenCost = tr.chosenCost;
                     std::uint64_t rerankChosenDist = tr.fullDist;
-                    if (gmBorder == 0 && tr.numCands > 0) {
+                    if (tr.numCands > 0) {
                         pipeline::InterRerankInput rrIn{};
                         rrIn.srcY = &srcYT.at(0, 0);
                         rrIn.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
@@ -2492,6 +2492,15 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         rrIn.interPredictionFn = &interPredictAdapter;
                         rrIn.skipSearch = 1;
                         rrIn.txSearch = 1;
+                        if (gmBorder > 0) {
+                            // P4-12s: ROTZOOM frame - score only the GLOBALMV
+                            // candidate, predicted through the windowed warp
+                            // on the real 4:4:4/4:2:2 planes, so skip/TX depth
+                            // are decided on the real planes.
+                            rrIn.gmBorder = gmBorder;
+                            rrIn.gmWmtype = (int)motion::amvp::ROTZOOM;
+                            ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, rrIn.gmWmmat);
+                        }
                         pipeline::InterRerankResult rr{};
                         const std::uint32_t chosen8 =
                             pipeline::chooseInterCandidate(tr, rrIn, &rr);
@@ -2516,6 +2525,23 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = rr.candSkip[chosen8];
                             blk.block_mi.tx_depth = rr.candTxDepth[chosen8];
+                            if (gmBorder > 0) {
+                                // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
+                                // tile-centre MV with the window model; only
+                                // skip/tx_depth come from the real-plane scan.
+                                int winWm[6];
+                                int mvx = 0, mvy = 0;
+                                ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                                ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                                blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                                blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                                for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                                blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                                blk.block_mi.mv[0][0] = mvx;
+                                blk.block_mi.mv[0][1] = mvy;
+                                blk.block_mi.mv[1][0] = 0;
+                                blk.block_mi.mv[1][1] = 0;
+                            }
                             rerankChosenIndex = chosen8;
                             rerankChosenCost = rr.chosenCost;
                             rerankChosenDist = rr.candSse[chosen8];
@@ -3837,7 +3863,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     std::uint32_t hbdChosenIndex = tr.chosenIndex;
                     std::uint64_t hbdChosenCost = tr.chosenCost;
                     std::uint64_t hbdChosenDist = tr.fullDist;
-                    if (gmBorder == 0 && tr.numCands > 0) {
+                    if (tr.numCands > 0) {
                         std::uint32_t hbdLambda0 = 0, hbdLambda1 = 0;
                         pipeline::interDecisionLambdas(baseQIdx, &hbdLambda0, &hbdLambda1);
                         (void)hbdLambda0;
@@ -3864,6 +3890,15 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         hrIn.interPredictionFn = &interPredictAdapter;
                         hrIn.skipSearch = 1;
                         hrIn.txSearch = 1;
+                        if (gmBorder > 0) {
+                            // P4-12s: ROTZOOM frame - score only the GLOBALMV
+                            // candidate, predicted through the native 16-bit
+                            // windowed warp on the real HBD planes, so skip/TX
+                            // depth are decided on the real planes.
+                            hrIn.gmBorder = gmBorder;
+                            hrIn.gmWmtype = (int)motion::amvp::ROTZOOM;
+                            ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, hrIn.gmWmmat);
+                        }
                         pipeline::InterHbdRerankResult hr{};
                         const std::uint32_t hbdChosen =
                             pipeline::chooseInterHbdCandidate(tr, hrIn, &hr);
@@ -3888,6 +3923,23 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             blk.drl_index = wc.drlIndex;
                             blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
                             blk.block_mi.tx_depth = hr.candHbdTxDepth[hbdChosen];
+                            if (gmBorder > 0) {
+                                // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
+                                // tile-centre MV with the window model; only
+                                // skip/tx_depth come from the real-plane scan.
+                                int winWm[6];
+                                int mvx = 0, mvy = 0;
+                                ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                                ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                                blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                                blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                                for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                                blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                                blk.block_mi.mv[0][0] = mvx;
+                                blk.block_mi.mv[0][1] = mvy;
+                                blk.block_mi.mv[1][0] = 0;
+                                blk.block_mi.mv[1][1] = 0;
+                            }
                             hbdChosenIndex = hbdChosen;
                             hbdChosenCost = hr.chosenCost;
                             hbdChosenDist = hr.candHbdSse[hbdChosen];
@@ -4076,7 +4128,7 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 // interPredictAdapter, measures real uint16 distortion and
                 // selects with full_lambda_md[1]. The winner replaces the
                 // mode/MV/predmv fields the HBD emitter encodes.
-                if (gmBorder == 0 && tr.numCands > 0) {
+                if (tr.numCands > 0) {
                     std::uint32_t hbdLambda0 = 0, hbdLambda1 = 0;
                     pipeline::interDecisionLambdas(baseQIdx, &hbdLambda0, &hbdLambda1);
                     (void)hbdLambda0;
@@ -4101,6 +4153,15 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     hrIn.interPredictionFn = &interPredictAdapter;
                     hrIn.skipSearch = 1;
                     hrIn.txSearch = 1;
+                    if (gmBorder > 0) {
+                        // P4-12s: ROTZOOM frame - score only the GLOBALMV
+                        // candidate, predicted through the native 16-bit
+                        // windowed warp on the real HBD planes, so skip/TX
+                        // depth are decided on the real planes.
+                        hrIn.gmBorder = gmBorder;
+                        hrIn.gmWmtype = (int)motion::amvp::ROTZOOM;
+                        ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, hrIn.gmWmmat);
+                    }
                     pipeline::InterHbdRerankResult hr{};
                     const std::uint32_t hbdChosen =
                         pipeline::chooseInterHbdCandidate(tr, hrIn, &hr);
@@ -4124,6 +4185,23 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         blk.drl_index = wc.drlIndex;
                         blk.block_mi.skip = hr.candHbdSkip[hbdChosen];
                         blk.block_mi.tx_depth = hr.candHbdTxDepth[hbdChosen];
+                        if (gmBorder > 0) {
+                            // P4-12s: keep the ROTZOOM leaf GLOBALMV at the
+                            // tile-centre MV with the window model; only
+                            // skip/tx_depth come from the real-plane scan.
+                            int winWm[6];
+                            int mvx = 0, mvy = 0;
+                            ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                            ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                            blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                            blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                            for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                            blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                            blk.block_mi.mv[0][0] = mvx;
+                            blk.block_mi.mv[0][1] = mvy;
+                            blk.block_mi.mv[1][0] = 0;
+                            blk.block_mi.mv[1][1] = 0;
+                        }
                         tileDecisions[(std::size_t)tileIndex] = blk;
                         if (tileIndex == 0 && result != nullptr) {
                             result->chosenIndex = hbdChosen;

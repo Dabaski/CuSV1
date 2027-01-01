@@ -26,6 +26,8 @@
 #include <pipeline.h>
 #include <bitstream.h>
 #include <inter_decision.h>
+#include <gm_warp_window.h>
+#include <rc_arith.h>
 #include <pixels.h>
 #include <forced_inter_driver.h>
 #include <transform.h>
@@ -3728,5 +3730,273 @@ TEST_CASE("P4-12r: HBD low-delay P carries a frame-level ROTZOOM model") {
         CHECK(d1.gmWmtype == 2);  // ROTZOOM
         CHECK(d1.mode == 15);     // GLOBALMV
         l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
+// P4-12s: ROTZOOM leaves run the real-plane skip / TX-depth decision. On a
+// ROTZOOM frame every leaf is coded GLOBALMV and predicted through the
+// windowed warp; P4-12q/P4-12r emitted the proxy's normalized skip=0 /
+// tx_depth=0 without scoring the real planes. The re-rank now predicts the
+// GLOBALMV leaf with the windowed warp on the real planes and decides skip
+// (and luma TX depth) there. At qindex 255 the warp-predicted residual of the
+// smooth rotated texture quantizes to zero, so the no-coefficient arm emits
+// skip=1; RED on 1d1d517: skip forced to 0 (0 vs 1) for every format.
+TEST_CASE("P4-12s: ROTZOOM leaves decide skip on the real planes") {
+    struct RotCfg { bool hbd; bool c444; bool c422; };
+    const RotCfg cfgs[5] = {{false, true, false}, {false, false, true}, {true, false, false},
+                            {true, true, false}, {true, false, true}};
+    const int W = 128, H = 128;
+    const double rad = 4.0 * 3.14159265358979323846 / 180.0;
+    const double cs = std::cos(rad), sn = std::sin(rad);
+    // Smooth bilinear blobs: strong feature corners for the GM estimator and
+    // a small interpolation error under the 4-degree rotation.
+    auto blobField = [](int w, int h, int bd, std::uint32_t seed) {
+        const int cells = 12;
+        std::vector<int> grid((std::size_t)cells * cells);
+        std::uint32_t s = seed;
+        const int maxv = (1 << bd) - 1;
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            grid[i] = (int)((s >> 8) % (std::uint32_t)(maxv + 1));
+        }
+        std::vector<std::uint16_t> out((std::size_t)w * h);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const double fx = (double)x * cells / w;
+                const double fy = (double)y * cells / h;
+                const int x0 = (int)fx, y0 = (int)fy;
+                const int x1 = std::min(cells - 1, x0 + 1), y1 = std::min(cells - 1, y0 + 1);
+                const double ax = fx - x0, ay = fy - y0;
+                const double v = (1 - ay) * ((1 - ax) * grid[(std::size_t)y0 * cells + x0] +
+                                             ax * grid[(std::size_t)y0 * cells + x1]) +
+                                 ay * ((1 - ax) * grid[(std::size_t)y1 * cells + x0] +
+                                       ax * grid[(std::size_t)y1 * cells + x1]);
+                out[(std::size_t)y * w + x] = (std::uint16_t)std::lround(v);
+            }
+        }
+        return out;
+    };
+    auto rotSample = [](const std::vector<std::uint16_t>& p, int w, int h, int rx, int ry) {
+        rx = std::max(0, std::min(w - 1, rx));
+        ry = std::max(0, std::min(h - 1, ry));
+        return p[(std::size_t)ry * w + rx];
+    };
+    for (int ci = 0; ci < 5; ++ci) {
+        const RotCfg& cfg = cfgs[ci];
+        const int bd = cfg.hbd ? 10 : 8;
+        const int cw = cfg.c444 ? W : W / 2;
+        const int ch = (cfg.c444 || cfg.c422) ? H : H / 2;
+        const std::vector<std::uint16_t> bY = blobField(W, H, bd, 9001u + (std::uint32_t)ci);
+        const std::vector<std::uint16_t> bU = blobField(cw, ch, bd, 19001u + (std::uint32_t)ci);
+        const std::vector<std::uint16_t> bV = blobField(cw, ch, bd, 29001u + (std::uint32_t)ci);
+        std::vector<std::uint16_t> f0Y((std::size_t)W * H), f1Y((std::size_t)W * H);
+        std::vector<std::uint16_t> f0U((std::size_t)cw * ch), f1U((std::size_t)cw * ch);
+        std::vector<std::uint16_t> f0V((std::size_t)cw * ch), f1V((std::size_t)cw * ch);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const double dx = x - W / 2.0, dy = y - H / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + W / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + H / 2.0);
+                f0Y[(std::size_t)y * W + x] = bY[(std::size_t)y * W + x];
+                f1Y[(std::size_t)y * W + x] = rotSample(bY, W, H, rx, ry);
+            }
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                const double dx = x - cw / 2.0, dy = y - ch / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + cw / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + ch / 2.0);
+                f0U[(std::size_t)y * cw + x] = bU[(std::size_t)y * cw + x];
+                f0V[(std::size_t)y * cw + x] = bV[(std::size_t)y * cw + x];
+                f1U[(std::size_t)y * cw + x] = rotSample(bU, cw, ch, rx, ry);
+                f1V[(std::size_t)y * cw + x] = rotSample(bV, cw, ch, rx, ry);
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, cfg.hbd, false, false, cfg.c444, cfg.c422, bd);
+        // The 8-bit leaf takes its full lambda from the qindex (the CLI/API
+        // lowDelayPFullLambda path); at qindex 255 the reference updateLambda
+        // is much larger than the q100 value, which is what lets the skip
+        // option win on the real planes.
+        l15_rc::PcsCarrier lambdaPcs{};
+        lambdaPcs.frameType = l15_rc::kInterFrame;
+        lambdaPcs.updateType = l15_rc::kSvtAv1LfUpdate;
+        lambdaPcs.temporalLayerIndex = 0;
+        lambdaPcs.hierarchicalLevels = 0;
+        lambdaPcs.baseQIdx = 255;
+        const std::uint32_t lambda255 = l15_rc::computeRdMult(
+            lambdaPcs, 255, 255, l15_rc::kEbEightBit, false, false);
+        CAPTURE(ci);
+        CAPTURE(cfg.hbd);
+        CAPTURE(cfg.c444);
+        CAPTURE(cfg.c422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        if (!cfg.hbd) {
+            pixels::Plane p0Y(W, H, 8), p0U(cw, ch, 8), p0V(cw, ch, 8);
+            pixels::Plane p1Y(W, H, 8), p1U(cw, ch, 8), p1V(cw, ch, 8);
+            pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    p0Y.at(x, y) = (std::uint8_t)f0Y[(std::size_t)y * W + x];
+                    p1Y.at(x, y) = (std::uint8_t)f1Y[(std::size_t)y * W + x];
+                }
+            for (int y = 0; y < ch; ++y)
+                for (int x = 0; x < cw; ++x) {
+                    p0U.at(x, y) = (std::uint8_t)f0U[(std::size_t)y * cw + x];
+                    p0V.at(x, y) = (std::uint8_t)f0V[(std::size_t)y * cw + x];
+                    p1U.at(x, y) = (std::uint8_t)f1U[(std::size_t)y * cw + x];
+                    p1V.at(x, y) = (std::uint8_t)f1V[(std::size_t)y * cw + x];
+                }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, p0Y, p0U, p0V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                        &d0, 255, lambda255, 30.0, W, H, 0) > 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                        enc, p1Y, p1U, p1V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                        &d1, 255, lambda255, 30.0, W, H, 0) > 0);
+        } else {
+            std::vector<std::uint16_t> recY((std::size_t)W * H, 0),
+                recU((std::size_t)cw * ch, 0), recV((std::size_t)cw * ch, 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, f0Y.data(), f0U.data(), f0V.data(), dst.data(),
+                        (std::uint32_t)dst.size(), recY.data(), recU.data(), recV.data(), &d0,
+                        255, 33847u, 30.0, W, H, 0) > 0);
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, f1Y.data(), f1U.data(), f1V.data(), dst.data(),
+                        (std::uint32_t)dst.size(), recY.data(), recU.data(), recV.data(), &d1,
+                        255, 33847u, 30.0, W, H, 0) > 0);
+        }
+        CHECK(d0.gmApplied == 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 2);  // ROTZOOM
+        CHECK(d1.mode == 15);     // GLOBALMV
+        CHECK(d1.skip == 1);      // real-plane no-coefficient arm, not forced 0
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}
+
+// P4-12s: the re-rank predicts a ROTZOOM GLOBALMV candidate with the windowed
+// warp on the real planes. The source here is built by the same windowed warp
+// from the reference tile, so a re-rank that (wrongly) predicted with the
+// translational adapter path would see a non-zero residual; the real-plane
+// decision then emits skip=1 with SSE 0 through the no-coefficient arm.
+TEST_CASE("P4-12s: HBD ROTZOOM re-rank predicts the GLOBALMV leaf with the windowed warp") {
+    const int B = 128;
+    std::vector<std::uint16_t> ref(64 * 64);
+    std::uint32_t s = 31337u;
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        ref[i] = (std::uint16_t)((s >> 22) & 0x3FF);
+    }
+    std::uint32_t stride = 0;
+    const std::vector<std::uint16_t> pad = makePaddedRef(ref, 64, 64, B, &stride);
+    const std::uint16_t* refTile = pad.data() + (std::size_t)B * stride + B;
+    const int wm[6] = {3 << 16, -2 << 16, 65536 + 420, 380, -380, 65536 + 420};
+    std::vector<std::uint16_t> src(64 * 64, 0);
+    REQUIRE(pipeline::predictGmWarpWindowHbd(refTile, stride, nullptr, 0, nullptr, 0, B, 2, wm, 0, 0,
+                                             10, 1 /* monochrome */, src.data(), 64u, nullptr, 0,
+                                             nullptr, 0));
+
+    pipeline::InterDecisionTrace tr{};
+    tr.numCands = 1;
+    tr.cands[0] = makeHbdCand(15 /* GLOBALMV */, 0, 0, 1000, 2000);
+    pipeline::InterHbdRerankInput in{};
+    in.srcY = src.data();
+    in.srcStrideY = 64;
+    in.refY = refTile;
+    in.refStrideY = stride;
+    in.fullLambdaHbd = kHbdTestLambda;
+    in.bitDepth = 10;
+    in.monochrome = true;
+    in.qindex = 100;
+    in.allowHighPrecisionMv = 1;
+    in.interPredictionFn = &l19_encoder::interPredictAdapter;
+    in.skipSearch = 1;
+    in.txSearch = 1;
+    in.gmBorder = B;
+    in.gmWmtype = 2;
+    for (int k = 0; k < 6; ++k) in.gmWmmat[k] = wm[k];
+    pipeline::InterHbdRerankResult rr{};
+    const std::uint32_t chosen = pipeline::chooseInterHbdCandidate(tr, in, &rr);
+    REQUIRE(chosen == 0u);
+    CHECK(rr.evaluated == 1u);
+    CHECK(rr.candHbdSse[0] == 0u);
+    CHECK(rr.candHbdSkip[0] == 1u);
+    CHECK(rr.candHbdTxDepth[0] == 0u);
+}
+
+TEST_CASE("P4-12s: 8-bit ROTZOOM re-rank predicts the GLOBALMV leaf with the windowed warp") {
+    const int B = 128;
+    for (int chroma444 : {1, 0}) {
+        const int cw = chroma444 ? 64 : 32;
+        const int ch = 64;
+        std::vector<std::uint8_t> refYv(64 * 64), refUv(cw * ch), refVv(cw * ch);
+        std::uint32_t s = 4711u;
+        for (std::size_t i = 0; i < refYv.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            refYv[i] = (std::uint8_t)(s >> 24);
+        }
+        for (std::size_t i = 0; i < refUv.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            refUv[i] = (std::uint8_t)(s >> 24);
+            s = s * 1664525u + 1013904223u;
+            refVv[i] = (std::uint8_t)(s >> 24);
+        }
+        pixels::Plane refYp(64, 64, B), refUp(cw, ch, B), refVp(cw, ch, B);
+        for (int y = -B; y < 64 + B; ++y)
+            for (int x = -B; x < 64 + B; ++x) {
+                const int cx = std::max(0, std::min(63, x));
+                const int cy = std::max(0, std::min(63, y));
+                refYp.at(x, y) = refYv[(std::size_t)cy * 64 + cx];
+            }
+        for (int y = -B; y < ch + B; ++y)
+            for (int x = -B; x < cw + B; ++x) {
+                const int cx = std::max(0, std::min(cw - 1, x));
+                const int cy = std::max(0, std::min(ch - 1, y));
+                refUp.at(x, y) = refUv[(std::size_t)cy * cw + cx];
+                refVp.at(x, y) = refVv[(std::size_t)cy * cw + cx];
+            }
+        const int wm[6] = {3 << 16, -2 << 16, 65536 + 420, 380, -380, 65536 + 420};
+        pixels::Plane sY(64, 64, 8), sU(cw, ch, 8), sV(cw, ch, 8);
+        REQUIRE(pipeline::predictGmWarpWindowQ8(refYp, refUp, refVp, B, 2, wm, chroma444,
+                                                chroma444 ? 0 : 1, sY, sU, sV));
+        std::uint32_t strideY = 0, strideC = 0;
+        const std::vector<std::uint8_t> padY = makeBytePaddedRef(refYv, 64, 64, B, &strideY);
+        const std::vector<std::uint8_t> padU = makeBytePaddedRef(refUv, cw, ch, B, &strideC);
+        const std::vector<std::uint8_t> padV = makeBytePaddedRef(refVv, cw, ch, B, &strideC);
+        pipeline::InterDecisionTrace tr{};
+        tr.numCands = 1;
+        tr.cands[0] = makeHbdCand(15 /* GLOBALMV */, 0, 0, 1000, 2000);
+        pipeline::InterRerankInput in{};
+        in.srcY = &sY.at(0, 0);
+        in.srcStrideY = static_cast<std::uint32_t>(sY.stride());
+        in.srcU = &sU.at(0, 0);
+        in.srcStrideU = static_cast<std::uint32_t>(sU.stride());
+        in.srcV = &sV.at(0, 0);
+        in.srcStrideV = static_cast<std::uint32_t>(sV.stride());
+        in.refY = padY.data() + (std::size_t)B * strideY + B;
+        in.refStrideY = strideY;
+        in.refU = padU.data() + (std::size_t)B * strideC + B;
+        in.refStrideU = strideC;
+        in.refV = padV.data() + (std::size_t)B * strideC + B;
+        in.refStrideV = strideC;
+        in.fullLambda = 33847u;
+        in.chroma444 = chroma444;
+        in.chroma422 = chroma444 ? 0 : 1;
+        in.qindex = 100;
+        in.allowHighPrecisionMv = 1;
+        in.interPredictionFn = &l19_encoder::interPredictAdapter;
+        in.skipSearch = 1;
+        in.txSearch = 1;
+        in.gmBorder = B;
+        in.gmWmtype = 2;
+        for (int k = 0; k < 6; ++k) in.gmWmmat[k] = wm[k];
+        pipeline::InterRerankResult rr{};
+        const std::uint32_t chosen = pipeline::chooseInterCandidate(tr, in, &rr);
+        CAPTURE(chroma444);
+        REQUIRE(chosen == 0u);
+        CHECK(rr.evaluated == 1u);
+        CHECK(rr.candSse[0] == 0u);
+        CHECK(rr.candSkip[0] == 1u);
+        CHECK(rr.candTxDepth[0] == 0u);
     }
 }

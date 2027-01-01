@@ -23,6 +23,20 @@ bool predictGmWarpWindowQ8(const pixels::Plane& refY, const pixels::Plane& refU,
                            pixels::Plane& reconY, pixels::Plane& reconU,
                            pixels::Plane& reconV);
 
+// P4-12s: raw-pointer form of the 8-bit windowed ROTZOOM leaf warp, used by
+// the real-plane re-rank (predictGmWarpWindowQ8 forwards to it). refY/refU/
+// refV are the tile-origin reference pointers (strides in bytes) with
+// gmBorder pixels of valid padding before/after the tile; reconY/U/V are the
+// tile-local reconstruction planes at their tile origin. Same window
+// geometry and model convention as predictGmWarpWindowQ8.
+bool predictGmWarpWindowQ8Raw(const std::uint8_t* refY, std::uint32_t refStrideY,
+                              const std::uint8_t* refU, std::uint32_t refStrideU,
+                              const std::uint8_t* refV, std::uint32_t refStrideV,
+                              int gmBorder, int wmtype, const int wmmat[6], int chroma444,
+                              int chroma422, std::uint8_t* reconY, std::uint32_t reconStrideY,
+                              std::uint8_t* reconU, std::uint32_t reconStrideU,
+                              std::uint8_t* reconV, std::uint32_t reconStrideV);
+
 // P4-12r: HBD (10/12-bit) twin of the windowed ROTZOOM leaf warp. refY/refU/
 // refV are the tile-origin uint16 reference pointers (strides in elements,
 // kF1Border = 128 px of padding available before/after the tile in every
