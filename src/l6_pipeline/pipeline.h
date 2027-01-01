@@ -531,7 +531,8 @@ void encodeFrameInterZeroMvChromaQ(
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
     const KeyframeRestorationState* rst = nullptr,
     const cl::ClBlk* searchedDecision = nullptr,
-    cl::InterPredictionFn interPredictionFn = nullptr);
+    cl::InterPredictionFn interPredictionFn = nullptr,
+    int gmBorder = 0);
 
 // Checkpoint 1: 10-bit (HBD) twin of encodeFrameInterZeroMvChromaQ for one
 // 64x64 tile at 4:4:4 / 4:2:2. Planes are contiguous uint16 samples: luma

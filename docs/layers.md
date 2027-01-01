@@ -8710,8 +8710,9 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   translational blocks read the same pixels), and the frame header
   carries the frame-coordinate ROTZOOM model (gmWmtype 2) with the
   identity reference model spelled out for the header delta (zeros
-  desynced it). AFFINE is not produced; 4:4:4/4:2:2 and HBD keep identity
-  for nontranslational estimates. RED on ae9db9f: l19 P4-12p (128x128
+  desynced it). AFFINE is not produced; 4:4:4/4:2:2 and HBD kept identity
+  for nontranslational estimates (P4-12q extends ROTZOOM to 8-bit
+  4:4:4/4:2:2). RED on ae9db9f: l19 P4-12p (128x128
   rotated 4 deg) gmApplied 0 vs 1, gmWmtype 0 vs 2, mode not 15; 7
   assertions, 3 failed. GREEN: focused 8 cases/107 assertions; full l19
   65/65, 186,753; l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79,
@@ -8726,6 +8727,36 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   part-4 (1,392 cases, 771.1 s) matrix reruns 0 failures in isolated
   output dirs. Full Release CTest 25/25 in 282.90 s; full Debug ASan
   CTest 25/25 in 1133.66 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- ROTZOOM global motion on the 8-bit 4:4:4/4:2:2 low-delay P leaf (P4-12q)
+  (2026-12-31): the 8-bit 4:4:4/4:2:2 leaf accepts the frame-level ROTZOOM
+  model; the 4:2:0 proxy decision keeps the TRANSLATION preset at the
+  tile-centre global MV and every leaf is emitted GLOBALMV with the window
+  model. The emission predicts through the warp on the real 4:4:4/4:2:2
+  planes via the new pipeline::predictGmWarpWindowQ8
+  (src/l6_pipeline/gm_warp_window.cpp/.h: l17 av1WarpPlane on Y/U/V with
+  the window base pointers, window model and real subsampling - 4:4:4
+  borders 128/128, 4:2:2 borders 64/128 - bypassing the 4:2:0-only adapter
+  warp arm); the 4:4:4/4:2:2 real-plane re-rank is skipped on ROTZOOM
+  frames (skip=0, tx_depth=0 emitted). The large EcFrameContext
+  frame-start snapshot and per-tile working contexts in both low-delay P
+  multi-tile paths moved to heap vectors after the extra locals tipped the
+  Release 1 MB stack (Debug ASan passed, Release l19 aborted with stack
+  overflow; the heap fix restored both and the 4:2:0/HBD probe bytes are
+  unchanged). RED on a20d41e: l19 P4-12q (128x128 rotated 4 deg, 4:4:4 and
+  4:2:2) gmApplied 0 vs 1, gmWmtype 0 vs 2, mode 16 vs 15; 14 assertions, 6
+  failed. GREEN: full l19 66/66, 186,767; l6 579/579, 1,499,098; l15
+  312/312, 31,611; CLI 79/79, 958,189; probe_ldp_gm_444.py 30 cases ALL_OK
+  (rotated 4:4:4 128x128 31,299 -> 8,007 B, 192x128 46,906 -> 11,973 B,
+  128x256 62,722 -> 15,915 B, restoration 31,352 -> 8,075 B; 4:2:2 128x128
+  31,297 -> 8,006 B, 192x128 46,903 -> 11,971 B, 128x256 62,719 -> 15,912 B,
+  restoration 31,350 -> 8,073 B; rotated static unchanged; all decode with
+  libdav1d and libaom to the encoder recon); probe_ldp_gm.py 22 cases
+  ALL_OK; probe_ldp_gm_rest.py 5 cases ALL_OK; probe_ldp_gm_hbd.py 30 cases
+  ALL_OK; fixed-qp probes ALL_OK; part-3 (936 cases, 503.3 s) and part-4
+  (1,392 cases, 753.7 s) matrix reruns 0 failures in isolated output dirs.
+  Full Release CTest 25/25 in 281.73 s; full Debug ASan CTest 25/25 in
+  1128.65 s; GATE unchanged; FATE PASS 32 / FAIL 0. HBD still keeps
+  identity for nontranslational estimates.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

@@ -3566,3 +3566,78 @@ TEST_CASE("P4-12o: translation GM on non-power-of-two tile grids (192x128, 3x2)"
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12q: ROTZOOM on the 8-bit 4:4:4/4:2:2 low-delay P leaf. The proxy
+// decision keeps its translation preset at the tile-centre global MV and the
+// leaf is emitted as GLOBALMV through the same windowed warp on the real
+// 4:4:4/4:2:2 planes (pipeline encodeFrameInterZeroMvChromaQ gmBorder: luma
+// and chroma reference windows at (128, 128) / 320x320 luma dims; chroma
+// window borders 128 px for 4:4:4 and 64x128 for 4:2:2). RED on a20d41e:
+// 4:4:4/4:2:2 rotated content kept identity GM (gmApplied 0, gmWmtype 0).
+TEST_CASE("P4-12q: 8-bit 4:4:4/4:2:2 low-delay P carries a frame-level ROTZOOM model") {
+    const int W = 128, H = 128;
+    const double kDeg = 4.0;
+    const double rad = kDeg * 3.14159265358979323846 / 180.0;
+    const double cs = std::cos(rad), sn = std::sin(rad);
+    std::vector<std::uint8_t> baseY((std::size_t)W * H);
+    std::uint32_t s = 5551212u;
+    for (std::size_t i = 0; i < baseY.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        baseY[i] = (std::uint8_t)(s >> 24);
+    }
+    auto rotSample = [](const std::vector<std::uint8_t>& p, int w, int h, int rx, int ry) {
+        rx = std::max(0, std::min(w - 1, rx));
+        ry = std::max(0, std::min(h - 1, ry));
+        return p[(std::size_t)ry * w + rx];
+    };
+    for (int kind = 0; kind < 2; ++kind) {
+        const bool is444 = (kind == 0);
+        const int cw = is444 ? W : W / 2;
+        const int ch = H;
+        std::vector<std::uint8_t> baseU((std::size_t)cw * ch), baseV((std::size_t)cw * ch);
+        for (std::size_t i = 0; i < baseU.size(); ++i) {
+            s = s * 1664525u + 1013904223u;
+            baseU[i] = (std::uint8_t)(s >> 24);
+            s = s * 1664525u + 1013904223u;
+            baseV[i] = (std::uint8_t)(s >> 24);
+        }
+        pixels::Plane p0Y(W, H, 8), p0U(cw, ch, 8), p0V(cw, ch, 8);
+        pixels::Plane p1Y(W, H, 8), p1U(cw, ch, 8), p1V(cw, ch, 8);
+        pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                p0Y.at(x, y) = baseY[(std::size_t)y * W + x];
+                const double dx = x - W / 2.0, dy = y - H / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + W / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + H / 2.0);
+                p1Y.at(x, y) = rotSample(baseY, W, H, rx, ry);
+            }
+        for (int y = 0; y < ch; ++y)
+            for (int x = 0; x < cw; ++x) {
+                p0U.at(x, y) = baseU[(std::size_t)y * cw + x];
+                p0V.at(x, y) = baseV[(std::size_t)y * cw + x];
+                const double dx = x - cw / 2.0, dy = y - ch / 2.0;
+                const int rx = (int)std::lround(cs * dx + sn * dy + cw / 2.0);
+                const int ry = (int)std::lround(-sn * dx + cs * dy + ch / 2.0);
+                p1U.at(x, y) = rotSample(baseU, cw, ch, rx, ry);
+                p1V.at(x, y) = rotSample(baseV, cw, ch, rx, ry);
+            }
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, false, false, false, false, is444, !is444, 8);
+        CAPTURE(kind);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        l19_encoder::F1FrameDecision d0{}, d1{};
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, p0Y, p0U, p0V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, p1Y, p1U, p1V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+        CHECK(d0.gmApplied == 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 2);  // ROTZOOM
+        CHECK(d1.mode == 15);     // GLOBALMV
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

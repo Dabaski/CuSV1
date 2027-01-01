@@ -1,4 +1,5 @@
 #include "pipeline.h"
+#include "gm_warp_window.h"
 
 #include <analysis.h>
 #include <cassert>
@@ -5368,7 +5369,7 @@ bool predictInterSearchedChroma(
     std::uint8_t* reconY, std::uint32_t reconStrideY,
     std::uint8_t* reconU, std::uint32_t reconStrideU,
     std::uint8_t* reconV, std::uint32_t reconStrideV,
-    int chroma444, int chroma422, int bitDepth, int is16bit) {
+    int chroma444, int chroma422, int bitDepth, int is16bit, int gmBorder = 0) {
     if (fn == nullptr) return false;
     cl::ClEdCtx ed{};
     ed.bsize = entropy::BLOCK_64X64;
@@ -5386,30 +5387,42 @@ bool predictInterSearchedChroma(
     ia.blk = &blk;
     ia.bsize = entropy::BLOCK_64X64;
     ia.shape = 0;
-    ia.blk_org_x = 0;
-    ia.blk_org_y = 0;
+    // P4-12q: GM warp window for the 4:4:4/4:2:2 leaf (8-bit only). The caller
+    // passes the tile-origin plane pointers; the reference window starts
+    // gmBorder luma pixels before the tile, with chroma borders scaled by the
+    // real subsampling (4:4:4 128/128, 4:2:2 64/128, 4:2:0 64/64). The block
+    // origin inside the window is gmBorder, frame dims are 64 + 2*gmBorder,
+    // and the destination origin stays (0, 0) at the caller's recon planes.
+    const std::uint32_t gmB = (gmBorder > 0) ? static_cast<std::uint32_t>(gmBorder) : 0u;
+    const int ssXW = chroma444 ? 0 : 1;
+    const int ssYW = (chroma444 || chroma422) ? 0 : 1;
+    ia.blk_org_x = gmB;
+    ia.blk_org_y = gmB;
     ia.component_mask = cl::kPictureBufferDescFullMask;
     ia.encoder_bit_depth = static_cast<std::uint8_t>(bitDepth);
     ia.is_16bit = static_cast<std::uint8_t>(is16bit ? 1 : 0);
-    ia.ref_pic_l0 = refY;
+    ia.ref_pic_l0 = (gmB > 0) ? refY - gmB - gmB * refStrideY : refY;
     ia.ref_l0_stride = refStrideY;
     ia.ref_pic_l1 = nullptr;
     ia.ref_l1_stride = 0;
-    ia.ref_pic_u = refU;
+    ia.ref_pic_u = (gmB > 0) ? refU - (gmB >> ssXW) - (gmB >> ssYW) * refStrideU : refU;
     ia.ref_u_stride = refStrideU;
-    ia.ref_pic_v = refV;
+    ia.ref_pic_v = (gmB > 0) ? refV - (gmB >> ssXW) - (gmB >> ssYW) * refStrideV : refV;
     ia.ref_v_stride = refStrideV;
     ia.ref_pic_u1 = nullptr;
     ia.ref_u1_stride = 0;
     ia.ref_pic_v1 = nullptr;
     ia.ref_v1_stride = 0;
-    ia.frame_width = 64;
-    ia.frame_height = 64;
+    ia.frame_width = static_cast<std::uint16_t>(64 + 2 * gmB);
+    ia.frame_height = static_cast<std::uint16_t>(64 + 2 * gmB);
     ia.super_block_size = 64;
-    ia.mb_to_left_edge = 0;
-    ia.mb_to_right_edge = 0;
-    ia.mb_to_top_edge = 0;
-    ia.mb_to_bottom_edge = 0;
+    ia.mb_to_left_edge = -(std::int32_t)gmB * 8;
+    ia.mb_to_right_edge = (std::int32_t)gmB * 8;
+    ia.mb_to_top_edge = -(std::int32_t)gmB * 8;
+    ia.mb_to_bottom_edge = (std::int32_t)gmB * 8;
+    ia.dst_origin_x = 0;
+    ia.dst_origin_y = 0;
+    ia.dst_origin_set = (gmB > 0) ? 1 : 0;
     ia.subsampling_x = static_cast<std::uint8_t>(chroma444 ? 0 : 1);
     ia.subsampling_y = static_cast<std::uint8_t>((chroma444 || chroma422) ? 0 : 1);
     fn(ed, ia, nullptr, nullptr, nullptr, reconY, reconStrideY, reconU, reconStrideU, reconV,
@@ -5429,7 +5442,7 @@ void encodeFrameInterZeroMvChromaQ(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, int chroma444, int chroma422,
     const KeyframeRestorationState* rst, const cl::ClBlk* searchedDecision,
-    cl::InterPredictionFn interPredictionFn) {
+    cl::InterPredictionFn interPredictionFn, int gmBorder) {
     if (w == nullptr || fc == nullptr) return;
     if (srcY.width() != 64 || srcY.height() != 64) return;
     const int cw = chroma444 ? 64 : 32;
@@ -5462,15 +5475,26 @@ void encodeFrameInterZeroMvChromaQ(
     const int txDepth =
         (!skip && qindex != 0 && searched && searchedDecision->block_mi.tx_depth == 1) ? 1 : 0;
     if (searched) {
-        if (!predictInterSearchedChroma(
+        bool predOk;
+        if (gmBorder > 0 && (chroma444 || chroma422)) {
+            // P4-12q: ROTZOOM GLOBALMV leaf on the real 4:4:4/4:2:2 planes:
+            // windowed warp on Y/U/V with the leaf's window model.
+            predOk = predictGmWarpWindowQ8(refY, refU, refV, gmBorder,
+                                           (int)searchedDecision->wm[0].wmtype,
+                                           searchedDecision->wm[0].wmmat, chroma444, chroma422,
+                                           reconY, reconU, reconV);
+        } else {
+            predOk = predictInterSearchedChroma(
                 *searchedDecision, interPredictionFn, &refY.at(0, 0),
                 static_cast<std::uint32_t>(refY.stride()), &refU.at(0, 0),
                 static_cast<std::uint32_t>(refU.stride()), &refV.at(0, 0),
                 static_cast<std::uint32_t>(refV.stride()), &reconY.at(0, 0),
                 static_cast<std::uint32_t>(reconY.stride()), &reconU.at(0, 0),
                 static_cast<std::uint32_t>(reconU.stride()), &reconV.at(0, 0),
-                static_cast<std::uint32_t>(reconV.stride()), chroma444, chroma422, 8, 0))
-            return;
+                static_cast<std::uint32_t>(reconV.stride()), chroma444, chroma422, 8, 0,
+                gmBorder);
+        }
+        if (!predOk) return;
     } else {
         // Zero-MV single-reference LAST prediction: the reference tile is copied
         // into the reconstruction planes; the residual then adds the source.

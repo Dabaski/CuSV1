@@ -2143,7 +2143,13 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     pipeline::pd::RpsHeaderState hs{};
     pipeline::pd::rpsHeaderState(pcs, &hs, 1);
 
-    entropy::EcFrameContext frameBase = enc->cdf;
+    // P4-12q: the frame-start CDF snapshot and the per-tile working context
+    // are large (EcFrameContext holds every CDF family). Keep both on the heap
+    // so the Release 1 MB stack keeps room for the windowed ROTZOOM emission
+    // chain; the decoded/emitted behaviour is unchanged.
+    std::vector<entropy::EcFrameContext> frameBaseStore(1);
+    frameBaseStore[0] = enc->cdf;
+    entropy::EcFrameContext& frameBase = frameBaseStore[0];
     const std::vector<std::uint8_t> baseInter = pipeline::interCdfSnapshot();
     std::vector<std::uint8_t> lastTileInter;
     std::vector<pipeline::cl::ClBlk> tileDecisions((std::size_t)tileCount);
@@ -2241,7 +2247,6 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 gmWmtype = 1;
                 for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
             } else if (gr.applied && gr.field.wmtype == 2 /* ROTZOOM */ &&
-                       !(enc->chroma444 || enc->chroma422) &&
                        ldpGmRotzoomFits(gr.field.wmmat, W, H)) {
                 gmWmtype = 2;
                 for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
@@ -2291,7 +2296,8 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 }
             entropy::AomWriter wTile{};
             wTile.ec.buf = enc->tileBuf.data();
-            entropy::EcFrameContext fcTile{};
+            std::vector<entropy::EcFrameContext> fcTileStore(1);
+            entropy::EcFrameContext& fcTile = fcTileStore[0];
             if (!keyframe) fcTile = frameBase;
             if (keyframe) {
                 if (enc->monochrome) {
@@ -2416,8 +2422,15 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     // P4-12m: the frame-level TRANSLATION model preset for the
                     // 4:4:4/4:2:2 proxy decision (and its real-plane re-rank).
                     if (gmWmtype != 0) {
-                        in.gmPresetWmtype = gmWmtype;
-                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        if (gmBorder > 0) {
+                            // P4-12q: ROTZOOM - the proxy decision's translation
+                            // preset at the tile-centre global MV.
+                            in.gmPresetWmtype = 1;
+                            ldpGmRotzoomPreset(gmWmmat, px, py, in.gmPresetWmmat);
+                        } else {
+                            in.gmPresetWmtype = gmWmtype;
+                            for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        }
                     }
                     pipeline::cl::ClBlk blk{};
                     pipeline::InterDecisionTrace tr{};
@@ -2427,6 +2440,25 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     // TX-depth decision below sets blk.block_mi.skip/tx_depth.
                     blk.block_mi.skip = 0;
                     blk.block_mi.tx_depth = 0;
+                    if (gmBorder > 0) {
+                        // P4-12q: ROTZOOM frame - every leaf is coded GLOBALMV
+                        // and emitted through the windowed warp on the real
+                        // 4:4:4/4:2:2 planes; the proxy decision's candidate
+                        // trace is not re-ranked (the warp cost is not modelled
+                        // in the 4:2:0 proxy; skip=0 / tx_depth=0 are emitted).
+                        int winWm[6];
+                        int mvx = 0, mvy = 0;
+                        ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                        ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                        blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                        blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                        for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                        blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                        blk.block_mi.mv[0][0] = mvx;
+                        blk.block_mi.mv[0][1] = mvy;
+                        blk.block_mi.mv[1][0] = 0;
+                        blk.block_mi.mv[1][1] = 0;
+                    }
                     // Real 8-bit re-rank (steering item 3): the proxy decision
                     // supplies the candidate trace; every simple single-reference
                     // candidate is re-evaluated on the real 4:4:4/4:2:2 planes
@@ -2438,7 +2470,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     std::uint32_t rerankChosenIndex = tr.chosenIndex;
                     std::uint64_t rerankChosenCost = tr.chosenCost;
                     std::uint64_t rerankChosenDist = tr.fullDist;
-                    if (tr.numCands > 0) {
+                    if (gmBorder == 0 && tr.numCands > 0) {
                         pipeline::InterRerankInput rrIn{};
                         rrIn.srcY = &srcYT.at(0, 0);
                         rrIn.srcStrideY = static_cast<std::uint32_t>(srcYT.stride());
@@ -2494,7 +2526,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                         enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, &blk,
-                        &interPredictAdapter);
+                        &interPredictAdapter, gmBorder);
                     tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
                         result->chosenIndex = rerankChosenIndex;
@@ -2756,7 +2788,8 @@ entUnits[p].data()
                     }
                 entropy::AomWriter wTile{};
                 wTile.ec.buf = enc->tileBuf.data();
-                entropy::EcFrameContext fcTile{};
+                std::vector<entropy::EcFrameContext> fcTileStore(1);
+                entropy::EcFrameContext& fcTile = fcTileStore[0];
                 if (!keyframe) fcTile = frameBase;
                 entropy::RestorationRunningRefs tileRefs{};
                 entropy::resetLoopRestoration(&tileRefs);
@@ -2840,7 +2873,7 @@ entUnits[p].data()
                             coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU,
                             eobsV, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                             enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, &rstTile, &blk,
-                            &interPredictAdapter);
+                            &interPredictAdapter, gmBorder);
                     } else {
                     pipeline::InterDecisionInput in{};
                     in.srcY = &srcYT.at(0, 0);
@@ -3540,7 +3573,11 @@ std::uint32_t lowDelayPEncodeFrame10(
     pipeline::pd::RpsHeaderState hs{};
     pipeline::pd::rpsHeaderState(pcs, &hs, 1);
 
-    const entropy::EcFrameContext frameBase = enc->cdf;
+    // P4-12q: heap frame-start CDF snapshot and per-tile working contexts
+    // (same Release-stack reason as lowDelayPEncodeMultiTile).
+    std::vector<entropy::EcFrameContext> frameBaseStore(1);
+    frameBaseStore[0] = enc->cdf;
+    const entropy::EcFrameContext& frameBase = frameBaseStore[0];
     const std::vector<std::uint8_t> baseInter = pipeline::interCdfSnapshot();
     std::vector<std::uint8_t> lastTileInter;
     l10_filters::restoration::RestorationInfo frameRsi[3]{};
@@ -3578,7 +3615,8 @@ std::uint32_t lowDelayPEncodeFrame10(
             }
             entropy::AomWriter wTile{};
             wTile.ec.buf = enc->tileBuf.data();
-            entropy::EcFrameContext fcTile{};
+            std::vector<entropy::EcFrameContext> fcTileStore(1);
+            entropy::EcFrameContext& fcTile = fcTileStore[0];
             if (!keyframe) fcTile = frameBase;
             if (keyframe) {
                 entropy::DcSignLevelCoeffNaWide naWY, naWU, naWV;
@@ -4244,7 +4282,8 @@ frameRsi[p].restorationUnitSize : 64;
                 }
                 entropy::AomWriter wTile{};
                 wTile.ec.buf = enc->tileBuf.data();
-                entropy::EcFrameContext fcTile{};
+                std::vector<entropy::EcFrameContext> fcTileStore(1);
+                entropy::EcFrameContext& fcTile = fcTileStore[0];
                 if (!keyframe) fcTile = frameBase;
                 entropy::RestorationRunningRefs tileRefs{};
                 entropy::resetLoopRestoration(&tileRefs);
