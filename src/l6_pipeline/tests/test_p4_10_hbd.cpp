@@ -6,6 +6,7 @@
 // -pix_fmt yuv420p10le) is the independent arbiter that decoded == recon.
 #include <doctest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -89,6 +90,161 @@ std::vector<std::uint8_t> leBytes(const std::vector<std::uint16_t>& y,
         b.push_back((std::uint8_t)(s >> 8));
     }
     return b;
+}
+
+// P3-7b: HBD keyframe intra TXT test runs. A single 16x16 leaf (4:2:0) or a
+// single 8x8 leaf (mono) keeps the read-back oracle compact while exercising
+// the full partition chain and the luma tx-type symbol.
+struct TxtRun {
+    int W = 0, H = 0, cw = 0, ch = 0;
+    bool mono = false;
+    std::vector<std::uint16_t> recY, recU, recV;
+    std::vector<std::uint8_t> tile;
+    entropy::EcFrameContext fc{};
+};
+
+TxtRun runTxt(int W, int H, bool mono, const std::vector<std::uint16_t>& y,
+              const std::vector<std::uint16_t>& u, const std::vector<std::uint16_t>& v,
+              int qindex) {
+    TxtRun r;
+    r.W = W;
+    r.H = H;
+    r.mono = mono;
+    r.cw = mono ? 0 : W / 2;
+    r.ch = mono ? 0 : H / 2;
+    r.recY.assign((std::size_t)W * H, 0);
+    if (!mono) {
+        r.recU.assign((std::size_t)r.cw * r.ch, 0);
+        r.recV.assign((std::size_t)r.cw * r.ch, 0);
+    }
+    r.tile.assign((std::size_t)W * H * 8 + 65536, 0);
+    entropy::AomWriter w{};
+    entropy::EcFrameContext fc{};
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    w.ec.buf = r.tile.data();
+    pipeline::encodeFrameKeyframeGridHbd10Q(
+        y.data(), r.recY.data(), mono ? nullptr : u.data(), mono ? nullptr : v.data(),
+        mono ? nullptr : r.recU.data(), mono ? nullptr : r.recV.data(), W, H, qindex, &w, &fc,
+        &naY, &naU, &naV, mono ? 1 : 0, nullptr, 0, 0, 10);
+    r.tile.resize((std::size_t)w.pos);
+    r.fc = fc;
+    return r;
+}
+
+entropy::TxType readTxtTile16x16(const TxtRun& r) {
+    entropy::AomReader rd{};
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    REQUIRE(entropy::odEcReaderInit(&rd, r.tile.data(), (int)r.tile.size()) == 0);
+    rd.allow_update_cdf = 1;
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    std::int16_t scan16[256], scan8[64];
+    transforms::defaultScan16x16(scan16);
+    transforms::defaultScan8x8(scan8);
+    std::uint8_t pAbove[1024], pLeft[1024];
+    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    // Forced tree 64 -> 32 -> 16 at the origin: two symbol-less SPLITs, then a
+    // full NONE at BLOCK_16X16.
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_64X64, 0, 0, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_SPLIT);
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_32X32, 0, 0, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_SPLIT);
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_16X16, 1, 1, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_NONE);
+    CHECK(entropy::readSkip(&rd, &fcR, 0) == 0);
+    int topCtx = 0, leftCtx = 0, angle = 0;
+    entropy::getKfYModeCtx(0, static_cast<int>(entropy::DC_PRED), 0,
+                           static_cast<int>(entropy::DC_PRED), &topCtx, &leftCtx);
+    CHECK(entropy::readKfLumaMode(&rd, &fcR, entropy::BLOCK_16X16, topCtx, leftCtx, &angle) ==
+          entropy::DC_PRED);
+    CHECK(angle == 0);
+    CHECK(entropy::readUvMode(&rd, &fcR, 1, entropy::DC_PRED) == entropy::UV_DC_PRED);
+    CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
+                                      static_cast<std::uint32_t>(entropy::DC_PRED)) == 1);
+    CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[entropy::BLOCK_16X16], 2) == 0);
+    entropy::TxType tt = entropy::DCT_DCT;
+    std::int32_t rl[1024] = {0};
+    (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
+                                   entropy::BLOCK_16X16, 0, 0, 1, entropy::DC_PRED,
+                                   entropy::COMPONENT_LUMA, 100, &tt, 0, r.W / 4, r.H / 4);
+    // 4:2:0 chroma at a 16x16 leaf: TX_8X8 BLOCK_8X8 U then V at (0,0).
+    for (int comp = 0; comp < 2; ++comp) {
+        std::int32_t rc[1024] = {0};
+        (void)entropy::readBlockCoeffs(&rd, &fcR, comp ? &naV : &naU, rc, scan8,
+                                       entropy::TX_8X8, entropy::BLOCK_8X8, 0, 0, 1,
+                                       entropy::DC_PRED, entropy::COMPONENT_CHROMA, 100,
+                                       nullptr, 0, r.cw / 4, r.ch / 4);
+    }
+    CHECK(entropy::ecFrameCdfsEqual(&r.fc, &fcR) == 1);
+    const int tell = entropy::odEcDecTell(&rd.ec);
+    CHECK(tell <= (int)r.tile.size() * 8);
+    CHECK(tell >= (int)r.tile.size() * 8 - 64);
+    return tt;
+}
+
+entropy::TxType readTxtTile8x8Mono(const TxtRun& r) {
+    entropy::AomReader rd{};
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    REQUIRE(entropy::odEcReaderInit(&rd, r.tile.data(), (int)r.tile.size()) == 0);
+    rd.allow_update_cdf = 1;
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    std::int16_t scan8[64];
+    transforms::defaultScan8x8(scan8);
+    std::uint8_t pAbove[1024], pLeft[1024];
+    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    // Forced tree 64 -> 32 -> 16 -> 8 at the origin: three symbol-less SPLITs,
+    // then a full NONE at BLOCK_8X8.
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_64X64, 0, 0, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_SPLIT);
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_32X32, 0, 0, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_SPLIT);
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_16X16, 0, 0, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_SPLIT);
+    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_8X8, 1, 1, pAbove[0], pLeft[0]) ==
+          entropy::PARTITION_NONE);
+    CHECK(entropy::readSkip(&rd, &fcR, 0) == 0);
+    int topCtx = 0, leftCtx = 0, angle = 0;
+    entropy::getKfYModeCtx(0, static_cast<int>(entropy::DC_PRED), 0,
+                           static_cast<int>(entropy::DC_PRED), &topCtx, &leftCtx);
+    CHECK(entropy::readKfLumaMode(&rd, &fcR, entropy::BLOCK_8X8, topCtx, leftCtx, &angle) ==
+          entropy::DC_PRED);
+    CHECK(angle == 0);
+    CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
+                                      static_cast<std::uint32_t>(entropy::DC_PRED)) == 1);
+    CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[entropy::BLOCK_8X8], 2) == 0);
+    entropy::TxType tt = entropy::DCT_DCT;
+    std::int32_t rl[1024] = {0};
+    (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
+                                   entropy::BLOCK_8X8, 0, 0, 1, entropy::DC_PRED,
+                                   entropy::COMPONENT_LUMA, 100, &tt, 0, r.W / 4, r.H / 4);
+    CHECK(entropy::ecFrameCdfsEqual(&r.fc, &fcR) == 1);
+    const int tell = entropy::odEcDecTell(&rd.ec);
+    CHECK(tell <= (int)r.tile.size() * 8);
+    CHECK(tell >= (int)r.tile.size() * 8 - 64);
+    return tt;
+}
+
+void fillCosineBump10(std::vector<std::uint16_t>& y, int W, int px, int py, int B) {
+    const double kPi = 3.14159265358979323846;
+    for (int r = 0; r < B; ++r) {
+        for (int c = 0; c < B; ++c) {
+            const double v =
+                512.0 + 240.0 * std::cos(kPi * (c + 0.5) / B) * std::cos(kPi * (r + 0.5) / B);
+            y[(std::size_t)(py + r) * W + px + c] = static_cast<std::uint16_t>(std::lround(v));
+        }
+    }
 }
 
 }  // namespace
@@ -244,4 +400,60 @@ TEST_CASE("P4-10: 10-bit lossless keyframe walk reconstructs exactly") {
             CHECK_EQ((int)rv[i], (int)v[i]);
         }
     }
+}
+
+TEST_CASE("P3-7b: HBD keyframe 16x16 leaf luma runs intra TXT and selects IDTX for a corner impulse") {
+    std::vector<std::uint16_t> y(16 * 16, 512);
+    y[0] = 992;  // +480 impulse at the leaf origin
+    std::vector<std::uint16_t> u(8 * 8), v(8 * 8);
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) {
+            u[r * 8 + c] = (std::uint16_t)((c * 13 + r * 5 + 200) & 1023);
+            v[r * 8 + c] = (std::uint16_t)(1023 - u[r * 8 + c]);
+        }
+    TxtRun r = runTxt(16, 16, false, y, u, v, 100);
+    REQUIRE(r.tile.size() > 0u);
+    CHECK(readTxtTile16x16(r) == entropy::IDTX);
+    CHECK(r.recY[0] > 900);
+    CHECK(r.recY[0] != 512);
+}
+
+TEST_CASE("P3-7b: HBD keyframe 16x16 leaf luma keeps DCT_DCT on a smooth cosine residual") {
+    std::vector<std::uint16_t> y(16 * 16, 512);
+    fillCosineBump10(y, 16, 0, 0, 16);
+    std::vector<std::uint16_t> u(8 * 8), v(8 * 8);
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) {
+            u[r * 8 + c] = (std::uint16_t)((c * 13 + r * 5 + 200) & 1023);
+            v[r * 8 + c] = (std::uint16_t)(1023 - u[r * 8 + c]);
+        }
+    TxtRun r = runTxt(16, 16, false, y, u, v, 100);
+    REQUIRE(r.tile.size() > 0u);
+    CHECK(readTxtTile16x16(r) == entropy::DCT_DCT);
+    int diff = 0;
+    for (std::uint16_t s : r.recY) diff += (s != 512) ? 1 : 0;
+    CHECK(diff > 0);
+}
+
+TEST_CASE("P3-7b: HBD keyframe 8x8 leaf luma runs intra TXT and selects IDTX for a corner impulse") {
+    std::vector<std::uint16_t> y(8 * 8, 512);
+    y[0] = 992;  // +480 impulse at the leaf origin
+    const std::vector<std::uint16_t> empty;
+    TxtRun r = runTxt(8, 8, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    CHECK(readTxtTile8x8Mono(r) == entropy::IDTX);
+    CHECK(r.recY[0] > 900);
+    CHECK(r.recY[0] != 512);
+}
+
+TEST_CASE("P3-7b: HBD keyframe 8x8 leaf luma keeps DCT_DCT on a smooth cosine residual") {
+    std::vector<std::uint16_t> y(8 * 8, 512);
+    fillCosineBump10(y, 8, 0, 0, 8);
+    const std::vector<std::uint16_t> empty;
+    TxtRun r = runTxt(8, 8, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    CHECK(readTxtTile8x8Mono(r) == entropy::DCT_DCT);
+    int diff = 0;
+    for (std::uint16_t s : r.recY) diff += (s != 512) ? 1 : 0;
+    CHECK(diff > 0);
 }

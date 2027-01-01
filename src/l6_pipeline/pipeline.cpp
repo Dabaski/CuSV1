@@ -468,6 +468,29 @@ std::uint32_t rdliteLambda(std::int32_t qindex) {
                                   false, false);
 }
 
+// P3-7b: the HBD keyframe full lambda, av1_lambda_assign_md full_lambda_md[1]
+// (md_process.c:730-765): compute_rd_mult at EB_TEN_BIT for the KEY_FRAME
+// update type (the 10-bit rd_frame_type_factor row and qtx table), then *16
+// for the HBD MD convention. Allintra ENC_MR has lambda_weight 0 (tune 0) and
+// lambda_scale_factor[KF] 128; temporal_layer_index is 0 so the stats-based
+// modulation does not scale it. This is the lambda tx_type_search selects for
+// SVT_EFFECTIVE_HBD_MD.
+static std::uint32_t keyframeHbdLambda(std::int32_t qindex) {
+    const int q = qindex < 0 ? 0 : (qindex > 255 ? 255 : qindex);
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = l15_rc::kKeyFrame;
+    pcs.updateType = l15_rc::kSvtAv1KfUpdate;
+    pcs.temporalLayerIndex = 0;
+    pcs.hierarchicalLevels = 0;
+    pcs.baseQIdx = static_cast<std::uint8_t>(q);
+    pcs.deltaQPresent = false;
+    pcs.r0DeltaQpMd = false;
+    return l15_rc::computeRdMult(pcs, static_cast<std::uint8_t>(q),
+                                  static_cast<std::uint8_t>(q), l15_rc::kEbTenBit,
+                                  false, false) *
+           16u;
+}
+
 ModeDecision decideBlockMode4x4(const std::uint8_t* src, const std::uint8_t* aboveRef, int nTopPx,
                                 int nTopRightPx, const std::uint8_t* leftRef, int nLeftPx,
                                 int nBottomLeftPx, std::uint8_t aboveLeft,
@@ -2948,6 +2971,172 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
     return bestType;
 }
 
+// P3-7b: HBD keyframe intra TXT. Same reference controls as P3-7a (allintra
+// ENC_MR txt_level 2, DTT4_IDTX set and group order, rate gate 250, fixed 20%
+// intra SATD early exit, non-DCT eob 0 rejected, early distortion prune,
+// strict RDCOST), but on the high-bit-depth chain: highbdFwdTxfmHb with the
+// chosen tx type, quantizeFpHb, invTxfm2dAddHb for the HBD reconstruction SSE
+// (<< 4), and the HBD full lambda full_lambda_md[1] (the 10-bit KEY_FRAME RD
+// multiplier times 16; see keyframeHbdLambda). The rate tables are the same
+// frame-start default keyframe tables, and the reference TX_8X8 reduced
+// DTT4_IDTX rate row is still 0.
+template <int B>
+void intraTxtTransformHb(std::int16_t* residual, std::int32_t* coeff,
+                         std::int32_t* qc, std::int32_t* dq, std::uint16_t* eob,
+                         const transforms::QuantTables& qt, const std::int16_t* scan,
+                         transforms::TxType tt, int bd) {
+    transforms::TxfmParamHb tp{};
+    tp.txType = tt;
+    tp.txSize = (B == 16) ? transforms::TxSize::TX_16X16 : transforms::TxSize::TX_8X8;
+    tp.lossless = 0;
+    tp.bd = bd;
+    tp.isHbd = 1;
+    tp.eob = 0;
+    transforms::highbdFwdTxfmHb(residual, coeff, B, tp);
+    transforms::quantizeFpHb(coeff, qt, scan, B * B, 0, qc, dq, eob);
+}
+
+template <int B>
+std::uint64_t intraTxtReconHb(const std::int32_t* dq, const std::uint16_t* pred,
+                              const std::uint16_t* srcY, int srcStride, int px, int py,
+                              transforms::TxType tt, int bd) {
+    constexpr int N = B * B;
+    std::uint16_t blk[256] = {0};
+    for (int i = 0; i < N; ++i) blk[i] = pred[i];
+    transforms::invTxfm2dAddHb(dq, blk, B,
+                               (B == 16) ? transforms::TxSize::TX_16X16
+                                         : transforms::TxSize::TX_8X8,
+                               tt, bd);
+    std::uint64_t sse = 0;
+    for (int y = 0; y < B; ++y)
+        for (int x = 0; x < B; ++x) {
+            const int d = static_cast<int>(blk[y * B + x]) -
+                          static_cast<int>(srcY[(std::size_t)(py + y) * srcStride + px + x]);
+            sse += static_cast<std::uint64_t>(d * d);
+        }
+    return sse;
+}
+
+template <int B>
+transforms::TxType chooseIntraLumaTxtHb(const l16_rdo::MdRateEstimationContext& me,
+                                        std::uint32_t lambda,
+                                        const transforms::QuantTables& qt,
+                                        const std::int16_t* scan,
+                                        std::int16_t* residual,
+                                        const std::uint16_t* pred,
+                                        const std::uint16_t* srcY, int srcStride,
+                                        int px, int py, int bd,
+                                        std::int32_t* qcOut, std::int32_t* dqOut,
+                                        std::uint16_t* eobOut) {
+    constexpr int N = B * B;
+    const entropy::TxSize txSize = (B == 16) ? entropy::TX_16X16 : entropy::TX_8X8;
+    const int txSet = entropy::getExtTxSet(txSize, 0, 1);
+    const int sqr = static_cast<int>(entropy::txsizeSqrMap[txSize]);
+    const std::int32_t* txRates =
+        me.intraTxTypeFacBits[txSet][sqr][static_cast<int>(entropy::DC_PRED)];
+    static const int kCand[5] = {0, 3, 1, 2, 9};
+    std::uint64_t bestCost = ~0ULL;
+    std::uint64_t dctCost = ~0ULL;
+    int bestSatd = 2147483647;
+    std::uint16_t bestEob = 0;
+    transforms::TxType bestType = transforms::TxType::DCT_DCT;
+    std::int32_t bestQc[256] = {0};
+    std::int32_t bestDq[256] = {0};
+    std::uint8_t levels[TX_PAD_2D];
+    std::int8_t coeffCtx[l16_rdo::kMaxTxSquare];
+    for (int ci = 0; ci < 5; ++ci) {
+        const int tti = kCand[ci];
+        const transforms::TxType tt = static_cast<transforms::TxType>(tti);
+        if (tti != 0) {
+            const std::uint64_t gate =
+                static_cast<std::uint64_t>(
+                    RDCOST(static_cast<std::int64_t>(lambda),
+                           static_cast<std::int64_t>(txRates[tti]), 0)) *
+                1000u;
+            if (gate > dctCost * 250u) continue;
+        }
+        std::int32_t cb[256] = {0}, qc[256] = {0}, dq[256] = {0};
+        std::uint16_t eob = 0;
+        intraTxtTransformHb<B>(residual, cb, qc, dq, &eob, qt, scan, tt, bd);
+        const std::int32_t satd = l16_rdo::satd(cb, N);
+        if (satd < bestSatd) {
+            bestSatd = satd;
+        } else if ((satd - bestSatd) * 100 > bestSatd * 20) {
+            continue;
+        }
+        if (eob == 0 && tti != 0) continue;
+        std::uint64_t sse = 0;
+        if (eob > 0) {
+            sse = intraTxtReconHb<B>(dq, pred, srcY, srcStride, px, py, tt, bd);
+        } else {
+            for (int y = 0; y < B; ++y)
+                for (int x = 0; x < B; ++x) {
+                    const int d = static_cast<int>(pred[y * B + x]) -
+                                  static_cast<int>(
+                                      srcY[(std::size_t)(py + y) * srcStride + px + x]);
+                    sse += static_cast<std::uint64_t>(d * d);
+                }
+        }
+        const std::uint64_t dist = sse << 4;
+        const std::uint64_t earlyCost = static_cast<std::uint64_t>(
+            RDCOST(static_cast<std::int64_t>(lambda), 0, static_cast<std::int64_t>(dist)));
+        if (earlyCost > bestCost) continue;
+        std::memset(levels, 0, sizeof(levels));
+        std::memset(coeffCtx, 0, sizeof(coeffCtx));
+        l16_rdo::TxbEstimateCtx tc{};
+        tc.me = &me;
+        tc.mdsSubresStep = 0;
+        tc.mdsFastCoeffEstLevel = 1;
+        tc.levelsBuf = levels;
+        tc.coeffContexts = coeffCtx;
+        tc.lumaMode = static_cast<std::int32_t>(entropy::DC_PRED);
+        tc.filterIntraMode = 5;
+        tc.isInter = false;
+        tc.reducedTxSet = true;
+        tc.lumaTxbSkipCtx = 0;
+        tc.cbTxbSkipCtx = 0;
+        tc.crTxbSkipCtx = 0;
+        tc.lumaDcSignCtx = 0;
+        tc.cbDcSignCtx = 0;
+        tc.crDcSignCtx = 0;
+        tc.allowUpdateCdf = 0;
+        tc.fc = nullptr;
+        tc.fcSyntax = nullptr;
+        l16_rdo::TxbCoeffBufs bufs{
+            reinterpret_cast<const std::uint8_t*>(qc), nullptr, nullptr};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = eob;
+        tin.cbEob = 0;
+        tin.crEob = 0;
+        tin.txSize = static_cast<std::int32_t>(txSize);
+        tin.txSizeUv = 0;
+        tin.txType = tti;
+        tin.txTypeUv = 0;
+        tin.componentType = l16_rdo::kComponentLuma;
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+            static_cast<std::int64_t>(lambda), static_cast<std::int64_t>(tout.y),
+            static_cast<std::int64_t>(dist)));
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestType = tt;
+            bestEob = eob;
+            std::memcpy(bestQc, qc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+            std::memcpy(bestDq, dq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+            if (tti == 0) dctCost = cost;
+        }
+    }
+    std::memcpy(qcOut, bestQc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+    std::memcpy(dqOut, bestDq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
+    *eobOut = bestEob;
+    return bestType;
+}
+
 // P4-9: lossless 4x4 WHT TU helper (reference svt_aom_estimate_transform
 // lossless branch, transforms.c:3440-3451; fwht4x4 transforms.c:3369-3421;
 // full_loop.c:31-82 quantize_b at qindex 0: dc/ac qtx 4 -> qcoeff =
@@ -4126,6 +4315,15 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
     transforms::defaultScan8x16(scan8x16);
     transforms::defaultScan4x8(scan4x8);
     transforms::defaultScan4x4(scan4);
+    // P3-7b: HBD keyframe intra TXT state (frame-start rate tables + HBD
+    // keyframe full lambda); lossless/q0 leaves stay DCT_DCT.
+    std::unique_ptr<InterRateTables> txtTables;
+    std::uint32_t txtLambda = 0;
+    if (qindex > 0) {
+        txtTables = std::make_unique<InterRateTables>();
+        buildDefaultInterRateTables(txtTables.get(), qindex, 0);
+        txtLambda = keyframeHbdLambda(qindex);
+    }
     std::uint8_t pAbove[1024], pLeft[1024];
     std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
     std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
@@ -4500,25 +4698,34 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
             for (int x = 0; x < 16; ++x)
                 res[y * 16 + x] = static_cast<std::int16_t>(
                     srcY[(py + y) * width + px + x] - pred[y * 16 + x]);
-        transforms::TxfmParamHb tp{};
-        tp.txType = transforms::TxType::DCT_DCT;
-        tp.txSize = transforms::TxSize::TX_16X16;
-        tp.lossless = 0;
-        tp.bd = bd;
-        tp.isHbd = 1;
-        tp.eob = 0;
+        // P3-7b: HBD keyframe intra TXT on TX_16X16 (DTT4_IDTX set); q0 keeps
+        // DCT_DCT (the decoder's q0 rule; no tx-type symbol).
+        transforms::TxType txType = transforms::TxType::DCT_DCT;
         std::int32_t coeff[256] = {0}, qc[256] = {0}, dq[256] = {0};
-        transforms::highbdFwdTxfmHb(res, coeff, 16, tp);
         std::uint16_t eob = 0;
-        transforms::quantizeFpHb(coeff, qt, scan16, 256, 0, qc, dq, &eob);
+        if (qindex > 0 && txtTables) {
+            txType = chooseIntraLumaTxtHb<16>(txtTables->me, txtLambda, qt, scan16, res,
+                                              pred, srcY, width, px, py, bd, qc, dq, &eob);
+        } else {
+            transforms::TxfmParamHb tp{};
+            tp.txType = transforms::TxType::DCT_DCT;
+            tp.txSize = transforms::TxSize::TX_16X16;
+            tp.lossless = 0;
+            tp.bd = bd;
+            tp.isHbd = 1;
+            tp.eob = 0;
+            transforms::highbdFwdTxfmHb(res, coeff, 16, tp);
+            transforms::quantizeFpHb(coeff, qt, scan16, 256, 0, qc, dq, &eob);
+        }
         entropy::writeBlockCoeffs(writer, fc, naY, qc, scan16, entropy::TX_16X16,
                                   entropy::BLOCK_16X16, eob, miRow, miCol, 1,
                                   entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  entropy::DCT_DCT, qindex, 0, lumaMiCols, lumaMiRows);
+                                  static_cast<entropy::TxType>(static_cast<int>(txType)),
+                                  qindex, 0, lumaMiCols, lumaMiRows);
         std::uint16_t blk[256];
         std::memcpy(blk, pred, sizeof(pred));
-        transforms::invTxfm2dAddHb(dq, blk, 16, transforms::TxSize::TX_16X16,
-                                    transforms::TxType::DCT_DCT, bd);
+        if (eob > 0)
+            transforms::invTxfm2dAddHb(dq, blk, 16, transforms::TxSize::TX_16X16, txType, bd);
         for (int y = 0; y < 16; ++y)
             for (int x = 0; x < 16; ++x)
                 reconY[(py + y) * width + px + x] = blk[y * 16 + x];
@@ -4753,25 +4960,34 @@ const int uvX = px / 2, uvY = py / 2;
             for (int x = 0; x < 8; ++x)
                 lres[y * 8 + x] = static_cast<std::int16_t>(
                     srcY[(py + y) * width + px + x] - lpred[y * 8 + x]);
-        transforms::TxfmParamHb ltp{};
-        ltp.txType = transforms::TxType::DCT_DCT;
-        ltp.txSize = transforms::TxSize::TX_8X8;
-        ltp.lossless = 0;
-        ltp.bd = bd;
-        ltp.isHbd = 1;
-        ltp.eob = 0;
+        // P3-7b: HBD keyframe intra TXT on TX_8X8 (DTT4_IDTX set).
+        transforms::TxType ltxType = transforms::TxType::DCT_DCT;
         std::int32_t lcoeff[64] = {0}, lqc[64] = {0}, ldq[64] = {0};
-        transforms::highbdFwdTxfmHb(lres, lcoeff, 8, ltp);
         std::uint16_t leob = 0;
-        transforms::quantizeFpHb(lcoeff, qt, scan8, 64, 0, lqc, ldq, &leob);
+        if (qindex > 0 && txtTables) {
+            ltxType = chooseIntraLumaTxtHb<8>(txtTables->me, txtLambda, qt, scan8, lres,
+                                              lpred, srcY, width, px, py, bd, lqc, ldq,
+                                              &leob);
+        } else {
+            transforms::TxfmParamHb ltp{};
+            ltp.txType = transforms::TxType::DCT_DCT;
+            ltp.txSize = transforms::TxSize::TX_8X8;
+            ltp.lossless = 0;
+            ltp.bd = bd;
+            ltp.isHbd = 1;
+            ltp.eob = 0;
+            transforms::highbdFwdTxfmHb(lres, lcoeff, 8, ltp);
+            transforms::quantizeFpHb(lcoeff, qt, scan8, 64, 0, lqc, ldq, &leob);
+        }
         entropy::writeBlockCoeffs(writer, fc, naY, lqc, scan8, entropy::TX_8X8,
                                   entropy::BLOCK_8X8, leob, miRow, miCol, 1,
                                   entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  entropy::DCT_DCT, qindex, 0, lumaMiCols, lumaMiRows);
+                                  static_cast<entropy::TxType>(static_cast<int>(ltxType)),
+                                  qindex, 0, lumaMiCols, lumaMiRows);
         std::uint16_t lblk[64];
         std::memcpy(lblk, lpred, sizeof(lpred));
-        transforms::invTxfm2dAddHb(ldq, lblk, 8, transforms::TxSize::TX_8X8,
-                                    transforms::TxType::DCT_DCT, bd);
+        if (leob > 0)
+            transforms::invTxfm2dAddHb(ldq, lblk, 8, transforms::TxSize::TX_8X8, ltxType, bd);
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
                 reconY[(py + y) * width + px + x] = lblk[y * 8 + x];
