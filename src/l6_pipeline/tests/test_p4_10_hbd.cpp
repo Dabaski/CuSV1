@@ -189,53 +189,6 @@ entropy::TxType readTxtTile16x16(const TxtRun& r) {
     return tt;
 }
 
-entropy::TxType readTxtTile8x8Mono(const TxtRun& r) {
-    entropy::AomReader rd{};
-    entropy::EcFrameContext fcR{};
-    entropy::initDefaultEcFrameContext(&fcR, 100);
-    REQUIRE(entropy::odEcReaderInit(&rd, r.tile.data(), (int)r.tile.size()) == 0);
-    rd.allow_update_cdf = 1;
-    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
-    std::memset(&naY, 0xFF, sizeof(naY));
-    std::memset(&naU, 0xFF, sizeof(naU));
-    std::memset(&naV, 0xFF, sizeof(naV));
-    std::int16_t scan8[64];
-    transforms::defaultScan8x8(scan8);
-    std::uint8_t pAbove[1024], pLeft[1024];
-    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
-    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
-    // Forced tree 64 -> 32 -> 16 -> 8 at the origin: three symbol-less SPLITs,
-    // then a full NONE at BLOCK_8X8.
-    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_64X64, 0, 0, pAbove[0], pLeft[0]) ==
-          entropy::PARTITION_SPLIT);
-    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_32X32, 0, 0, pAbove[0], pLeft[0]) ==
-          entropy::PARTITION_SPLIT);
-    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_16X16, 0, 0, pAbove[0], pLeft[0]) ==
-          entropy::PARTITION_SPLIT);
-    CHECK(entropy::readPartition(&rd, &fcR, entropy::BLOCK_8X8, 1, 1, pAbove[0], pLeft[0]) ==
-          entropy::PARTITION_NONE);
-    CHECK(entropy::readSkip(&rd, &fcR, 0) == 0);
-    int topCtx = 0, leftCtx = 0, angle = 0;
-    entropy::getKfYModeCtx(0, static_cast<int>(entropy::DC_PRED), 0,
-                           static_cast<int>(entropy::DC_PRED), &topCtx, &leftCtx);
-    CHECK(entropy::readKfLumaMode(&rd, &fcR, entropy::BLOCK_8X8, topCtx, leftCtx, &angle) ==
-          entropy::DC_PRED);
-    CHECK(angle == 0);
-    CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
-                                      static_cast<std::uint32_t>(entropy::DC_PRED)) == 1);
-    CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[entropy::BLOCK_8X8], 2) == 0);
-    entropy::TxType tt = entropy::DCT_DCT;
-    std::int32_t rl[1024] = {0};
-    (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
-                                   entropy::BLOCK_8X8, 0, 0, 1, entropy::DC_PRED,
-                                   entropy::COMPONENT_LUMA, 100, &tt, 0, r.W / 4, r.H / 4);
-    CHECK(entropy::ecFrameCdfsEqual(&r.fc, &fcR) == 1);
-    const int tell = entropy::odEcDecTell(&rd.ec);
-    CHECK(tell <= (int)r.tile.size() * 8);
-    CHECK(tell >= (int)r.tile.size() * 8 - 64);
-    return tt;
-}
-
 void fillCosineBump10(std::vector<std::uint16_t>& y, int W, int px, int py, int B) {
     const double kPi = 3.14159265358979323846;
     for (int r = 0; r < B; ++r) {
@@ -245,6 +198,141 @@ void fillCosineBump10(std::vector<std::uint16_t>& y, int W, int px, int py, int 
             y[(std::size_t)(py + r) * W + px + c] = static_cast<std::uint16_t>(std::lround(v));
         }
     }
+}
+
+// P3-8c: independent l7 read-back of a 72x72 monochrome HBD keyframe tile
+// (forced tree: leaf 0 is the 64x64 at (0,0), leaves 1..8 the x=64 8x8 column,
+// leaves 9..16 the y=64 8x8 row and leaf 17 the (64,64) 8x8 leaf). Reads every
+// luma mode/angle, maintains the above/left mode contexts and checks the full
+// CDF state; chroma is absent in monochrome mode.
+struct ModeTile72 {
+    std::vector<int> modes, angles;
+    std::vector<entropy::TxType> types;
+};
+
+ModeTile72 readHbdModeTile72Mono(const TxtRun& r) {
+    ModeTile72 out;
+    entropy::AomReader rd{};
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    REQUIRE(entropy::odEcReaderInit(&rd, r.tile.data(), (int)r.tile.size()) == 0);
+    rd.allow_update_cdf = 1;
+    entropy::DcSignLevelCoeffNaWide naY;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::int16_t scan32[1024], scan16[256], scan8[64];
+    transforms::defaultScan32x32(scan32);
+    transforms::defaultScan16x16(scan16);
+    transforms::defaultScan8x8(scan8);
+    std::uint8_t pAbove[1024], pLeft[1024];
+    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    std::uint8_t modeAbove[1024], modeLeft[1024];
+    std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
+    std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
+    int leafIdx = 0;
+    auto node = [&](auto&& self, int px, int py, int size) -> void {
+        if (px >= 72 || py >= 72) return;
+        const int half = size / 2;
+        const int hasRows = (py + half) < 72 ? 1 : 0;
+        const int hasCols = (px + half) < 72 ? 1 : 0;
+        const int miRow = py / 4, miCol = px / 4;
+        const entropy::BlockSize bs = (size == 64)   ? entropy::BLOCK_64X64
+                                      : (size == 32) ? entropy::BLOCK_32X32
+                                      : (size == 16) ? entropy::BLOCK_16X16
+                                                     : entropy::BLOCK_8X8;
+        const bool leafHere = (size == 64 && hasRows && hasCols) ||
+                              (size == 16 && hasRows && hasCols) || size == 8;
+        const entropy::PartitionType want =
+            leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
+        CAPTURE(px);
+        CAPTURE(py);
+        CAPTURE(size);
+        CHECK(entropy::readPartition(&rd, &fcR, bs, hasRows, hasCols, pAbove[miCol],
+                                     pLeft[miRow]) == want);
+        if (!leafHere) {
+            for (int i = 0; i < 4; ++i) {
+                const int cx = px + (i & 1) * half;
+                const int cy = py + (i >> 1) * half;
+                if (cx >= 72 || cy >= 72) continue;
+                self(self, cx, cy, half);
+            }
+            return;
+        }
+        entropy::updatePartitionContextFull(pAbove, pLeft, miRow, miCol, bs);
+        CHECK(entropy::readSkip(&rd, &fcR, 0) == 0);
+        const bool hasTop = py > 0;
+        const bool hasLeft = px > 0;
+        const int aboveMode = hasTop ? modeAbove[miCol] : static_cast<int>(entropy::DC_PRED);
+        const int leftMode = hasLeft ? modeLeft[miRow] : static_cast<int>(entropy::DC_PRED);
+        int topCtx = 0, leftCtx = 0, angle = 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
+                               &leftCtx);
+        const int mode = static_cast<int>(
+            entropy::readKfLumaMode(&rd, &fcR, bs, topCtx, leftCtx, &angle));
+        out.modes.push_back(mode);
+        out.angles.push_back(angle);
+        const int bwMi = size / 4, bhMi = size / 4;
+        for (int rr = 0; rr < bhMi; ++rr)
+            for (int cc = 0; cc < bwMi; ++cc) {
+                modeAbove[miCol + cc] = static_cast<std::uint8_t>(mode);
+                modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
+            }
+        if (size == 16 || size == 8) {
+            const entropy::BlockSize fbs = (size == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+            if (entropy::filterIntraAllowed(1, fbs, 0, static_cast<std::uint32_t>(mode))) {
+                CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[fbs], 2) == 0);
+            }
+        }
+        std::int32_t rl[1024] = {0};
+        entropy::TxType ttRead = entropy::DCT_DCT;
+        if (size == 64) {
+            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan32, entropy::TX_64X64,
+                                           entropy::BLOCK_64X64, miRow, miCol, 1,
+                                           static_cast<entropy::PredictionMode>(mode),
+                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, 18, 18);
+        } else if (size == 16) {
+            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
+                                           entropy::BLOCK_16X16, miRow, miCol, 1,
+                                           static_cast<entropy::PredictionMode>(mode),
+                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, 18, 18);
+        } else {
+            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
+                                           entropy::BLOCK_8X8, miRow, miCol, 1,
+                                           static_cast<entropy::PredictionMode>(mode),
+                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, 18, 18);
+        }
+        out.types.push_back(ttRead);
+        ++leafIdx;
+    };
+    for (int sr = 0; sr < 2; ++sr)
+        for (int sc = 0; sc < 2; ++sc) node(node, sc * 64, sr * 64, 64);
+    CHECK(leafIdx == 18);
+    CHECK(entropy::ecFrameCdfsEqual(&r.fc, &fcR) == 1);
+    const int tell = entropy::odEcDecTell(&rd.ec);
+    CHECK(tell <= (int)r.tile.size() * 8);
+    CHECK(tell >= (int)r.tile.size() * 8 - 64);
+    return out;
+}
+
+// 72x72 10-bit monochrome mode-search source: flat 512 with the worked
+// example at leaf 17 (64,64). Top-left 64x64 and leaf 17 at 720. V: the top
+// neighbour strip (rows 56..64, cols 64..72) is 720 and the left strip
+// (rows 64..72, cols 56..64) is 240; H swaps the two strips. The above-left
+// pixel (63,63) stays 720 from the top-left block, so PAETH is pulled to the
+// wrong edge while V_PRED/H_PRED copies the true edge.
+std::vector<std::uint16_t> modeTile72(bool vertical) {
+    std::vector<std::uint16_t> y((std::size_t)72 * 72, 512);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 72 + c] = 720;
+    const std::uint16_t top = vertical ? 720 : 240;
+    const std::uint16_t left = vertical ? 240 : 720;
+    for (int r = 56; r < 64; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = top;
+    for (int r = 64; r < 72; ++r)
+        for (int c = 56; c < 64; ++c) y[(std::size_t)r * 72 + c] = left;
+    for (int r = 64; r < 72; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = 720;
+    return y;
 }
 
 }  // namespace
@@ -436,24 +524,57 @@ TEST_CASE("P3-7b: HBD keyframe 16x16 leaf luma keeps DCT_DCT on a smooth cosine 
 }
 
 TEST_CASE("P3-7b: HBD keyframe 8x8 leaf luma runs intra TXT and selects IDTX for a corner impulse") {
-    std::vector<std::uint16_t> y(8 * 8, 512);
-    y[0] = 992;  // +480 impulse at the leaf origin
+    // 72x72 monochrome tile: the 8x8 leaf at (64,0) is leaf 1; the surrounding
+    // luma is flat 512 so the leaf's neighbour edges are 512.
+    std::vector<std::uint16_t> y((std::size_t)72 * 72, 512);
+    y[0 * 72 + 64] = 992;  // +480 impulse at the leaf origin (64,0)
     const std::vector<std::uint16_t> empty;
-    TxtRun r = runTxt(8, 8, true, y, empty, empty, 100);
+    TxtRun r = runTxt(72, 72, true, y, empty, empty, 100);
     REQUIRE(r.tile.size() > 0u);
-    CHECK(readTxtTile8x8Mono(r) == entropy::IDTX);
-    CHECK(r.recY[0] > 900);
-    CHECK(r.recY[0] != 512);
+    ModeTile72 m = readHbdModeTile72Mono(r);
+    REQUIRE(m.types.size() == 18);
+    CHECK(m.types[0] == entropy::DCT_DCT);  // 64x64 leaf: DCTONLY
+    CHECK(m.types[1] == entropy::IDTX);     // 8x8 leaf at (64,0)
+    CHECK(r.recY[64] > 900);
+    CHECK(r.recY[64] != 512);
 }
 
 TEST_CASE("P3-7b: HBD keyframe 8x8 leaf luma keeps DCT_DCT on a smooth cosine residual") {
-    std::vector<std::uint16_t> y(8 * 8, 512);
-    fillCosineBump10(y, 8, 0, 0, 8);
+    std::vector<std::uint16_t> y((std::size_t)72 * 72, 512);
+    fillCosineBump10(y, 72, 64, 0, 8);
     const std::vector<std::uint16_t> empty;
-    TxtRun r = runTxt(8, 8, true, y, empty, empty, 100);
+    TxtRun r = runTxt(72, 72, true, y, empty, empty, 100);
     REQUIRE(r.tile.size() > 0u);
-    CHECK(readTxtTile8x8Mono(r) == entropy::DCT_DCT);
+    ModeTile72 m = readHbdModeTile72Mono(r);
+    REQUIRE(m.types.size() == 18);
+    CHECK(m.types[1] == entropy::DCT_DCT);
     int diff = 0;
     for (std::uint16_t s : r.recY) diff += (s != 512) ? 1 : 0;
     CHECK(diff > 0);
+}
+
+TEST_CASE("P3-8c: HBD keyframe 8x8 leaf luma mode search selects V_PRED for a vertical copy") {
+    const std::vector<std::uint16_t> empty;
+    std::vector<std::uint16_t> y = modeTile72(true);
+    TxtRun r = runTxt(72, 72, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTile72 m = readHbdModeTile72Mono(r);
+    REQUIRE(m.modes.size() == 18);
+    REQUIRE(m.angles.size() == 18);
+    CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.modes[17] == static_cast<int>(entropy::V_PRED));
+    CHECK(m.angles[17] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8c: HBD keyframe 8x8 leaf luma mode search selects H_PRED for a horizontal copy") {
+    const std::vector<std::uint16_t> empty;
+    std::vector<std::uint16_t> y = modeTile72(false);
+    TxtRun r = runTxt(72, 72, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTile72 m = readHbdModeTile72Mono(r);
+    REQUIRE(m.modes.size() == 18);
+    REQUIRE(m.angles.size() == 18);
+    CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.modes[17] == static_cast<int>(entropy::H_PRED));
+    CHECK(m.angles[17] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
 }
