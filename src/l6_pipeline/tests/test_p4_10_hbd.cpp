@@ -49,6 +49,7 @@ std::vector<std::uint16_t> artifactV() {
 struct Run {
     std::vector<std::uint8_t> tile;
     std::vector<std::uint16_t> recY, recU, recV;
+    entropy::EcFrameContext fc{};
 };
 
 Run runTiles(const std::vector<std::uint16_t>& y, const std::vector<std::uint16_t>& u,
@@ -69,6 +70,7 @@ Run runTiles(const std::vector<std::uint16_t>& y, const std::vector<std::uint16_
                                             r.recU.data(), r.recV.data(), kW, kH, qindex, &w,
                                             &fc, &naY, &naU, &naV);
     r.tile.resize((std::size_t)w.pos);
+    r.fc = fc;
     return r;
 }
 
@@ -465,6 +467,398 @@ FiInput10 fiInput10(int W, int H, int px, int py, int B, int fiMode, bool mono, 
     return in;
 }
 
+// ---- P3-8m: HBD 4:2:0 chroma read-back and target builder ----
+// Independent l7 read-back of a 4:2:0 HBD keyframe tile. Reads every leaf's
+// partition/skip, luma mode and angle, UV mode (+ CFL alphas when the CFL
+// symbol appears), UV angle delta, filter-intra, and the luma and chroma
+// coefficient blocks; checks the full CDF state at the end of the tile. The
+// chroma TU is TX_8X8 for a 16x16 leaf, TX_32X32 for a 64x64 leaf and TX_4X4
+// for an 8x8 leaf (4:2:0 chroma block sizes 8x8, 32x32 and 4x4).
+struct HbdChromaRead {
+    std::vector<int> yModes, yAngles, yFi;
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    std::vector<int> eobsY, eobsU, eobsV;
+    std::vector<entropy::TxType> yTypes;
+};
+
+HbdChromaRead readHbdChromaTile(const std::vector<std::uint8_t>& tile,
+                                const entropy::EcFrameContext& fc, int W, int H,
+                                int expectedLeaves) {
+    HbdChromaRead out;
+    entropy::AomReader rd{};
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    REQUIRE(entropy::odEcReaderInit(&rd, tile.data(), (int)tile.size()) == 0);
+    rd.allow_update_cdf = 1;
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    std::int16_t scan32[1024], scan16[256], scan8[64], scan4[16];
+    transforms::defaultScan32x32(scan32);
+    transforms::defaultScan16x16(scan16);
+    transforms::defaultScan8x8(scan8);
+    transforms::defaultScan4x4(scan4);
+    std::uint8_t pAbove[1024], pLeft[1024];
+    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    std::uint8_t modeAbove[1024], modeLeft[1024];
+    std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
+    std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
+    const int lumaMiCols = W / 4, lumaMiRows = H / 4;
+    const int chromaMiCols = (W / 2) / 4, chromaMiRows = (H / 2) / 4;
+    int leafIdx = 0;
+    auto node = [&](auto&& self, int px, int py, int size) -> void {
+        if (px >= W || py >= H) return;
+        const int half = size / 2;
+        const int hasRows = (py + half) < H ? 1 : 0;
+        const int hasCols = (px + half) < W ? 1 : 0;
+        const int miRow = py / 4, miCol = px / 4;
+        const entropy::BlockSize bs = (size == 64)   ? entropy::BLOCK_64X64
+                                      : (size == 32) ? entropy::BLOCK_32X32
+                                      : (size == 16) ? entropy::BLOCK_16X16
+                                                     : entropy::BLOCK_8X8;
+        const bool leafHere = (size == 64 && hasRows && hasCols) ||
+                              (size == 16 && hasRows && hasCols) || size == 8;
+        const entropy::PartitionType want =
+            leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
+        CAPTURE(px);
+        CAPTURE(py);
+        CAPTURE(size);
+        CHECK(entropy::readPartition(&rd, &fcR, bs, hasRows, hasCols, pAbove[miCol],
+                                     pLeft[miRow]) == want);
+        if (!leafHere) {
+            for (int i = 0; i < 4; ++i) {
+                const int cx = px + (i & 1) * half;
+                const int cy = py + (i >> 1) * half;
+                if (cx >= W || cy >= H) continue;
+                self(self, cx, cy, half);
+            }
+            return;
+        }
+        entropy::updatePartitionContextFull(pAbove, pLeft, miRow, miCol, bs);
+        CHECK(entropy::readSkip(&rd, &fcR, 0) == 0);
+        const bool hasTop = py > 0;
+        const bool hasLeft = px > 0;
+        const int aboveMode = hasTop ? modeAbove[miCol] : static_cast<int>(entropy::DC_PRED);
+        const int leftMode = hasLeft ? modeLeft[miRow] : static_cast<int>(entropy::DC_PRED);
+        int topCtx = 0, leftCtx = 0, angle = 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
+                               &leftCtx);
+        const int mode = static_cast<int>(
+            entropy::readKfLumaMode(&rd, &fcR, bs, topCtx, leftCtx, &angle));
+        out.yModes.push_back(mode);
+        out.yAngles.push_back(angle);
+        const int bwMi = size / 4, bhMi = size / 4;
+        for (int rr = 0; rr < bhMi; ++rr)
+            for (int cc = 0; cc < bwMi; ++cc) {
+                modeAbove[miCol + cc] = static_cast<std::uint8_t>(mode);
+                modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
+            }
+        int uvMode = static_cast<int>(entropy::UV_DC_PRED);
+        int uvAngle = 0;
+        int cflSigns = -1;
+        int cflIdx = -1;
+        {
+            const int uvCflAllowed = (size == 64) ? 0 : 1;
+            uvMode = static_cast<int>(entropy::readUvMode(
+                &rd, &fcR, uvCflAllowed, static_cast<entropy::PredictionMode>(mode)));
+            if (uvMode == static_cast<int>(entropy::UV_CFL_PRED)) {
+                std::uint8_t ci = 0, cs = 0;
+                entropy::readCflAlphas(&rd, &fcR, &ci, &cs);
+                cflIdx = static_cast<int>(ci);
+                cflSigns = static_cast<int>(cs);
+            }
+            const int raw = entropy::readUvAngleDelta(
+                &rd, &fcR, bs, static_cast<entropy::UvPredictionMode>(uvMode));
+            uvAngle = raw < 0 ? 0 : raw - MAX_ANGLE_DELTA;
+        }
+        out.uvModes.push_back(uvMode);
+        out.uvAngles.push_back(uvAngle);
+        out.cflSigns.push_back(cflSigns);
+        out.cflIdx.push_back(cflIdx);
+        int fiMode = static_cast<int>(entropy::FILTER_INTRA_MODES);
+        if (size == 16 || size == 8) {
+            const entropy::BlockSize fbs = (size == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+            if (entropy::filterIntraAllowed(1, fbs, 0, static_cast<std::uint32_t>(mode))) {
+                entropy::FilterIntraMode fi = entropy::FILTER_INTRA_MODES;
+                const int fiFlag = entropy::readFilterIntra(&rd, &fcR, fbs, &fi);
+                CHECK(fiFlag == (fi != entropy::FILTER_INTRA_MODES ? 1 : 0));
+                fiMode = static_cast<int>(fi);
+                if (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES)) {
+                    CHECK(mode == static_cast<int>(entropy::DC_PRED));
+                    CHECK(angle == 0);
+                }
+            }
+        }
+        out.yFi.push_back(fiMode);
+        const int intraDir =
+            (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
+                : mode;
+        std::int32_t rl[1024] = {0};
+        entropy::TxType ttRead = entropy::DCT_DCT;
+        int eobRead = 0;
+        if (size == 64) {
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan32, entropy::TX_64X64,
+                                               entropy::BLOCK_64X64, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               lumaMiCols, lumaMiRows);
+        } else if (size == 16) {
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
+                                               entropy::BLOCK_16X16, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               lumaMiCols, lumaMiRows);
+        } else {
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
+                                               entropy::BLOCK_8X8, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               lumaMiCols, lumaMiRows);
+        }
+        out.eobsY.push_back(eobRead);
+        out.yTypes.push_back(ttRead);
+        const int uvX = px / 2, uvY = py / 2;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        const entropy::TxSize utxs = (size == 64)   ? entropy::TX_32X32
+                                     : (size == 16) ? entropy::TX_8X8
+                                                    : entropy::TX_4X4;
+        const entropy::BlockSize ubs = (size == 64)   ? entropy::BLOCK_32X32
+                                       : (size == 16) ? entropy::BLOCK_8X8
+                                                      : entropy::BLOCK_4X4;
+        const std::int16_t* uscan = (size == 64) ? scan32 : (size == 16) ? scan8 : scan4;
+        const entropy::PredictionMode uvDir = static_cast<entropy::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(uvMode)));
+        for (int comp = 0; comp < 2; ++comp) {
+            std::int32_t rc[1024] = {0};
+            const int ceob = entropy::readBlockCoeffs(
+                &rd, &fcR, comp ? &naV : &naU, rc, uscan, utxs, ubs, uvmiRow, uvmiCol, 1,
+                uvDir, entropy::COMPONENT_CHROMA, 100, nullptr, 0, chromaMiCols,
+                chromaMiRows);
+            (comp ? out.eobsV : out.eobsU).push_back(ceob);
+        }
+        ++leafIdx;
+    };
+    for (int sr = 0; sr < 2; ++sr)
+        for (int sc = 0; sc < 2; ++sc) node(node, sc * 64, sr * 64, 64);
+    CHECK(leafIdx == expectedLeaves);
+    CHECK(entropy::ecFrameCdfsEqual(&fc, &fcR) == 1);
+    const int tell = entropy::odEcDecTell(&rd.ec);
+    CHECK(tell <= (int)tile.size() * 8);
+    CHECK(tell >= (int)tile.size() * 8 - 64);
+    return out;
+}
+
+HbdChromaRead readHbdChromaTile(const TxtRun& r, int expectedLeaves) {
+    return readHbdChromaTile(r.tile, r.fc, r.W, r.H, expectedLeaves);
+}
+
+void findHbdLeaf420(int px, int py, int size, int W, int H, int x, int y, int& counter,
+                    int& outIdx, int& outSize) {
+    if (px >= W || py >= H) return;
+    const int half = size / 2;
+    const bool hasRows = (py + half) < H;
+    const bool hasCols = (px + half) < W;
+    const bool leaf = (size == 64 && hasRows && hasCols) ||
+                      (size == 16 && hasRows && hasCols) || size == 8;
+    if (leaf) {
+        if (x >= px && x < px + size && y >= py && y < py + size) {
+            outIdx = counter;
+            outSize = size;
+        }
+        ++counter;
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const int cx = px + (i & 1) * half;
+        const int cy = py + (i >> 1) * half;
+        if (cx >= W || cy >= H) continue;
+        findHbdLeaf420(cx, cy, half, W, H, x, y, counter, outIdx, outSize);
+    }
+}
+
+int hbdLeafIndexAt420(int W, int H, int x, int y, int* sizeOut = nullptr) {
+    int counter = 0, idx = -1, sz = 0;
+    const int sbCols = (W + 63) / 64, sbRows = (H + 63) / 64;
+    for (int rr = 0; rr < sbRows; ++rr)
+        for (int cc = 0; cc < sbCols; ++cc)
+            findHbdLeaf420(cc * 64, rr * 64, 64, W, H, x, y, counter, idx, sz);
+    if (sizeOut) *sizeOut = sz;
+    return idx;
+}
+
+std::vector<std::uint16_t> hbdDefaultY(int W, int H, int bd) {
+    std::vector<std::uint16_t> y((std::size_t)W * H);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c)
+            y[(std::size_t)r * W + c] =
+                static_cast<std::uint16_t>(((c * 7 + r * 11 + 64) & 1023) << (bd - 10));
+    return y;
+}
+
+std::vector<std::uint16_t> hbdDefaultChromaU(int cw, int ch, int bd) {
+    std::vector<std::uint16_t> u((std::size_t)cw * ch);
+    for (int r = 0; r < ch; ++r)
+        for (int c = 0; c < cw; ++c)
+            u[(std::size_t)r * cw + c] =
+                static_cast<std::uint16_t>(((c * 13 + r * 5 + 200) & 1023) << (bd - 10));
+    return u;
+}
+
+struct HbdChromaTarget {
+    std::vector<std::uint16_t> u, v;
+};
+
+// Build 4:2:0 chroma planes whose target chroma block is exactly the
+// independent predictor (uvMode, angle) of the reconstructed above/left edges
+// and neighbour UV modes of a first walk. Supports 8x8 luma-leaf (4x4 chroma),
+// 16x16 luma-leaf (8x8 chroma) and 64x64 luma-leaf (32x32 chroma) targets.
+HbdChromaTarget hbdChromaTarget420(int W, int H, int px, int py, int uvMode, int angle,
+                                   int cornerDelta, int bd, int expectedLeaves,
+                                   const std::vector<std::uint16_t>* uBase = nullptr,
+                                   const std::vector<std::uint16_t>* vBase = nullptr) {
+    const int cw = W / 2, ch = H / 2;
+    const int uvX = px / 2, uvY = py / 2;
+    int lumaB = 0;
+    const int targetIdx = hbdLeafIndexAt420(W, H, px, py, &lumaB);
+    REQUIRE(targetIdx >= 0);
+    REQUIRE((lumaB == 8 || lumaB == 16 || lumaB == 64));
+    const int db = lumaB / 2;
+    const int maxv = (1 << bd) - 1;
+    const std::vector<std::uint16_t> y0 = hbdDefaultY(W, H, bd);
+    const std::vector<std::uint16_t> defU = hbdDefaultChromaU(cw, ch, bd);
+    std::vector<std::uint16_t> defV(defU.size());
+    for (std::size_t i = 0; i < defU.size(); ++i)
+        defV[i] = static_cast<std::uint16_t>(maxv - defU[i]);
+    const std::vector<std::uint16_t>& bu = uBase ? *uBase : defU;
+    const std::vector<std::uint16_t>& bv = vBase ? *vBase : defV;
+    TxtRun o0 = runTxt(W, H, false, y0, bu, bv, 100, bd);
+    const HbdChromaRead r0 = readHbdChromaTile(o0, expectedLeaves);
+    REQUIRE(static_cast<int>(r0.uvModes.size()) == expectedLeaves);
+    const bool hasTop = py > 0;
+    const bool hasLeft = px > 0;
+    const int miRow = py / 4, miCol = px / 4;
+    // svt_aom_scale_chroma_bsize leaves BLOCK_8X8 and BLOCK_16X16 unchanged and
+    // scales BLOCK_64X64 to BLOCK_32X32; the luma 8x8/16x16 availability tables
+    // at luma mi coordinates apply (same as the 8-bit P3-8j/P3-8k helper).
+    const int log2 = (lumaB == 64) ? 4 : (lumaB == 16) ? 2 : 1;
+    const int blkRow = (miRow & 15) >> log2;
+    const int blkCol = (miCol & 15) >> log2;
+    bool haveTR = false;
+    if (hasTop && (uvX + db) < (W / 2)) {
+        if (lumaB == 64) {
+            haveTR = (blkRow == 0);
+        } else if (blkRow == 0) {
+            haveTR = true;
+        } else if (((blkCol + 1) << log2) < 16) {
+            static const std::uint8_t kTr16[8] = {255, 85, 119, 85, 127, 85, 119, 85};
+            static const std::uint8_t kTr8[32] = {
+                255, 255, 85, 85, 119, 119, 85, 85, 127, 127, 85, 85, 119, 119, 85, 85,
+                255, 127, 85, 85, 119, 119, 85, 85, 127, 127, 85, 85, 119, 119, 85, 85};
+            const int idx = (blkRow << (5 - log2)) + blkCol;
+            const std::uint8_t* table = (lumaB == 16) ? kTr16 : kTr8;
+            haveTR = ((table[idx / 8] >> (idx % 8)) & 1) != 0;
+        }
+    }
+    bool haveBL = false;
+    if (hasLeft && (uvY + db) < (H / 2)) {
+        if (lumaB == 64) {
+            haveBL = false;
+        } else if (blkCol == 0) {
+            const int startRow = (blkRow << log2) >> 1;
+            const int count = (lumaB == 16) ? 2 : 1;
+            haveBL = (startRow + count) < 8;
+        } else if (((blkRow + 1) << log2) < 16) {
+            static const std::uint8_t kBl16[8] = {84, 16, 84, 0, 84, 16, 84, 0};
+            static const std::uint8_t kBl8[32] = {
+                84, 85, 16, 17, 84, 85, 0, 1, 84, 85, 16, 17, 84, 85, 0, 0,
+                84, 85, 16, 17, 84, 85, 0, 1, 84, 85, 16, 17, 84, 85, 0, 0};
+            const int idx = (blkRow << (5 - log2)) + blkCol;
+            const std::uint8_t* table = (lumaB == 16) ? kBl16 : kBl8;
+            haveBL = ((table[idx / 8] >> (idx % 8)) & 1) != 0;
+        }
+    }
+    const int nTop = hasTop ? db : 0;
+    const int nTR = haveTR ? db : 0;
+    const int nLeft = hasLeft ? db : 0;
+    const int nBL = haveBL ? db : 0;
+    std::uint16_t above[2][64] = {}, left[2][64] = {}, al[2] = {}, pred[2][1024] = {};
+    for (int comp = 0; comp < 2; ++comp) {
+        const std::vector<std::uint16_t>& rc = comp ? o0.recV : o0.recU;
+        for (int i = 0; i < nTop + nTR; ++i)
+            above[comp][i] = rc[(std::size_t)(uvY - 1) * cw + uvX + i];
+        for (int i = 0; i < nLeft + nBL; ++i)
+            left[comp][i] = rc[(std::size_t)(uvY + i) * cw + uvX - 1];
+        al[comp] = (hasTop && hasLeft) ? rc[(std::size_t)(uvY - 1) * cw + uvX - 1] : 0;
+    }
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    if (hasTop) {
+        const int idx = hbdLeafIndexAt420(W, H, uvX * 2, (uvY - 1) * 2);
+        REQUIRE((idx >= 0 && idx < static_cast<int>(r0.uvModes.size())));
+        nctx.aboveMode = static_cast<intra::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(r0.uvModes[idx])));
+    }
+    if (hasLeft) {
+        const int idx = hbdLeafIndexAt420(W, H, (uvX - 1) * 2, uvY * 2);
+        REQUIRE((idx >= 0 && idx < static_cast<int>(r0.uvModes.size())));
+        nctx.leftMode = static_cast<intra::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(r0.uvModes[idx])));
+    }
+    for (int comp = 0; comp < 2; ++comp) {
+        intra::buildIntraPredictorsHigh(
+            pred[comp], db, intra::uv2y(static_cast<intra::UvPredictionMode>(uvMode)), angle,
+            db, db, al[comp], above[comp], nTop, nTR, left[comp], nLeft, nBL, nctx, -1,
+            false, bd);
+    }
+    HbdChromaTarget t;
+    t.u = bu;
+    t.v = bv;
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            t.u[(std::size_t)(uvY + r) * cw + uvX + c] = pred[0][r * db + c];
+            t.v[(std::size_t)(uvY + r) * cw + uvX + c] = pred[1][r * db + c];
+        }
+    if (cornerDelta != 0) {
+        const int d = cornerDelta << (bd - 10);
+        const int u0 = static_cast<int>(pred[0][0]) + d;
+        const int v0 = static_cast<int>(pred[1][0]) + d;
+        t.u[(std::size_t)uvY * cw + uvX] =
+            static_cast<std::uint16_t>(u0 > maxv ? maxv : (u0 < 0 ? 0 : u0));
+        t.v[(std::size_t)uvY * cw + uvX] =
+            static_cast<std::uint16_t>(v0 > maxv ? maxv : (v0 < 0 ? 0 : v0));
+    }
+    return t;
+}
+
+// P3-8m: 10-bit/12-bit chroma base scaled from the 8-bit P3-8j fixture. The
+// target above row (y == 39, x >= 56) alternates 80/800 (scaled), the left
+// column (x == 55, y >= 40) is 800 and the above-left sample is 400, so the
+// pure vertical copy is the unique zero-residual predictor.
+void hbdChromaVBase(int cw, int ch, int bd, std::vector<std::uint16_t>& bu,
+                    std::vector<std::uint16_t>& bv) {
+    bu.assign((std::size_t)cw * ch, 0);
+    bv.assign((std::size_t)cw * ch, 0);
+    const int shift = bd - 10;
+    const int maxv = (1 << bd) - 1;
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            int val = 120;
+            if (y == 39) {
+                if (x >= 56) val = ((x - 56) & 1) ? 200 : 20;
+                else if (x == 55) val = 100;
+            } else if (x == 55 && y >= 40) {
+                val = 200;
+            }
+            const int u = val << shift;
+            bu[(std::size_t)y * cw + x] = static_cast<std::uint16_t>(u);
+            bv[(std::size_t)y * cw + x] = static_cast<std::uint16_t>(maxv - u);
+        }
+}
+
 }  // namespace
 
 TEST_CASE("P4-10: HBD keyframe geometry gate (generic keyframe grid)") {
@@ -850,4 +1244,178 @@ TEST_CASE("P3-8h: HBD coded filter-intra residual uses the mapped tx-type contex
     CHECK(m.angles[target] == 0);
     CHECK(m.fis[target] == 4);
     CHECK(m.eobs[target] > 0);
+}
+
+// P3-8m: independent chroma UV mode search on the HBD (10-bit and 12-bit)
+// 4:2:0 keyframe 16x16 lossy leaf (8x8 chroma block, TX_8X8). Target leaf 17
+// at (112,80) of 128x96: leaf order is 0:(0,0) 64x64, 1:(64,0) 64x64, then
+// rows y=64 and y=80 as 16x16 leaves; leaves 15 (112,64) above and 16 (96,80)
+// left are searched too. The chroma block is at uvX=56, uvY=40.
+TEST_CASE("P3-8m: HBD 10-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBase(cw, ch, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 18, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    REQUIRE(m.eobsU.size() == 18);
+    REQUIRE(m.eobsV.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 8; ++rr)
+        for (int cc = 0; cc < 8; ++cc) {
+            const std::size_t i = (std::size_t)(40 + rr) * cw + 56 + cc;
+            diff += (r.recU[i] != c.u[i]) ? 1 : 0;
+            diff += (r.recV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8m: HBD 10-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_H_PRED for a horizontal chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_H_PRED), 0, 0, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_H_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8m: HBD 10-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_PAETH_PRED for a PAETH chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_PAETH_PRED), 0, 0, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_PAETH_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8m: HBD 10-bit 4:2:0 keyframe 16x16 leaf chroma search selects a UV angle delta") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 3, 0, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 3);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8m: HBD 10-bit 16x16 leaf coded chroma residual under a non-DC UV mode uses TX_8X8") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 10;
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 192, bd, 18);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] != static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.eobsU[target] > 0);
+    CHECK(m.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8m: HBD flat chroma keeps the independent UV_DC_PRED winner") {
+    const int W = 128, H = 96, target = 17, bd = 10;
+    const int cw = W / 2, ch = H / 2;
+    const int flat = 1 << (bd - 1);
+    std::vector<std::uint16_t> y((std::size_t)W * H, (std::uint16_t)flat);
+    std::vector<std::uint16_t> uv((std::size_t)cw * ch, (std::uint16_t)flat);
+    TxtRun r = runTxt(W, H, false, y, uv, uv, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8m: HBD 64x64 leaves keep UV_DC_PRED and the committed 128x128 artifact stays byte-identical") {
+    // 128x128 has four 64x64 leaves only: the P3-8m chroma search is scoped to
+    // 16x16 leaves, so every UV mode stays UV_DC_PRED and the recon equals the
+    // committed artifact-source recon.
+    const std::vector<std::uint16_t> y = artifactY();
+    const std::vector<std::uint16_t> u = artifactU();
+    const std::vector<std::uint16_t> v = artifactV();
+    Run r = runTiles(y, u, v, 100);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r.tile, r.fc, kW, kH, 4);
+    REQUIRE(m.uvModes.size() == 4);
+    REQUIRE(m.uvAngles.size() == 4);
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        CHECK(m.uvModes[i] == static_cast<int>(entropy::UV_DC_PRED));
+        CHECK(m.uvAngles[i] == 0);
+    }
+    const std::vector<std::uint8_t> bytes = leBytes(r.recY, r.recU, r.recV);
+    std::ifstream in(std::string(REPO_ROOT) +
+                     "/src/l8_bitstream/tests/goldens/keyframe_10bit_128_recon.raw",
+                     std::ios::binary);
+    REQUIRE(in.good());
+    std::vector<std::uint8_t> want((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+    REQUIRE(want.size() == bytes.size());
+    CHECK(want == bytes);
+}
+
+TEST_CASE("P3-8m: HBD 12-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17, bd = 12;
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint16_t> bu, bv;
+    hbdChromaVBase(cw, ch, bd, bu, bv);
+    const HbdChromaTarget c = hbdChromaTarget420(
+        W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, bd, 18, &bu, &bv);
+    const std::vector<std::uint16_t> y = hbdDefaultY(W, H, bd);
+    TxtRun r = runTxt(W, H, false, y, c.u, c.v, 100, bd);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.uvAngles.size() == 18);
+    CAPTURE(m.uvModes[target]);
+    CAPTURE(m.uvAngles[target]);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
 }
