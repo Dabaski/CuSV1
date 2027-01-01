@@ -1987,6 +1987,111 @@ LowDelayPEncoder* lowDelayPCreate(int gopSize, bool restoration, int width, int 
 
 void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
 
+// P4-12p: 8-bit 4:2:0/mono ROTZOOM helpers.
+// ROUND_POWER_OF_TWO_SIGNED (the l16 gm helper twin).
+static std::int32_t ldpRoundPowerOfTwoSigned(std::int32_t value, int n) {
+    return value < 0 ? -(((-value) + (1 << (n - 1))) >> n)
+                     : ((value + (1 << (n - 1))) >> n);
+}
+
+// The GLOBALMV MV the decoder derives for a 64x64 block whose frame origin is
+// (px, py): gm_get_motion_vector_enc evaluated at the block centre
+// (miCol*4 + 32 - 1, miRow*4 + 32 - 1) of the 16.16 affine model, converted
+// to the 3-fractional-bit translation precision (1/8 pel, high precision on).
+static void ldpGmRotzoomTileMv(const int wmmat[6], int px, int py, int* mvx, int* mvy) {
+    const int x = px + 31;
+    const int y = py + 31;
+    const int xc = (wmmat[2] - 65536) * x + wmmat[3] * y + wmmat[0];
+    const int yc = wmmat[4] * x + (wmmat[5] - 65536) * y + wmmat[1];
+    *mvx = ldpRoundPowerOfTwoSigned(xc, 13);
+    *mvy = ldpRoundPowerOfTwoSigned(yc, 13);
+}
+
+// The tile decision's translation preset: the tile-centre MV in the encoder's
+// TRANSLATION packing (wmmat[0] = y, wmmat[1] = x, >> 13 in
+// gm_get_motion_vector_enc). GLOBALMV/NEARESTMV/new-mv predictors then carry
+// the same MV the decoder derives from the frame ROTZOOM model for this tile,
+// while the decision predicts and costs them translationally at that MV.
+static void ldpGmRotzoomPreset(const int wmmat[6], int px, int py, int out[6]) {
+    int mvx = 0, mvy = 0;
+    ldpGmRotzoomTileMv(wmmat, px, py, &mvx, &mvy);
+    out[0] = mvy << 13;
+    out[1] = mvx << 13;
+    out[2] = 65536;
+    out[3] = 0;
+    out[4] = 0;
+    out[5] = 65536;
+}
+
+// The frame ROTZOOM model expressed in the tile window's coordinates: the
+// window origin is (px - border, py - border) in frame luma pixels and the
+// linear terms follow the ROTZOOM convention warpPlane enforces
+// (wmmat[4] = -wmmat[3], wmmat[5] = wmmat[2]). The translation terms are
+// wmmat[0] + a*ox + b*oy - ox (16.16 fixed point; -ox in pixels is -(ox<<16)).
+static void ldpGmRotzoomWindowModel(const int wmmat[6], int px, int py, int border, int out[6]) {
+    const int a = wmmat[2];
+    const int b = wmmat[3];
+    const int c = -wmmat[3];
+    const int d = wmmat[2];
+    const int ox = px - border;
+    const int oy = py - border;
+    out[0] = wmmat[0] + a * ox + b * oy - (ox << 16);
+    out[1] = wmmat[1] + c * ox + d * oy - (oy << 16);
+    out[2] = a;
+    out[3] = b;
+    out[4] = c;
+    out[5] = d;
+}
+
+// Does the ROTZOOM footprint stay inside every tile's padded reference
+// window? The tile window is [px - B, px + 64 + B) x [py - B, py + 64 + B)
+// with B = kF1Border (the driver fills it from prevY/prevU/prevV, clamping at
+// the frame edges). The affine warp evaluates the model over the luma
+// rectangle [px - 8, px + 78] x [py - 8, py + 78] (the 8x8 warp centres, the
+// luma and chroma tap reach); an affine map's extrema over a rectangle are at
+// its corners. Inside a direction that is not a frame edge the mapped window
+// position must stay 16 px inside the window (8 chroma px cover the chroma
+// taps); at a frame edge the padding replicates the frame edge, so the window
+// clamp equals the decoder's frame clamp and no margin is needed there.
+static bool ldpGmRotzoomFits(const int wmmat[6], int W, int H) {
+    const int B = kF1Border;
+    const int a = wmmat[2], b = wmmat[3];
+    const int c = -wmmat[3], d = wmmat[2];
+    const int winW = 64 + 2 * B;
+    constexpr int kLo = 16 << 16;
+    const int kHi = (winW - 1 - 16) << 16;
+    const int rect[2] = {-8, 78};
+    for (int py = 0; py < H; py += 64) {
+        for (int px = 0; px < W; px += 64) {
+            const int ox = px - B, oy = py - B;
+            int minX = 0, maxX = 0, minY = 0, maxY = 0;
+            bool first = true;
+            for (int yi = 0; yi < 2; ++yi)
+                for (int xi = 0; xi < 2; ++xi) {
+                    const int x = px + rect[xi];
+                    const int y = py + rect[yi];
+                    const int fx = (a * x + b * y + wmmat[0]) - (ox << 16);
+                    const int fy = (c * x + d * y + wmmat[1]) - (oy << 16);
+                    if (first) {
+                        minX = maxX = fx;
+                        minY = maxY = fy;
+                        first = false;
+                    } else {
+                        minX = std::min(minX, fx);
+                        maxX = std::max(maxX, fx);
+                        minY = std::min(minY, fy);
+                        maxY = std::max(maxY, fy);
+                    }
+                }
+            if (px > 0 && minX < kLo) return false;
+            if (px + 64 < W && maxX > kHi) return false;
+            if (py > 0 && minY < kLo) return false;
+            if (py + 64 < H && maxY > kHi) return false;
+        }
+    }
+    return true;
+}
+
 static std::uint32_t lowDelayPEncodeMultiTile(
     LowDelayPEncoder* enc, const pixels::Plane& srcY, const pixels::Plane& srcU,
     const pixels::Plane& srcV, std::uint8_t* dst, std::uint32_t dstBytes,
@@ -2067,29 +2172,37 @@ static std::uint32_t lowDelayPEncodeMultiTile(
     // HBD paths and the 64x64 no-filter single-tile path keep identity GM.
     int gmWmtype = 0;
     int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
-    // P4-12k (fix-forward of P4-12j): accept TRANSLATION models only, on every
-    // 8-bit 4:2:0/mono multi-tile grid. A TRANSLATION GLOBALMV MV is constant
+    // P4-12k (fix-forward of P4-12j): TRANSLATION models are accepted on the
+    // 8-bit 4:2:0/mono multi-tile grids. A TRANSLATION GLOBALMV MV is constant
     // over the frame (gm_get_motion_vector, aom mv.h:245-272: row = wmmat[0] >>
-    // 13, col = wmmat[1] >> 13), so the tile-local decision at origin (0,0)
-    // and the decoder's frame-position derivation agree. ROTZOOM/AFFINE
-    // models derive the GLOBALMV MV (and the warp prediction) from the
-    // block's frame position (mv.h:275-296): with the per-tile decisions
-    // running on 64x64 tile-local planes at origin, tiles away from (0,0)
-    // predicted wrong (measured: rotated 128x128 content mismatched the
-    // decoders on 34,259 bytes). Nontranslational models are rejected here
-    // and the frame keeps the identity GM until the tile decisions carry the
-    // frame block origin (next slice).
+    // 13, col = wmmat[1] >> 13), so the tile-local decision at origin (0,0) and
+    // the decoder's frame-position derivation agree. P4-12k rejected
+    // ROTZOOM/AFFINE then (their GLOBALMV MV and warp prediction depend on the
+    // block's frame position, mv.h:275-296; measured then: rotated 128x128
+    // content mismatched the decoders on 34,259 bytes).
     // P4-12o: with the P4-12m ref-MV stack fill (empty nearest/near slots take
     // the global MV, matching the decoder) the earlier out-of-scope grid
     // mismatches (192x128 3x2, 128x256 2x4, 64x128 1x2, 320x192 5x3, 384x256
     // 6x4) are gone: every 64x64 tile grid is eligible for the TRANSLATION
-    // model. ROTZOOM/AFFINE still keep the identity model until the tile
-    // decisions carry the frame block origin and a full-frame warp window.
+    // model.
+    // P4-12p: ROTZOOM is accepted on the 8-bit 4:2:0/mono multi-tile path when
+    // the warped footprint fits every tile's padded reference window;
+    // AFFINE is not produced by the gm_level 2 estimator and, like 4:4:4/4:2:2
+    // and HBD, keeps the identity model for nontranslational estimates.
     // P4-12m: the 8-bit 4:4:4/4:2:2 searched leaf carries the same frame-level
     // TRANSLATION model on the verified grids. Its per-tile proxy decision and
     // real-plane re-rank use the preset, and the ref-MV stack fills empty
     // slots with the global MV (gridAmvp), so NEARESTMV/GLOBALMV decisions
     // match the decoder's MV derivation.
+    // P4-12p: on the 8-bit 4:2:0/mono multi-tile path a ROTZOOM model (the
+    // estimator's search end) is accepted when the whole warped footprint of
+    // every tile stays inside the tile's padded reference window
+    // (ldpGmRotzoomFits). The decisions keep their translation preset at the
+    // tile-centre global MV (the decoder's frame-position derivation for this
+    // 64x64 tile); the emission predicts GLOBALMV through the warp with the
+    // window model and the 128-px padded window around the tile (gmBorder).
+    // 4:4:4/4:2:2 and HBD keep the TRANSLATION-only rule.
+    int gmBorder = 0;
     if (!keyframe) {
         std::int64_t totalSad = 0;
         for (int r = 0; r < H; ++r)
@@ -2127,6 +2240,35 @@ static std::uint32_t lowDelayPEncodeMultiTile(
             if (gr.applied && gr.field.wmtype == 1 /* TRANSLATION */) {
                 gmWmtype = 1;
                 for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+            } else if (gr.applied && gr.field.wmtype == 2 /* ROTZOOM */ &&
+                       !(enc->chroma444 || enc->chroma422) &&
+                       ldpGmRotzoomFits(gr.field.wmmat, W, H)) {
+                gmWmtype = 2;
+                for (int k = 0; k < 6; ++k) gmWmmat[k] = gr.field.wmmat[k];
+                // The ROTZOOM convention warpPlane enforces; the estimator
+                // already returns it, pin it here so the window translation
+                // and the header agree.
+                gmWmmat[4] = -gmWmmat[3];
+                gmWmmat[5] = gmWmmat[2];
+                // The header transmits ROTZOOM translation terms with 6
+                // fractional bits (>> 10) and the alpha terms with 15
+                // fractional bits (>> 1): quantize the model to that precision
+                // so the encoder's warp is exactly the decoder's reconstructed
+                // model, and keep the transmitted values inside the signed
+                // subexp bounds (n = 1 << HD_GM_ABS_TRANS_BITS).
+                gmWmmat[0] = (gmWmmat[0] >> 10) << 10;
+                gmWmmat[1] = (gmWmmat[1] >> 10) << 10;
+                gmWmmat[2] = (gmWmmat[2] >> 1) << 1;
+                gmWmmat[3] = (gmWmmat[3] >> 1) << 1;
+                const int t0 = gmWmmat[0] >> 10, t1 = gmWmmat[1] >> 10;
+                const int a2 = (gmWmmat[2] >> 1) - 32768, a3 = gmWmmat[3] >> 1;
+                if (t0 < -4096 || t0 > 4096 || t1 < -4096 || t1 > 4096 ||
+                    a2 < -4096 || a2 > 4096 || a3 < -4096 || a3 > 4096) {
+                    gmWmtype = 0;
+                    for (int k = 0; k < 6; ++k) gmWmmat[k] = 0;
+                } else {
+                    gmBorder = kF1Border;
+                }
             }
         }
     }
@@ -2390,13 +2532,43 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 in.distToCostTh = 0xFFFF;
                 // P4-12j: the frame-level GM preset (zero = no GM).
                 if (gmWmtype != 0) {
-                    in.gmPresetWmtype = gmWmtype;
-                    for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    if (gmBorder > 0) {
+                        // P4-12p: ROTZOOM - the decision's translation preset
+                        // at the tile-centre global MV.
+                        in.gmPresetWmtype = 1;
+                        ldpGmRotzoomPreset(gmWmmat, px, py, in.gmPresetWmmat);
+                    } else {
+                        in.gmPresetWmtype = gmWmtype;
+                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                    }
                 }
                 pipeline::cl::ClBlk blk{};
                 pipeline::InterDecisionTrace tr{};
                 std::vector<pipeline::InterCarriedState> carried(1);
                 (void)pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+                if (gmBorder > 0) {
+                    // P4-12p: the emission predicts a ROTZOOM GLOBALMV block
+                    // through the warp with the frame model in the tile
+                    // window's coordinates; the carrier's wm[0] drives the
+                    // prediction adapter.
+                    int winWm[6];
+                    int mvx = 0, mvy = 0;
+                    ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                    ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                    blk.wm[0] = motion::amvp::WarpedMotionParams{};
+                    blk.wm[0].wmtype = motion::amvp::ROTZOOM;
+                    for (int k = 0; k < 6; ++k) blk.wm[0].wmmat[k] = winWm[k];
+                    // Every leaf of a ROTZOOM frame is coded GLOBALMV: the
+                    // decoder derives the tile-centre MV from the frame model
+                    // and predicts through the warp, and no AMVP-stack MV is
+                    // coded. (The decision's translational costs only rank
+                    // skip/TX depth and the candidate list.)
+                    blk.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                    blk.block_mi.mv[0][0] = mvx;
+                    blk.block_mi.mv[0][1] = mvy;
+                    blk.block_mi.mv[1][0] = 0;
+                    blk.block_mi.mv[1][1] = 0;
+                }
                 tileDecisions[(std::size_t)tileIndex] = blk;
                 if (tileIndex == 0 && result != nullptr) {
                     result->chosenIndex = tr.chosenIndex;
@@ -2417,7 +2589,7 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                     baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64, &blk,
                     nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true, nullptr,
-                    enc->monochrome);
+                    enc->monochrome, gmBorder);
                 }
                 if (tileIndex == tileCount - 1) {
                     lastTileInter = pipeline::interCdfSnapshot();
@@ -2690,13 +2862,32 @@ entUnits[p].data()
                     // P4-12l: the restoration pass-2 re-decision uses the same
                     // frame-level GM preset as pass 1 (the header carries it).
                     if (gmWmtype != 0) {
-                        in.gmPresetWmtype = gmWmtype;
-                        for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        if (gmBorder > 0) {
+                            in.gmPresetWmtype = 1;
+                            ldpGmRotzoomPreset(gmWmmat, px, py, in.gmPresetWmmat);
+                        } else {
+                            in.gmPresetWmtype = gmWmtype;
+                            for (int k = 0; k < 6; ++k) in.gmPresetWmmat[k] = gmWmmat[k];
+                        }
                     }
                     pipeline::cl::ClBlk blk2{};
                     pipeline::InterDecisionTrace tr2{};
                     std::vector<pipeline::InterCarriedState> carried2(1);
                     (void)pipeline::decideInterBlock64(in, &blk2, &tr2, carried2.data());
+                    if (gmBorder > 0) {
+                        int winWm[6];
+                        int mvx = 0, mvy = 0;
+                        ldpGmRotzoomWindowModel(gmWmmat, px, py, gmBorder, winWm);
+                        ldpGmRotzoomTileMv(gmWmmat, px, py, &mvx, &mvy);
+                        blk2.wm[0] = motion::amvp::WarpedMotionParams{};
+                        blk2.wm[0].wmtype = motion::amvp::ROTZOOM;
+                        for (int k = 0; k < 6; ++k) blk2.wm[0].wmmat[k] = winWm[k];
+                        blk2.block_mi.mode = (l16_rdo::PredictionMode)15;  // GLOBALMV
+                        blk2.block_mi.mv[0][0] = mvx;
+                        blk2.block_mi.mv[0][1] = mvy;
+                        blk2.block_mi.mv[1][0] = 0;
+                        blk2.block_mi.mv[1][1] = 0;
+                    }
                     if (t == 0 && result != nullptr) {
                         result->pass2GmApplied = (gmWmtype != 0) ? 1u : 0u;
                         result->pass2Mode = blk2.block_mi.mode;
@@ -2706,7 +2897,7 @@ entUnits[p].data()
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64,
                         &blk2, nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true,
-                        &rstTile, enc->monochrome);
+                        &rstTile, enc->monochrome, gmBorder);
                     }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -2784,6 +2975,18 @@ entUnits[p].data()
         if (enc->prevGmWmtype != 0) {
             frame.refGmWmtype[1] = enc->prevGmWmtype;
             for (int k = 0; k < 6; ++k) frame.refGmWmmat[1][k] = enc->prevGmWmmat[k];
+        } else {
+            // P4-12p: the reference is a keyframe: the decoder's
+            // ref_global_motion[LAST] is the identity model. The ROTZOOM
+            // header delta is written against its wmmat[2]/[3]/[5], so the
+            // identity matrix is spelled out (zeros desynced the ROTZOOM
+            // header).
+            frame.refGmWmmat[1][0] = 0;
+            frame.refGmWmmat[1][1] = 0;
+            frame.refGmWmmat[1][2] = 65536;
+            frame.refGmWmmat[1][3] = 0;
+            frame.refGmWmmat[1][4] = 0;
+            frame.refGmWmmat[1][5] = 65536;
         }
     }
     std::vector<const std::uint8_t*> tilePtrs;
@@ -2807,7 +3010,16 @@ entUnits[p].data()
     // and this frame's applied model becomes the next frame's ref_global_motion.
     enc->prevSrcY = srcY;
     enc->prevGmWmtype = gmWmtype;
-    for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
+    if (gmWmtype != 0) {
+        for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
+    } else {
+        enc->prevGmWmmat[0] = 0;
+        enc->prevGmWmmat[1] = 0;
+        enc->prevGmWmmat[2] = 65536;
+        enc->prevGmWmmat[3] = 0;
+        enc->prevGmWmmat[4] = 0;
+        enc->prevGmWmmat[5] = 65536;
+    }
     enc->frameIndex++;
     return tuSize;
 }
@@ -3249,8 +3461,10 @@ std::uint32_t lowDelayPEncodeFrame10(
     // decisions get the fixed model as a preset and the frame header carries
     // the same model for LAST_FRAME. Named deviation: the ME-SAD level gate
     // uses the zero-motion frame SAD proxy like the 8-bit path. P4-12o: every
-    // tile grid is eligible for the TRANSLATION model; ROTZOOM/AFFINE keep the
-    // identity model until the tile decisions carry the frame block origin.
+    // tile grid is eligible for the TRANSLATION model. P4-12p leaves the HBD
+    // path on the TRANSLATION-only rule: ROTZOOM/AFFINE keep the identity
+    // model here (the HBD re-rank predicts on real HBD planes with translation
+    // MC; warp prediction of the HBD leaves is still open).
     int gmWmtype = 0;
     int gmWmmat[6] = {0, 0, 0, 0, 0, 0};
     pixels::Plane src8Full(W, H, kF1Border);
@@ -4268,6 +4482,15 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
         if (enc->prevGmWmtype != 0) {
             frame.refGmWmtype[1] = enc->prevGmWmtype;
             for (int k = 0; k < 6; ++k) frame.refGmWmmat[1][k] = enc->prevGmWmmat[k];
+        } else {
+            // P4-12p: identity reference model with the identity matrix spelled
+            // out (the frame-header GM delta reference).
+            frame.refGmWmmat[1][0] = 0;
+            frame.refGmWmmat[1][1] = 0;
+            frame.refGmWmmat[1][2] = 65536;
+            frame.refGmWmmat[1][3] = 0;
+            frame.refGmWmmat[1][4] = 0;
+            frame.refGmWmmat[1][5] = 65536;
         }
     }
     std::vector<const std::uint8_t*> tilePtrs;
@@ -4292,7 +4515,16 @@ nullptr : reconV, enc);
     // and this frame's applied model as the next frame's reference-picture GM.
     enc->prevSrcY = src8Full;
     enc->prevGmWmtype = gmWmtype;
-    for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
+    if (gmWmtype != 0) {
+        for (int k = 0; k < 6; ++k) enc->prevGmWmmat[k] = gmWmmat[k];
+    } else {
+        enc->prevGmWmmat[0] = 0;
+        enc->prevGmWmmat[1] = 0;
+        enc->prevGmWmmat[2] = 65536;
+        enc->prevGmWmmat[3] = 0;
+        enc->prevGmWmmat[4] = 0;
+        enc->prevGmWmmat[5] = 65536;
+    }
     enc->frameIndex++;
     return tuSize;
 }

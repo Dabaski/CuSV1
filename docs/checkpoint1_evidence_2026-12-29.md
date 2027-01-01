@@ -73,7 +73,8 @@ The keyframe and 8-bit low-delay P surfaces are broad.
 2026-12-31 update (P4-12m): frame-level TRANSLATION global motion now also runs for the 8-bit 4:4:4/4:2:2 low-delay P searched leaf on the verified tile grids (128x128, 256x256, 256x128, 128x64), and the encoder's reference-MV stack fills unused nearest/near slots with the global MV, matching the decoder (aom av1/common/mvref_common.c setup_ref_mv_list lines 776-784) and the reference encoder (SVT adaptive_mv_pred.c lines 644-646). Root cause of the earlier 4:4:4/4:2:2 GM decode failure: with a non-identity GM frame header a per-tile 64x64 block at tile origin has no neighbours, so the decoder's NEARESTMV decodes to the global MV; the encoder's gridAmvp built its MV stack under the identity model and a rerank winner carried NEARESTMV mv (0,0), so both decoders rejected the stream. `src/l6_pipeline/inter_grid_ctx.h/.cpp` adds gmWmtype/gmWmmat to GridAmvpInput and seeds gmParams[LAST_FRAME]; `src/l6_pipeline/inter_decision.cpp` buildAmvp passes the explicit frame-level preset (production low-delay P paths); `src/l19_encoder/forced_inter_driver.cpp` enables the GM block for the 8-bit 4:4:4/4:2:2 leaf on the verified grids, presets its proxy decision, and reports gmApplied/gmWmtype/gmWmmat for 4:4:4/4:2:2. The estimated-GM 2x2 artifact grid driver keeps its pre-P4-12m stack behaviour (its committed dtrace5 golden rows measure refMvCount 0 / leaf 0 NEARESTMV mv 0). Tests: new l6 `P4-12m: gridAmvp fills empty LAST MV slots with the global MV` (identity 0; translation wmmat 131072/262144 -> MV 32,16); new l19 `P4-12m: 8-bit 4:4:4/4:2:2 low-delay P carries frame-level GM at the global MV` (4:4:4 and 4:2:2 translated noise: gmApplied 1, gmWmtype 1, mode 15 or 13, mv 32,16); P4-12l assertion updated to accept pass2Mode 15 or 13 (recaptured RED false with the pass-2 preset removed). RED: l6 compile error C2039 gmWmtype is not a member of GridAmvpInput (red_gm_mv_stack_compile.log); l19 `CHECK( d1.gmApplied == 1 )` 0 vs 1, `CHECK( d1.gmWmtype == 1 )` 0 vs 1, mode not 15/13, `CHECK( d1.mvX == 32 )` 30 vs 32, `CHECK( d1.mvY == 16 )` 14 vs 16; 16 assertions, 8 failed (red_gm_444_behavior.log). GREEN: focused l6 1 case/6 assertions (green_gm_mv_stack_l6.log); l19 P4-12l:*,P4-12m:* 2 cases/23 assertions (green_gm_p2_p4_12m.log); full l6 579/579, 1,499,098 (l6_after_gm_mv2.log); l19 62/62, 186,689 (l19_after_gm_mv2.log); l15 312/312, 31,611 (l15_after_gm_mv.log); CLI 79/79, 958,189 (cli_after_gm_mv.log). probe_ldp_gm_444.py 16 cases ALL_OK (probe_ldp_gm_444.log; old = CLI from c518858, new = current): 4:4:4 translated 128x128 85,526 -> 31,632 B, 256x256 364,474 -> 126,357 B, 256x128 163,796 -> 63,289 B, 128x64 27,814 -> 15,860 B, restoration 85,420 -> 31,692 B; 4:2:2 translated 128x128 55,925 -> 21,355 B, 256x256 236,747 -> 85,296 B, 256x128 106,805 -> 42,810 B, 128x64 18,080 -> 10,741 B, restoration 55,958 -> 21,403 B; static, rotated and 192x128 unchanged; every new stream decodes with both FFmpeg/libdav1d and libaom-av1 to the encoder recon. probe_ldp_gm.py 14 cases ALL_OK (the old 4:4:4 case expectation is now changed: 25,748 -> 11,035 B); probe_ldp_gm_rest.py 4 cases ALL_OK (restoration 128x128 7,205 -> 6,635 B, 256x256 28,452 -> 26,329 B, deblock+CDEF+restoration 7,221 -> 6,655 B, static 4,660 B unchanged and decodes); fixed-qp probes ALL_OK (probes_after_gm_mv.log). Proof-matrix part 3 (936 cases, 512.6 s) and part 4 (1,392 cases, 767.7 s) re-run in isolated output dirs: 0 failures (size3_all_gm5.log, size4_all_gm5.log). Full Release CTest 25/25 in 281.61 s (ctest_release_gm5.log); full Debug ASan CTest 25/25 in 1123.53 s (ctest_asan_gm5.log); GATE unchanged (920,796 B / 442 lines, SHA-256 6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C); FATE PASS 32 / FAIL 0.
 2026-12-31 update (P4-12n): frame-level TRANSLATION GM now also runs for HBD (10/12-bit) low-delay P on the verified tile grids (128x128, 256x256, 256x128, 128x64), for 4:2:0/mono and 4:4:4/4:2:2. The HBD path estimates the model from the downshifted 8-bit luma of the current source vs the previous source (CORNERS, setGmControlsLevel2), presets it into both 8-bit downshifted proxy decisions, carries it in the HBD frame header (gmWmtype/gmWmmat LAST and the refGm delta chain) and reports gmApplied/gmWmtype/gmWmmat on F1FrameDecision. The HBD re-rank keeps the trace candidate at the global MV, and gridAmvp's preset ref-MV stack fill makes NEARESTMV/GLOBALMV agree with the decoder's global-MV default. `src/l19_encoder/forced_inter_driver.cpp`: lowDelayPEncodeFrame10 builds an 8-bit downshifted full-frame source plane, estimates GM once per P frame on the verified grids, seeds the presets in the 4:4:4/4:2:2 and 4:2:0/mono proxy decisions, writes the header GM/refGm fields, reports the model on result and stores prevSrcY/prevGm* at end of frame (reusing the 8-bit session state). Test: new l19 `P4-12n: HBD low-delay P carries frame-level GM at the global MV` (128x128 translated noise: 10-bit and 12-bit 4:2:0, 10-bit 4:4:4 and 10-bit 4:2:2; gmApplied 1, gmWmtype 1, mode 15 or 13, mv 32,16). RED: `CHECK( d1.gmApplied == 1 )` 0 vs 1, `CHECK( d1.gmWmtype == 1 )` 0 vs 1, mode not 15/13, `CHECK( d1.mvX == 32 )` 30 vs 32, `CHECK( d1.mvY == 16 )` 16/18 vs 16 for the four configurations; 1 case, 32 assertions, 16 failed (red_gm_hbd_behavior.log). GREEN: focused l19 P4-12n 1 case/32 assertions (green_gm_hbd_l19.log); full l19 63/63, 186,721 (l19_after_gm_hbd.log); l6 579/579, 1,499,098 (l6_after_gm_hbd.log); l15 312/312, 31,611 (l15_after_gm_hbd.log); CLI 79/79, 958,189 (cli_after_gm_hbd.log). probe_ldp_gm_hbd.py 23 cases ALL_OK (probe_ldp_gm_hbd.log; old = CLI from c518858, new = current): 10-bit 4:2:0 128x128 43,720 -> 16,341 B, 256x256 175,897 -> 65,153 B, 256x128 84,264 -> 32,635 B, 128x64 20,082 -> 8,200 B, restoration 43,817 -> 16,394 B; 12-bit 4:2:0 43,907 -> 16,313 B, restoration 43,979 -> 16,382 B; 10-bit mono 28,167 -> 11,079 B; 10-bit 4:4:4 92,719 -> 31,752 B, 256x128 179,171 -> 63,575 B, restoration 92,838 -> 31,843 B; 10-bit 4:2:2 60,030 -> 21,489 B, 256x128 116,428 -> 42,956 B, restoration 60,138 -> 21,556 B; static, rotated and 192x128 unchanged; every new stream decodes with both FFmpeg/libdav1d and libaom-av1 to the encoder recon. probe_ldp_gm.py 14 cases ALL_OK (10-bit 4:2:0 case now changed: 18,230 -> 8,195 B); probe_ldp_gm_444.py 16 cases ALL_OK; probe_ldp_gm_rest.py 4 cases ALL_OK; fixed-qp probes ALL_OK (probes_after_gm_hbd.log). Proof-matrix part 3 (936 cases, 513.3 s) and part 4 (1,392 cases, 767.8 s) re-run in isolated output dirs: 0 failures (size3_all_gm6.log, size4_all_gm6.log). Full Release CTest 25/25 in 282.00 s (ctest_release_gm6.log); full Debug ASan CTest 25/25 in 1127.85 s (ctest_asan_gm6.log); GATE unchanged (920,796 B / 442 lines, SHA-256 6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9C); FATE PASS 32 / FAIL 0.
 2026-12-31 update (P4-12o): TRANSLATION frame-level GM is enabled on every low-delay P 64x64 tile grid; the gmGridVerified restriction is removed in `lowDelayPEncodeMultiTile` (8-bit) and `lowDelayPEncodeFrame10` (HBD). The earlier out-of-scope grid mismatches (192x128 3x2, 128x256 2x4, 64x128 1x2, 320x192 5x3, 384x256 6x4) were the same P4-12m ref-MV stack bug: NEARESTMV candidates carried mv (0,0) while the decoder filled the empty nearest/near MV slots with the global MV. With the stack fill in place, both decoders accept the all-grid streams for 8-bit 4:2:0/mono/4:4:4/4:2:2 and HBD 10/12-bit. ROTZOOM/AFFINE still keep the identity model (they need the frame block origin and a full-frame warp window). Test: new l19 `P4-12o: translation GM on non-power-of-two tile grids (192x128, 3x2)` (8-bit 4:2:0, 10-bit 4:2:0, 8-bit 4:4:4 translated noise: gmApplied 1, gmWmtype 1, mode 15 or 13, mv 32,16). RED on a0b701a: `CHECK( d1.gmApplied == 1 )` 0 vs 1, `CHECK( d1.gmWmtype == 1 )` 0 vs 1, mode not 15/13 for all three kinds; `CHECK( d1.mvY == 16 )` 18 vs 16 (kind 0) and 14 vs 16 (kinds 1 and 2); 1 case, 24 assertions, 12 failed (red_gm_allgrid_behavior.log). GREEN: focused P4-12o,12n,12m,12l,12k,12j 7 cases/99 assertions (green_gm_allgrid_l19.log); full l19 64/64, 186,745 (l19_after_gm_allgrid.log); l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79, 958,189. probe_ldp_gm.py 14 cases ALL_OK: out-of-scope shapes now change and decode: 192x128 10,536 -> 9,792 B, 128x256 14,119 -> 13,091 B, 64x128 3,617 -> 3,376 B, 320x192 26,319 -> 24,284 B, 384x256 42,031 -> 38,924 B; static and rotated unchanged. probe_ldp_gm_444.py 22 cases ALL_OK (4:4:4 192x128 142,773 -> 47,416 B, 128x256 170,361 -> 63,183 B, 64x128 35,010 -> 15,863 B, restoration 192x128 142,864 -> 47,496 B; 4:2:2 192x128 92,649 -> 32,005 B, 128x256 108,798 -> 42,689 B, 64x128 22,536 -> 10,761 B, restoration 192x128 92,747 -> 32,079 B). probe_ldp_gm_hbd.py 30 cases ALL_OK (10-bit 4:2:0 192x128 67,609 -> 24,440 B, 128x256 80,182 -> 32,536 B, 64x128 16,294 -> 8,204 B, restoration 192x128 67,721 -> 24,522 B; 10-bit 4:4:4 192x128 143,430 -> 47,681 B, 128x256 171,314 -> 63,462 B, restoration 192x128 143,552 -> 47,799 B; 10-bit 4:2:2 192x128 93,052 -> 32,210 B, 128x256 110,408 -> 42,902 B, restoration 192x128 93,203 -> 32,313 B). probe_ldp_gm_rest.py 5 cases ALL_OK (restoration 4:2:0 192x128 10,709 -> 9,963 B); fixed-qp probes ALL_OK (probes_after_gm_allgrid.log). Proof-matrix part 3 (936 cases, 507.5 s) and part 4 (1,392 cases, 758.8 s) re-run in isolated output dirs: 0 failures (size3_all_gm7.log, size4_all_gm7.log). Full Release CTest 25/25 in 282.00 s (ctest_release_gm7.log); full Debug ASan CTest 25/25 in 1131.93 s (ctest_asan_gm7.log); GATE unchanged (920,796 B / 442 lines, SHA-256 6156095278ECF3C52096343C5479975DBFE6D0E2C55EFC29B816894C8372BB9BC); FATE PASS 32 / FAIL 0.
-2026-12-31 latest measured: full Release CTest 25/25 in 282.00 s; full Debug ASan CTest 25/25 in 1131.93 s; FATE PASS 32 / FAIL 0; full l15 rc suite 312/312 cases, 31,611 assertions; full l19 encoder suite 64/64 cases, 186,745 assertions; `av1_cli_tests` 79/79 cases, 958,189 assertions; full l6 pipeline suite 579/579 cases, 1,499,098 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the P4-12o all-grid GM code with isolated output directories).
+2026-12-31 update (P4-12p): ROTZOOM frame-level GM now runs on the 8-bit 4:2:0/mono low-delay P multi-tile path. The gm_level 2 CORNERS estimator already recovers ROTZOOM on rotated content; the encoder accepts it when the warped footprint of every 64x64 tile stays inside the tile's 128-px padded reference window (`ldpGmRotzoomFits`). Each tile decision keeps a TRANSLATION preset at the tile-centre global MV (the decoder's GLOBALMV MV for the block position) and every leaf is coded GLOBALMV; the emission (`encodeFrameInterQ` trailing `gmBorder`) predicts through the warp with the frame model expressed in the tile window's coordinates and the window base/origin, while the frame header carries the frame-coordinate ROTZOOM model (`gmWmtype` 2) and spells out the identity reference model for the header delta. AFFINE (not produced by gm_level 2), 4:4:4/4:2:2 and HBD stay TRANSLATION-only. probe_ldp_gm.py 22 cases ALL_OK (rotated 2x2/3x2/2x4/4x4/2x1, mono, textured chroma, restoration); both decoders match the encoder recon.
+2026-12-31 latest measured: full Release CTest 25/25 in 282.90 s; full Debug ASan CTest 25/25 in 1133.66 s; FATE PASS 32 / FAIL 0; full l15 rc suite 312/312 cases, 31,611 assertions; full l19 encoder suite 65/65 cases, 186,753 assertions; `av1_cli_tests` 79/79 cases, 958,189 assertions; full l6 pipeline suite 579/579 cases, 1,499,098 assertions; bounded size-matrix probe 16,200 decoder-verified cases, 0 failures (part 3 936 and part 4 1,392 re-run on the P4-12p ROTZOOM GM code with isolated output directories).
 The snapshot below records HEAD 1b80bc0.
 Multi-tile restoration is wired for low-delay P and for explicit multi-tile keyframe/all-intra grids.
 This record lists the measured state at HEAD
@@ -4219,3 +4220,81 @@ window.
   `build/n2_ref_probe/size4_all_gm7.log`,
   `build/n2_ref_probe/ctest_release_gm7.log`,
   `build/n2_ref_probe/ctest_asan_gm7.log`.
+
+
+## ROTZOOM global motion on 8-bit 4:2:0/mono low-delay P (P4-12p) (2026-12-31)
+
+The gm_level 2 estimator (CORNERS, TRANSLATION..ROTZOOM) recovers a ROTZOOM
+model on rotated content; P4-12k rejected it because the per-tile decisions
+ran on tile-local planes at origin (0,0). P4-12p carries it on the 8-bit
+4:2:0/mono multi-tile path.
+
+- `src/l19_encoder/forced_inter_driver.cpp`: accepts `wmtype 2` when the
+  warped footprint of every 64x64 tile (`[px-8, px+78]` mapped through the
+  affine model) stays 16 px inside the tile's 128-px padded reference window
+  in every non-frame-edge direction (`ldpGmRotzoomFits`); quantizes the model
+  to the header's transmitted precision (translation >> 10, alpha >> 1) and
+  checks the signed subexp bounds. Each tile decision gets a TRANSLATION
+  preset at the tile-centre global MV (`ldpGmRotzoomTileMv`: block centre
+  `mi*4 + 32 - 1`, `gm_get_motion_vector_enc` formula); every leaf is emitted
+  as GLOBALMV with the frame ROTZOOM model expressed in the tile window's
+  coordinates (`ldpGmRotzoomWindowModel`, window origin `(px-128, py-128)`).
+  The restoration pass-2 re-decision and emission use the same window.
+- `src/l6_pipeline/pipeline.h` / `pipeline.cpp`: `encodeFrameInterQ` gained a
+  trailing `gmBorder` (default 0, so every earlier caller is byte-identical).
+  With `gmBorder = 128` the prediction carrier's reference pointers sit at the
+  window base, the block origin/frame dims are `(128, 128)` / 320x320, and the
+  destination origin is overridden to `(0, 0)` (`dst_origin_x/y/set` on
+  `InterPredictionArgs` and `InterCodingLoopCarrier`) so the prediction still
+  lands at the tile origin while the recon planes keep their own 8-px padding;
+  `blk.wm[0]` drives the l17 warp and translational blocks read the same
+  pixels. `src/l19_encoder/inter_prediction_adapter.cpp` uses the destination
+  origin for the recon write and keeps `blk_org_x/y` as the reference origin in
+  the warp arm and the generic luma/chroma arms.
+- Debug ASan finding fixed in the same slice: the first emission form formed
+  `&reconY.at(-128, -128)` on the 8-px-padded tile recon plane (invalid vector
+  subscript in the Debug STL build; ASan l19 aborted with 0xc0000409). The
+  destination-origin override above replaced it; no out-of-bounds recon pointer
+  is formed.
+- Header reference model: the frame-header GM delta is written against the
+  decoder's `ref_global_motion[LAST]`; for a keyframe reference that is the
+  identity model with matrix `{0, 0, 1<<16, 0, 0, 1<<16}`, which the driver
+  now spells out instead of zeros (zeros desynced the ROTZOOM header; both
+  decoders rejected the stream until fixed).
+- Test: new l19 `P4-12p: 8-bit low-delay P carries a frame-level ROTZOOM
+  model` (128x128 rotated 4 deg: gmApplied 1, gmWmtype 2, mode 15 GLOBALMV);
+  P4-12k's rotated block now expects the ROTZOOM acceptance.
+- RED on `ae9db9f`: `CHECK( d1.gmApplied == 1 )` 0 vs 1, `CHECK( d1.gmWmtype
+  == 2 )` 0 vs 2, mode not 15 for 8-bit 4:2:0; 1 case, 7 assertions, 3 failed
+  (red_gm_rot_behavior.log).
+- GREEN: focused P4-12p..P4-12j 8 cases / 107 assertions
+  (green_gm_rot_l19.log); full l19 65/65, 186,753; l6 579/579, 1,499,098; l15
+  312/312, 31,611; CLI 79/79, 958,189.
+- `probe_ldp_gm.py` 22 cases ALL_OK: rotated 128x128 10,202 -> 10,526 B,
+  192x128 15,306 -> 15,828 B, 128x256 20,453 -> 21,256 B, 256x256 40,748 ->
+  43,036 B, 128x64 5,104 -> 5,320 B, mono 10,178 -> 10,497 B, textured chroma
+  18,015 -> 18,657 B, restoration 10,260 -> 9,852 B; rotated static 2,970 B
+  unchanged; translated values unchanged; every new stream decodes with both
+  FFmpeg/libdav1d and libaom-av1 to the encoder recon.
+- `probe_ldp_gm_444.py` 22 cases ALL_OK; `probe_ldp_gm_hbd.py` 30 cases
+  ALL_OK; `probe_ldp_gm_rest.py` 5 cases ALL_OK; 16 legacy fixed-qp/HBD
+  probes ALL_OK.
+- Proof-matrix part 3 (936 cases, 514.3 s) and part 4 (1,392 cases,
+  771.1 s) re-run in isolated output dirs: 0 failures.
+- Full Release CTest 25/25 in 282.90 s; full Debug ASan CTest 25/25 in
+  1133.66 s; GATE unchanged; FATE PASS 32 / FAIL 0.
+- Evidence files: `build/n2_ref_probe/red_gm_rot_behavior.log`,
+  `build/n2_ref_probe/green_gm_rot_l19.log`,
+  `build/n2_ref_probe/l19_after_gm_rot.log`,
+  `build/n2_ref_probe/l6_after_gm_rot.log`,
+  `build/n2_ref_probe/l15_after_gm_rot.log`,
+  `build/n2_ref_probe/cli_after_gm_rot.log`,
+  `build/n2_ref_probe/probe_ldp_gm.log`,
+  `build/n2_ref_probe/probe_ldp_gm_444.log`,
+  `build/n2_ref_probe/probe_ldp_gm_hbd.log`,
+  `build/n2_ref_probe/probe_ldp_gm_rest.log`,
+  `build/n2_ref_probe/probes_after_gm_rot.log`,
+  `build/n2_ref_probe/size3_all_gm9.log`,
+  `build/n2_ref_probe/size4_all_gm9.log`,
+  `build/n2_ref_probe/ctest_release_gm9.log`,
+  `build/n2_ref_probe/ctest_asan_gm9.log`.

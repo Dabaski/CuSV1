@@ -1204,6 +1204,9 @@ void buildInterPredictionArgs(const InterCodingLoopCarrier& c, InterPredictionAr
     ia.shape = c.shape;
     ia.blk_org_x = c.blk_org_x;
     ia.blk_org_y = c.blk_org_y;
+    ia.dst_origin_x = c.dst_origin_x;
+    ia.dst_origin_y = c.dst_origin_y;
+    ia.dst_origin_set = c.dst_origin_set;
     ia.component_mask = c.has_uv ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask;
     ia.encoder_bit_depth = c.encoder_bit_depth;
     ia.is_16bit = c.is_16bit;
@@ -1557,7 +1560,6 @@ bool encodeB(EncodeBCarrier& c, int mi_row, int mi_col, EcBlk** output) {
 
 }  // namespace cl
 }  // namespace pipeline
-
 
 
 

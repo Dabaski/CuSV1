@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <algorithm>
 #include <fstream>
 #include <memory>
@@ -3097,13 +3098,15 @@ TEST_CASE("P4-12j: low-delay P 8-bit 4:2:0 estimates frame-level global motion")
 }
 
 // P4-12k (fix-forward of P4-12j): the production frame-level GM accepts
-// TRANSLATION models only, on the verified tile grids. A TRANSLATION GLOBALMV
-// MV is constant over the frame; ROTZOOM/AFFINE derive it from the block's
-// frame position (aom mv.h:275-296), which the tile-local decisions at origin
-// (0,0) cannot represent (measured: rotated 128x128 content mismatched the
-// decoders on 34,259 bytes). The verified grids are 2x2, 4x4, 4x2 and 2x1
-// (128x128, 256x256, 256x128, 128x64); other grids keep the identity model.
-TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid and rejects ROTZOOM") {
+// TRANSLATION models. A TRANSLATION GLOBALMV MV is constant over the frame;
+// ROTZOOM/AFFINE derive it from the block's frame position (aom mv.h:275-296),
+// which the tile-local decisions at origin (0,0) could not represent at
+// P4-12k (measured then: rotated 128x128 content mismatched the decoders on
+// 34,259 bytes). P4-12k accepted the verified grids (2x2, 4x4, 4x2 and 2x1)
+// and P4-12o extended TRANSLATION to every grid; P4-12p now accepts ROTZOOM on
+// the 8-bit 4:2:0/mono path through the tile reference window (see the P4-12p
+// case at the end of this file).
+TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid; P4-12p accepts ROTZOOM") {
     // 256x128 (4x2 tiles) translated noise: GM applies (gmApplied 1,
     // gmWmtype 1 TRANSLATION).
     {
@@ -3152,9 +3155,10 @@ TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid an
         l19_encoder::lowDelayPDestroy(enc);
     }
     // 128x128 (2x2 tiles) with frame 1 rotated 4 degrees: the CORNERS
-    // estimation recovers a non-translational model; production must reject it
-    // and keep identity GM (gmApplied 0), because the tile-local decision
-    // cannot express position-dependent GLOBALMV MVs.
+    // estimation recovers a ROTZOOM model. P4-12k rejected it (identity GM)
+    // because the tile-local decision was translation-only; P4-12p accepts it
+    // for 8-bit 4:2:0/mono while the warped footprint fits each tile's padded
+    // reference window: gmApplied 1, gmWmtype 2 (ROTZOOM).
     {
         const int W = 128, H = 128;
         pixels::Plane f0Y(W, H, 8), f0U(W / 2, H / 2, 8), f0V(W / 2, H / 2, 8);
@@ -3198,8 +3202,9 @@ TEST_CASE("P4-12k: production GM accepts TRANSLATION on the verified 4x2 grid an
         REQUIRE(l19_encoder::lowDelayPEncodeFrame(
                     enc, f1Y, f1U, f1V, out.data(), (std::uint32_t)out.size(), &recY, &recU,
                     &recV, &d1, 100, 33847u, 30.0, W, H, 0) > 0);
-        CHECK(d1.gmApplied == 0);
-        CHECK(d1.gmWmtype == 0);
+        CHECK(d1.gmApplied == 1);
+        CHECK(d1.gmWmtype == 2);  // ROTZOOM (P4-12p)
+        CHECK(d1.mode == 15);     // GLOBALMV
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
@@ -3321,6 +3326,80 @@ TEST_CASE("P4-12m: 8-bit 4:4:4/4:2:2 low-delay P carries frame-level GM at the g
         CHECK(d1.mvY == 16);
         l19_encoder::lowDelayPDestroy(enc);
     }
+}
+
+// P4-12p: frame-level ROTZOOM global motion on the 8-bit 4:2:0 low-delay P
+// multi-tile path. The GM estimator (CORNERS, gm_level 2) recovers a ROTZOOM
+// model from rotated content (frame 1 is frame 0 rotated 4 degrees about the
+// frame centre; chroma rotates about its own centre). The 64x64 tile
+// decisions carry the model's tile-centre global MV as a translation preset,
+// and the emission predicts GLOBALMV through the warp with a padded reference
+// window around the tile (the header carries the frame-coordinate ROTZOOM
+// model, gmWmtype 2). RED on ae9db9f: gmApplied 0 vs 1, gmWmtype 0 vs 2.
+TEST_CASE("P4-12p: 8-bit low-delay P carries a frame-level ROTZOOM model") {
+    const int W = 128, H = 128;
+    const int cw = W / 2, ch = H / 2;
+    const double kDeg = 4.0;
+    const double rad = kDeg * 3.14159265358979323846 / 180.0;
+    const double cs = std::cos(rad), sn = std::sin(rad);
+    std::vector<std::uint8_t> baseY((std::size_t)W * H), baseU((std::size_t)cw * ch),
+        baseV((std::size_t)cw * ch);
+    std::uint32_t s = 5551212u;
+    for (std::size_t i = 0; i < baseY.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        baseY[i] = (std::uint8_t)(s >> 24);
+    }
+    for (std::size_t i = 0; i < baseU.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        baseU[i] = (std::uint8_t)(s >> 24);
+        s = s * 1664525u + 1013904223u;
+        baseV[i] = (std::uint8_t)(s >> 24);
+    }
+    auto rotSample = [](const std::vector<std::uint8_t>& p, int w, int h, int rx, int ry) {
+        rx = std::max(0, std::min(w - 1, rx));
+        ry = std::max(0, std::min(h - 1, ry));
+        return p[(std::size_t)ry * w + rx];
+    };
+    pixels::Plane p0Y(W, H, 8), p0U(cw, ch, 8), p0V(cw, ch, 8);
+    pixels::Plane p1Y(W, H, 8), p1U(cw, ch, 8), p1V(cw, ch, 8);
+    pixels::Plane rY(W, H, 8), rU(cw, ch, 8), rV(cw, ch, 8);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            p0Y.at(x, y) = baseY[(std::size_t)y * W + x];
+            const double dx = x - W / 2.0, dy = y - H / 2.0;
+            const int rx = (int)std::lround(cs * dx + sn * dy + W / 2.0);
+            const int ry = (int)std::lround(-sn * dx + cs * dy + H / 2.0);
+            p1Y.at(x, y) = rotSample(baseY, W, H, rx, ry);
+        }
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            p0U.at(x, y) = baseU[(std::size_t)y * cw + x];
+            p0V.at(x, y) = baseV[(std::size_t)y * cw + x];
+            const double dx = x - cw / 2.0, dy = y - ch / 2.0;
+            const int rx = (int)std::lround(cs * dx + sn * dy + cw / 2.0);
+            const int ry = (int)std::lround(-sn * dx + cs * dy + ch / 2.0);
+            p1U.at(x, y) = rotSample(baseU, cw, ch, rx, ry);
+            p1V.at(x, y) = rotSample(baseV, cw, ch, rx, ry);
+        }
+    l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+        4, false, W, H, false, false, false, false, false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> dst(1u << 20, 0);
+    l19_encoder::F1FrameDecision d0{}, d1{};
+    REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                enc, p0Y, p0U, p0V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                &d0, 100, 33847u, 30.0, W, H, 0) > 0);
+    REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                enc, p1Y, p1U, p1V, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                &d1, 100, 33847u, 30.0, W, H, 0) > 0);
+    CHECK(d0.gmApplied == 0);
+    CHECK(d1.gmApplied == 1);
+    CHECK(d1.gmWmtype == 2);  // ROTZOOM
+    // Every leaf of a ROTZOOM frame is coded GLOBALMV; the decoder derives the
+    // tile-centre MV from the frame model and predicts through the warp, and
+    // no AMVP-stack MV is coded.
+    CHECK(d1.mode == 15);  // GLOBALMV
+    l19_encoder::lowDelayPDestroy(enc);
 }
 
 // P4-12n: frame-level GM for HBD (10/12-bit) low-delay P on the verified tile

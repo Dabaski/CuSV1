@@ -900,6 +900,13 @@ struct InterPredictionArgs {
     std::int32_t motion_leaf_mi;
     std::int32_t motion_is_switchable;
     std::int32_t motion_allow_warped;
+    // P4-12p: GM warp-window destination origin. When dst_origin_set != 0 the
+    // prediction writes at (dst_origin_x, dst_origin_y) in the recon picture
+    // while blk_org_x/y stay the REFERENCE origin in the padded window. Zero
+    // (every pre-P4-12p caller) keeps destination == block origin.
+    std::uint32_t dst_origin_x;
+    std::uint32_t dst_origin_y;
+    std::uint8_t dst_origin_set;
 };
 using InterPredictionFn = void (*)(const ClEdCtx& ed, const InterPredictionArgs& a, NeighborArrayUnit* ep_luma_recon_na,
                                    NeighborArrayUnit* ep_cb_recon_na, NeighborArrayUnit* ep_cr_recon_na,
@@ -917,6 +924,11 @@ struct InterCodingLoopCarrier {
     entropy::BlockSize bsize;
     std::uint32_t blk_org_x;
     std::uint32_t blk_org_y;
+    // P4-12p: see InterPredictionArgs; appended so the pre-P4-12p zero-init
+    // callers keep destination == block origin.
+    std::uint32_t dst_origin_x;
+    std::uint32_t dst_origin_y;
+    std::uint8_t dst_origin_set;
     std::uint32_t bwidth;
     std::uint32_t bheight;
     std::uint32_t bwidth_uv;

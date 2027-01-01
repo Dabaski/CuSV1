@@ -5892,7 +5892,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
                       int ifsLevel, int interintraLevel, bool keepCdfState,
-                       const KeyframeRestorationState* rst, bool monochrome) {
+                       const KeyframeRestorationState* rst, bool monochrome, int gmBorder) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -5911,6 +5911,17 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // P2-15b: inter-intra emission is the searched 2x2 grid cell only; the
     // enabled cell carries the per-leaf writeInterIntraBlock symbols.
     assert(interintraLevel == 0 || (lumaB == 32 && searchedGrid != nullptr && motionModeLevel == 0));
+    // P4-12p: the GM warp-window form (gmBorder > 0) is the single 64x64
+    // searched leaf only. The caller passes the tile planes padded by at least
+    // gmBorder: refY/refU/refV and reconY/reconU/reconV point at the tile
+    // origin, and the prediction runs against the padded window starting
+    // gmBorder pixels before the tile (luma units), with the block placed at
+    // window origin (gmBorder, gmBorder) and the chroma window origin at
+    // (gmBorder/2, gmBorder/2). The decided leaf's wm[0] then carries the GM
+    // model in window coordinates so a ROTZOOM/AFFINE GLOBALMV block predicts
+    // through the warp; translational blocks read the same pixels as before.
+    assert(gmBorder == 0 || (lumaB == 64 && searchedDecision != nullptr && motionModeLevel == 0 &&
+                             ifsLevel == 0 && interintraLevel == 0 && (gmBorder % 2) == 0));
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -5956,8 +5967,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // the block-mode carrier: LAST, NEARESTMV, MV=(0,0), EIGHTTAP_REGULAR,
     // skip=0, SIMPLE_TRANSLATION, use_intrabc=0, tx_depth=0.
     cl::ClPcs pcs{};
-    pcs.aligned_width = 64;
-    pcs.aligned_height = 64;
+    pcs.aligned_width = 64 + 2 * gmBorder;
+    pcs.aligned_height = 64 + 2 * gmBorder;
     pcs.sb_size = 64;
     cl::ClEdCtx ed{};
     ed.bsize = entropy::BLOCK_64X64;
@@ -6068,8 +6079,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     carrier.ed = &ed;
     carrier.blk = &blk;
     carrier.bsize = entropy::BLOCK_64X64;
-    carrier.blk_org_x = 0;
-    carrier.blk_org_y = 0;
+    carrier.blk_org_x = gmBorder;
+    carrier.blk_org_y = gmBorder;
+    // P4-12p: the tile recon planes keep their own padding (8 px); the
+    // prediction is written at the recon tile origin while blk_org stays the
+    // reference origin inside the padded window.
+    carrier.dst_origin_x = 0;
+    carrier.dst_origin_y = 0;
+    carrier.dst_origin_set = (gmBorder > 0) ? 1 : 0;
     carrier.bwidth = 64;
     carrier.bheight = 64;
     carrier.bwidth_uv = 32;
@@ -6083,7 +6100,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     carrier.encoder_bit_depth = 8;
     carrier.has_uv = 1;
     carrier.sb_size = 64;
-    carrier.ref_pic_l0 = &refY.at(0, 0);
+    carrier.ref_pic_l0 = (gmBorder > 0) ? &refY.at(-gmBorder, -gmBorder) : &refY.at(0, 0);
     carrier.ref_l0_stride = static_cast<std::uint32_t>(refY.stride());
     carrier.ref_pic_l1 = nullptr;
     carrier.ref_l1_stride = 0;
@@ -6103,9 +6120,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         carrier.ref_pic_v1 = &ref1V->at(0, 0);
         carrier.ref_v1_stride = static_cast<std::uint32_t>(ref1V->stride());
     }
-    carrier.ref_pic_u = &refU.at(0, 0);
+    carrier.ref_pic_u = (gmBorder > 0) ? &refU.at(-(gmBorder >> 1), -(gmBorder >> 1)) : &refU.at(0, 0);
     carrier.ref_u_stride = static_cast<std::uint32_t>(refU.stride());
-    carrier.ref_pic_v = &refV.at(0, 0);
+    carrier.ref_pic_v = (gmBorder > 0) ? &refV.at(-(gmBorder >> 1), -(gmBorder >> 1)) : &refV.at(0, 0);
     carrier.ref_v_stride = static_cast<std::uint32_t>(refV.stride());
     carrier.recon_y = &reconY.at(0, 0);
     carrier.recon_y_stride = static_cast<std::uint32_t>(reconY.stride());

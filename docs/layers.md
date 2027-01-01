@@ -8695,8 +8695,37 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   507.5 s) and part-4 (1,392 cases, 758.8 s) matrix reruns 0
   failures in isolated output dirs. Full Release CTest 25/25 in
   282.00 s; full Debug ASan CTest 25/25 in 1131.93 s; GATE
-  unchanged; FATE PASS 32 / FAIL 0. ROTZOOM/AFFINE remain identity
-  (need the frame block origin and full-frame warp window).
+  unchanged; FATE PASS 32 / FAIL 0. ROTZOOM/AFFINE remained identity
+  here; P4-12p below accepts ROTZOOM on the 8-bit 4:2:0/mono path
+  through the tile's padded reference window.
+- ROTZOOM global motion on the 8-bit 4:2:0/mono low-delay P path (P4-12p)
+  (2026-12-31): the gm_level 2 CORNERS estimator's ROTZOOM model is
+  accepted when the warped footprint of every 64x64 tile stays inside
+  the tile's 128-px padded reference window (ldpGmRotzoomFits); each tile
+  decision gets a TRANSLATION preset at the tile-centre global MV
+  (ldpGmRotzoomTileMv) and every leaf is coded GLOBALMV; the emission
+  predicts through the warp with the frame model in tile window
+  coordinates (encodeFrameInterQ trailing gmBorder = 128: window-base
+  refs, block origin 128, 320x320 frame dims, destination-origin override; the
+  translational blocks read the same pixels), and the frame header
+  carries the frame-coordinate ROTZOOM model (gmWmtype 2) with the
+  identity reference model spelled out for the header delta (zeros
+  desynced it). AFFINE is not produced; 4:4:4/4:2:2 and HBD keep identity
+  for nontranslational estimates. RED on ae9db9f: l19 P4-12p (128x128
+  rotated 4 deg) gmApplied 0 vs 1, gmWmtype 0 vs 2, mode not 15; 7
+  assertions, 3 failed. GREEN: focused 8 cases/107 assertions; full l19
+  65/65, 186,753; l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79,
+  958,189; probe_ldp_gm.py 22 cases ALL_OK (rotated 128x128 10,202 ->
+  10,526 B, 192x128 15,306 -> 15,828 B, 128x256 20,453 -> 21,256 B, 256x256
+  40,748 -> 43,036 B, 128x64 5,104 -> 5,320 B, mono 10,178 -> 10,497 B,
+  textured chroma 18,015 -> 18,657 B, restoration 10,260 -> 9,852 B;
+  rotated static 2,970 B unchanged; all new streams decode with libdav1d
+  and libaom to the encoder recon); probe_ldp_gm_444.py 22 cases ALL_OK;
+  probe_ldp_gm_hbd.py 30 cases ALL_OK; probe_ldp_gm_rest.py 5 cases
+  ALL_OK; fixed-qp probes ALL_OK; part-3 (936 cases, 514.3 s) and
+  part-4 (1,392 cases, 771.1 s) matrix reruns 0 failures in isolated
+  output dirs. Full Release CTest 25/25 in 282.90 s; full Debug ASan
+  CTest 25/25 in 1133.66 s; GATE unchanged; FATE PASS 32 / FAIL 0.
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

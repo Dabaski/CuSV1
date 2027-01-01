@@ -52,6 +52,12 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     if ((a.component_mask & kLumaMask) == 0 || recon_y == nullptr || a.ref_pic_l0 == nullptr) {
         return;
     }
+    // P4-12p: the destination origin (where the prediction is written in the
+    // recon picture) is separate from the reference origin (blk_org_x/y, the
+    // block's position in the padded reference window). Legacy callers leave
+    // dst_origin_set 0: destination == block origin.
+    const std::uint32_t dst_org_x = a.dst_origin_set ? a.dst_origin_x : a.blk_org_x;
+    const std::uint32_t dst_org_y = a.dst_origin_set ? a.dst_origin_y : a.blk_org_y;
 
     // the forced MV rides block_mi (idx 0 = unipred), exactly where the walk reads it
     inter::Mv mv{};
@@ -131,9 +137,9 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
         ref0.vBuffer = const_cast<std::uint8_t*>(a.ref_pic_v);
         ref0Obj.referencePicture = &ref0;
         const std::int16_t cx =
-            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> 1);
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(dst_org_x)) >> 1);
         const std::int16_t cy =
-            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> 1);
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(dst_org_y)) >> 1);
         pred = inter::PictureBufferDesc{};
         pred.width = a.frame_width;
         pred.height = a.frame_height;
@@ -141,7 +147,7 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
         pred.yStride = (std::int32_t)recon_y_stride;
         pred.uStride = (std::int32_t)recon_u_stride;
         pred.vStride = (std::int32_t)recon_v_stride;
-        pred.yBuffer = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+        pred.yBuffer = recon_y + dst_org_x + static_cast<std::size_t>(dst_org_y) * recon_y_stride;
         pred.uBuffer = recon_u + cx + static_cast<std::size_t>(cy) * recon_u_stride;
         pred.vBuffer = recon_v + cx + static_cast<std::size_t>(cy) * recon_v_stride;
 
@@ -474,7 +480,7 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     // The destination is therefore the block origin inside the frame; preX/preY below
     // stay the REFERENCE origin (blk_org_x/blk_org_y). 8-bit convention: dstPtr is a
     // uint8_t* byte offset; the is_16bit (uint16 element) placement is a named deferral.
-    std::uint8_t* const dst_y = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+    std::uint8_t* const dst_y = recon_y + dst_org_x + static_cast<std::size_t>(dst_org_y) * recon_y_stride;
 
     inter::encMakeInterPredictor(
         a.super_block_size,                      // superBlockSize (carrier sb_size, a3c1)
@@ -595,16 +601,21 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
             const std::uint8_t ssY = a.subsampling_y != 0 ? 1 : 0;
             assert((ssX == 1 && ssY == 1) || (ssX == 1 && ssY == 0) || (ssX == 0 && ssY == 0));
             assert(a.ref_pic_u != nullptr && a.ref_pic_v != nullptr);  // never predict chroma from luma
-            const std::int16_t cx = static_cast<std::int16_t>(
+            const std::int16_t ref_cx = static_cast<std::int16_t>(
                 inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> ssX);
-            const std::int16_t cy = static_cast<std::int16_t>(
+            const std::int16_t ref_cy = static_cast<std::int16_t>(
                 inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> ssY);
+            const std::int16_t cx = static_cast<std::int16_t>(
+                inter::roundUv(static_cast<std::uint16_t>(dst_org_x)) >> ssX);
+            const std::int16_t cy = static_cast<std::int16_t>(
+                inter::roundUv(static_cast<std::uint16_t>(dst_org_y)) >> ssY);
             const std::uint8_t intrabc = static_cast<std::uint8_t>(a.blk->block_mi.use_intrabc ? 1 : 0);
             if (recon_u != nullptr) {
                 std::uint8_t* const dst_u =
                     recon_u + static_cast<std::size_t>(cx) + static_cast<std::size_t>(cy) * recon_u_stride;
                 inter::encMakeInterPredictor(
-                    a.super_block_size, a.ref_pic_u, nullptr, dst_u, cy, cx, mv, &sf, &cp, interpFilters, nullptr,
+                    a.super_block_size, a.ref_pic_u, nullptr, dst_u, ref_cy, ref_cx, mv, &sf, &cp, interpFilters,
+                    nullptr,
                     nullptr, a.frame_width, a.frame_height, blkWuv, blkHuv, (int)a.bsize, a.mb_to_left_edge,
                     a.mb_to_right_edge, a.mb_to_top_edge, a.mb_to_bottom_edge, (std::int32_t)a.ref_u_stride,
                     (std::int32_t)recon_u_stride, 1 /* Cb */, ssY, ssX, a.encoder_bit_depth, intrabc, 0,
@@ -614,7 +625,8 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                 std::uint8_t* const dst_v =
                     recon_v + static_cast<std::size_t>(cx) + static_cast<std::size_t>(cy) * recon_v_stride;
                 inter::encMakeInterPredictor(
-                    a.super_block_size, a.ref_pic_v, nullptr, dst_v, cy, cx, mv, &sf, &cp, interpFilters, nullptr,
+                    a.super_block_size, a.ref_pic_v, nullptr, dst_v, ref_cy, ref_cx, mv, &sf, &cp, interpFilters,
+                    nullptr,
                     nullptr, a.frame_width, a.frame_height, blkWuv, blkHuv, (int)a.bsize, a.mb_to_left_edge,
                     a.mb_to_right_edge, a.mb_to_top_edge, a.mb_to_bottom_edge, (std::int32_t)a.ref_v_stride,
                     (std::int32_t)recon_v_stride, 2 /* Cr */, ssY, ssX, a.encoder_bit_depth, intrabc, 0,
