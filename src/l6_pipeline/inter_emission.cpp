@@ -407,7 +407,9 @@ void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext*
 void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
                                    std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
                                    std::int32_t predMvy, std::uint8_t drlIndex,
-                                   std::uint8_t allowHighPrecisionMv, int skip) {
+                                   std::uint8_t allowHighPrecisionMv, int skip,
+                                   int interpolationFilter, std::uint32_t interpFilters,
+                                   const int* gmWmtype) {
     if (!w || !fc) return;
     resetGridState(g, 64);
     // root partition at the 64x64 node: fresh above/left bytes -> ctx 12.
@@ -465,6 +467,15 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
         entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
                           (int)allowHighPrecisionMv);
     }
+    // P4-12u: write_mb_interp_filter at the reference position (after the
+    // mode/MV suffix, before the tx-size/coefficient symbols). A non-SWITCHABLE
+    // header writes nothing, so the defaults keep prior streams unchanged.
+    static const int kIdentityGm[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    g.mbmi[0].interp_filters = interpFilters;
+    entropy::writeMbInterpFilter(w, &g.ifc, entropy::BLOCK_64X64,
+                                 (std::int32_t)LAST_FRAME, (std::int32_t)NONE_FRAME,
+                                 interpolationFilter, 0 /* enable_dual_filter */, &g.mbmi[0],
+                                 &xdL7, gmWmtype != nullptr ? gmWmtype : kIdentityGm);
 }
 
 // P4-3b: the TX_MODE_SELECT tx-size block for the single 64x64 leaf, emitted

@@ -8854,6 +8854,36 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   ASan CTest 25/25 in 1094.30 s; GATE unchanged; FATE PASS 32 / FAIL 0. No
   encoder path changed; probes/matrices not re-run.
 
+- Switchable interpolation filter search on the 8-bit 4:2:0/mono low-delay P
+  leaf (P4-12u) (2026-12-31): the landed P2-15 IFS machinery (IFS_MDS0;
+  the reference ENC_MR arm sets the switchable header) is wired into the production 8-bit 4:2:0/mono low-
+  delay P multi-tile leaf. When frame-level GM is off (gmBorder == 0) the
+  P-frame header signals interpolation_filter = SWITCHABLE (4) and each
+  searched 64x64 inter leaf writes the per-block switchable filter symbol via
+  writeMbInterpFilter after the mode/MV suffix (identity GM default;
+  isInterpNeeded drops the symbol for nontranslation GLOBALMV leaves); the
+  restoration pass-2 re-decision and emission use the same flag. ROTZOOM
+  frames (gmBorder > 0), 4:4:4/4:2:2, 10/12-bit leaves and the pinned legacy
+  64x64 plain path keep EIGHTTAP_REGULAR (header 0) and write no filter
+  symbol; enable_dual_filter stays 0. TDD: new l19 test `P4-12u: 8-bit low-
+  delay P 4:2:0 selects switchable interpolation filters` RED on the
+  reporting-only step (3 of 8 assertions failed: d[1].ifs 0 vs 1, d[2].ifs 0
+  vs 1, d[1].interpFilters 0 vs 65537) and GREEN after wiring (8/8; 4:2:0
+  blobs frame 1 pack 0x10001 = EIGHTTAP_SMOOTH both directions). Full l19
+  71/71 cases, 186,868 assertions; l17 205/205, 167,885; l6 579/579,
+  1,499,098; l15 312/312, 31,611; CLI 79/79, 958,191. 9 synthetic IFS-enabled
+  8-bit 4:2:0 streams (128x128, 4 frames, qp 100, blobs and sinusoids) decode
+  equal to recon under FFmpeg/libdav1d and libaom-av1. probe_ldp_gm.py 22
+  ALL_OK; probe_ldp_gm_rest.py 5 ALL_OK; probe_ldp_gm_444.py 30 ALL_OK;
+  probe_ldp_gm_hbd.py 42 ALL_OK; 16 legacy probes ALL_OK; static 8-bit 4:2:0
+  streams now legitimately change bytes at the same size (expectation flags
+  moved False -> True); rotated 8-bit 4:2:0 384x256 42,031 -> 38,923 B. Proof-
+  matrix part 3 (936 cases, 491.7 s) and part 4 (1,392 cases, 732.6
+  s) re-run: 0 failures. Release CTest 25/25 in 273.11 s; Debug ASan CTest
+  25/25 in 1110.37 s; GATE unchanged; FATE PASS 32 / FAIL 0. Limits: IFS only
+  on this leaf; ROTZOOM, 4:4:4/4:2:2, HBD and the legacy 64x64 plain path keep
+  EIGHTTAP_REGULAR; TX types stay DCT_DCT only.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

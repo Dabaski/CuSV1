@@ -2588,6 +2588,14 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                 in.fullLambda = fullLambda;
                 in.allowHighPrecisionMv = 1;
                 in.distToCostTh = 0xFFFF;
+                // P4-12u: switchable interpolation filter search on the 8-bit
+                // 4:2:0/mono low-delay P multi-tile leaf (the reference ENC_MR
+                // IFS arm; the landed P2-15 IFS_MDS0 decision support). ROTZOOM
+                // frames keep the regular header: their warp prediction does not
+                // read the interpolation filter and isInterpNeeded drops the
+                // symbol for nontranslation GLOBALMV leaves. The pinned legacy
+                // 64x64 path is untouched.
+                in.enableIfs = (gmBorder == 0) ? 1 : 0;
                 // P4-12j: the frame-level GM preset (zero = no GM).
                 if (gmWmtype != 0) {
                     if (gmBorder > 0) {
@@ -2641,13 +2649,16 @@ static std::uint32_t lowDelayPEncodeMultiTile(
                     result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
                     result->gmWmtype = gmWmtype;
                     for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
+                    result->interpFilters =
+                        static_cast<std::uint32_t>(blk.block_mi.interp_filters);
+                    result->ifs = (!enc->chroma444 && !enc->chroma422 && gmBorder == 0) ? 1u : 0u;
                 }
                 pipeline::encodeFrameInterQ(
                     srcYT, srcUT, srcVT, refYT, refUT, refVT, recYT, recUT, recVT,
                     coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                     baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64, &blk,
                     nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true, nullptr,
-                    enc->monochrome, gmBorder);
+                    enc->monochrome, gmBorder, (gmBorder == 0) ? 1 : 0, gmWmtype);
                 }
                 if (tileIndex == tileCount - 1) {
                     lastTileInter = pipeline::interCdfSnapshot();
@@ -2918,6 +2929,9 @@ entUnits[p].data()
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12u: the restoration pass-2 re-decision runs the same
+                    // switchable-filter search as pass 1.
+                    in.enableIfs = (gmBorder == 0) ? 1 : 0;
                     // P4-12l: the restoration pass-2 re-decision uses the same
                     // frame-level GM preset as pass 1 (the header carries it).
                     if (gmWmtype != 0) {
@@ -2956,7 +2970,8 @@ entUnits[p].data()
                         coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV,
                         baseQIdx, &wTile, &fcTile, &naY, &naU, &naV, &interPredictAdapter, 64,
                         &blk2, nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, true,
-                        &rstTile, enc->monochrome, gmBorder);
+                        &rstTile, enc->monochrome, gmBorder, (gmBorder == 0) ? 1 : 0,
+                        gmWmtype);
                     }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -3019,7 +3034,15 @@ entUnits[p].data()
         frame.allowHighPrecisionMv = 1;
         frame.txModeSelect = 1;
         frame.primaryRefFrame = hs.primary_ref_frame;
-        frame.interpolationFilter = 0;
+        // P4-12u: switchable interpolation filters on the 8-bit 4:2:0/mono
+        // low-delay P multi-tile leaf (header value 4 = SWITCHABLE; the per-leaf
+        // write_mb_interp_filter symbols ride the searched leaf writer).
+        // ROTZOOM frames keep EIGHTTAP_REGULAR (their warp leaves signal no
+        // filter); 4:4:4/4:2:2 frames keep the regular header until their
+        // real-plane re-rank carries the filter packs. The HBD low-delay P
+        // header keeps its EIGHTTAP_REGULAR value (IFS not wired there yet).
+        frame.interpolationFilter =
+            (!enc->chroma444 && !enc->chroma422 && gmBorder == 0) ? 4 : 0;
         frame.isMotionModeSwitchable = 0;
         frame.allowWarpedMotion = 0;
         // P4-12j: the frame-level GM model for LAST_FRAME (index 1). Zero

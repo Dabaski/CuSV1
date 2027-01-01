@@ -503,7 +503,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                       bool keepCdfState = false,
                        const KeyframeRestorationState* rst = nullptr,
                        bool monochrome = false,
-                       int gmBorder = 0);
+                       int gmBorder = 0,
+                       int switchableInterp = 0,
+                       int frameGmWmtype = 0);
 
 // Checkpoint 1: 8-bit low-delay P tile for 4:4:4 / 4:2:2. The predictor is a
 // zero-MV single-reference LAST copy (luma 64x64; chroma 64x64 for 4:4:4 or

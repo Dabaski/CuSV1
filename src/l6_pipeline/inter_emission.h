@@ -66,7 +66,18 @@ void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext*
 void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
                                    std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
                                    std::int32_t predMvy, std::uint8_t drlIndex,
-                                   std::uint8_t allowHighPrecisionMv, int skip = 0);
+                                   std::uint8_t allowHighPrecisionMv, int skip = 0,
+                                   int interpolationFilter = 0,
+                                   std::uint32_t interpFilters = 0,
+                                   const int* gmWmtype = nullptr);
+// P4-12u: switchable interpolation filters on the single 64x64 searched leaf.
+// When interpolationFilter is SWITCHABLE (4) the per-leaf write_mb_interp_filter
+// symbol is emitted at the reference position after the mode/MV suffix (and
+// before the tx-size/coefficient symbols, entropy_coding.c:1614-1631) from
+// interpFilters (pack y | (x << 16), 0 = EIGHTTAP_REGULAR). gmWmtype is the
+// frame-level GM model per reference slot (identity default): isInterpNeeded
+// skips WARPED_CAUSAL and nontranslation GLOBALMV leaves. The defaults keep
+// every pre-P4-12u caller and stream byte-identical.
 // P4-3b: writeSearchedInterLeafSymbols' skip flag is honored on the carried
 // path (skip = 0 default keeps the pre-P4-3b streams byte-identical).
 // P4-3b: after writeSearchedInterLeafSymbols on a single 64x64 leaf under a

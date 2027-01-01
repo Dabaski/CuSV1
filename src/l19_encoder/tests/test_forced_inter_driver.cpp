@@ -4000,3 +4000,63 @@ TEST_CASE("P4-12s: 8-bit ROTZOOM re-rank predicts the GLOBALMV leaf with the win
         CHECK(rr.candTxDepth[0] == 0u);
     }
 }
+
+// P4-12u: switchable interpolation filter search (IFS) on the 8-bit 4:2:0
+// low-delay P multi-tile leaf. The reference ENC_MR arm runs interpolation
+// filter search and signals interpolation_filter = SWITCHABLE; the port's
+// decision engine already supports enableIfs (P2-15 IFS_MDS0), but the
+// production low-delay P leaf kept EIGHTTAP_REGULAR and emitted no
+// write_mb_interp_filter symbols. Smooth blobs translated by half a pixel per
+// frame select EIGHTTAP_SMOOTH in both directions (pack 0x10001 = 1 | 1<<16).
+// RED on f546834: F1FrameDecision had no interpFilters/ifs reporting; the
+// reporting-only step reports ifs=0 and pack=0x0.
+TEST_CASE("P4-12u: 8-bit low-delay P 4:2:0 selects switchable interpolation filters") {
+    const int W = 128, H = 128;
+    const int cells = 8;
+    std::vector<int> grid((std::size_t)cells * cells);
+    std::uint32_t s = 7u;
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        grid[i] = (int)((s >> 8) % 256u);
+    }
+    auto sample = [&](double x, double y) {
+        const double fx = std::max(0.0, std::min(cells - 1.001, x * cells / W));
+        const double fy = std::max(0.0, std::min(cells - 1.001, y * cells / H));
+        const int x0 = (int)fx, y0 = (int)fy;
+        const double ax = fx - x0, ay = fy - y0;
+        return (1 - ay) * ((1 - ax) * grid[(std::size_t)y0 * cells + x0] +
+                           ax * grid[(std::size_t)y0 * cells + x0 + 1]) +
+               ay * ((1 - ax) * grid[(std::size_t)(y0 + 1) * cells + x0] +
+                     ax * grid[(std::size_t)(y0 + 1) * cells + x0 + 1]);
+    };
+    auto fillBlobFrame = [&](int f, pixels::Plane& y, pixels::Plane& u, pixels::Plane& v) {
+        for (int r = 0; r < H; ++r)
+            for (int c = 0; c < W; ++c) {
+                const double val = sample(c + 0.5 * f, r + 0.5 * f * 0.5);
+                y.at(c, r) = (std::uint8_t)std::max(0, std::min(255, (int)std::lround(val)));
+            }
+        for (int r = 0; r < H / 2; ++r)
+            for (int c = 0; c < W / 2; ++c) {
+                u.at(c, r) = 128;
+                v.at(c, r) = 128;
+            }
+    };
+    l19_encoder::LowDelayPEncoder* enc =
+        l19_encoder::lowDelayPCreate(4, false, W, H, false, false, false, false, false, false, 8);
+    REQUIRE(enc != nullptr);
+    std::vector<std::uint8_t> dst(1u << 20, 0);
+    pixels::Plane rY(W, H, 8), rU(W / 2, H / 2, 8), rV(W / 2, H / 2, 8);
+    l19_encoder::F1FrameDecision d[3]{};
+    pixels::Plane fY(W, H, 8), fU(W / 2, H / 2, 8), fV(W / 2, H / 2, 8);
+    for (int f = 0; f < 3; ++f) {
+        fillBlobFrame(f, fY, fU, fV);
+        REQUIRE(l19_encoder::lowDelayPEncodeFrame(
+                    enc, fY, fU, fV, dst.data(), (std::uint32_t)dst.size(), &rY, &rU, &rV,
+                    &d[f], 100, 33847u, 30.0, W, H, 0) > 0);
+    }
+    CHECK(d[0].ifs == 0u);  // keyframe: no inter header field
+    CHECK(d[1].ifs == 1u);  // P frame: interpolation_filter = SWITCHABLE
+    CHECK(d[2].ifs == 1u);
+    CHECK(d[1].interpFilters == 0x10001u);  // EIGHTTAP_SMOOTH in both directions
+    l19_encoder::lowDelayPDestroy(enc);
+}

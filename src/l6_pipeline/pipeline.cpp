@@ -5942,7 +5942,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
                       int ifsLevel, int interintraLevel, bool keepCdfState,
-                       const KeyframeRestorationState* rst, bool monochrome, int gmBorder) {
+                       const KeyframeRestorationState* rst, bool monochrome, int gmBorder,
+                       int switchableInterp, int frameGmWmtype) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -6288,10 +6289,20 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             writeSearchedInterMultiRefLeafSymbols(
                 w, fc, *searchedMultiRef, carriedState ? carrySkip : 0);
         } else if (searchedDecision != nullptr) {
+            // P4-12u: the single 64x64 searched leaf emits the per-leaf
+            // write_mb_interp_filter symbol when the frame header signals
+            // switchable interpolation filters; gmWmtype carries the frame
+            // model of the LAST slot (1 = TRANSLATION, so a GLOBALMV leaf still
+            // signals its filter; 0 = identity, where isInterpNeeded drops the
+            // symbol for GLOBALMV leaves; 2 = ROTZOOM, warp leaves never signal).
+            int gmWmtypeLeaf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            gmWmtypeLeaf[1] = frameGmWmtype;
             writeSearchedInterLeafSymbols(
                 w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
                 (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index,
-                1 /* allow_high_precision_mv (v4 header) */, carriedState ? carrySkip : 0);
+                1 /* allow_high_precision_mv (v4 header) */, carriedState ? carrySkip : 0,
+                switchableInterp != 0 ? 4 /* SWITCHABLE */ : 0,
+                (std::uint32_t)blk.block_mi.interp_filters, gmWmtypeLeaf);
         } else {
             writeForcedInterLeafSymbols(w, fc);
         }
