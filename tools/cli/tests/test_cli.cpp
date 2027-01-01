@@ -4477,7 +4477,7 @@ TEST_CASE("P4-10: CLI 10-bit keyframe 128x128 == committed artifact + recon") {
                      &obu));
     REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_10bit_128_recon.raw",
                      &raw));
-    CHECK_EQ((int)obu.size(), 2973);
+    CHECK_EQ((int)obu.size(), 2898);  // P3-8e: 64x64-leaf intra mode search walk
     REQUIRE(raw.size() == 49152u);
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in = dir / "hbd128.y4m";

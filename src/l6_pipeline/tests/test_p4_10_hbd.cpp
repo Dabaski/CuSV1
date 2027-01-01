@@ -361,6 +361,27 @@ std::vector<std::uint16_t> modeTile80(bool vertical) {
     return y;
 }
 
+// P3-8e: 128x128 10-bit monochrome mode-search source with four 64x64 leaves:
+// leaf 0 (0,0), leaf 1 (64,0), leaf 2 (0,64) and the worked example at leaf 3
+// (64,64). Leaf 0 is 720 throughout. V: leaf 1 (above the target) is 720 and
+// leaf 2 (left of the target) is 240; H swaps them; the target leaf 3 is 720.
+// The above-left pixel (63,63) stays 720 from leaf 0, so PAETH/DC are pulled
+// to the wrong edge while V_PRED/H_PRED copies the true edge.
+std::vector<std::uint16_t> modeTile128(bool vertical) {
+    std::vector<std::uint16_t> y((std::size_t)128 * 128, 512);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = 720;
+    const std::uint16_t top = vertical ? 720 : 240;
+    const std::uint16_t left = vertical ? 240 : 720;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = top;
+    for (int r = 64; r < 128; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = left;
+    for (int r = 64; r < 128; ++r)
+        for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = 720;
+    return y;
+}
+
 }  // namespace
 
 TEST_CASE("P4-10: HBD keyframe geometry gate (generic keyframe grid)") {
@@ -629,4 +650,30 @@ TEST_CASE("P3-8d: HBD keyframe 16x16 leaf luma mode search selects H_PRED for a 
     CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
     CHECK(m.modes[9] == static_cast<int>(entropy::H_PRED));
     CHECK(m.angles[9] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8e: HBD keyframe 64x64 leaf luma mode search selects V_PRED for a vertical copy") {
+    const std::vector<std::uint16_t> empty;
+    std::vector<std::uint16_t> y = modeTile128(true);
+    TxtRun r = runTxt(128, 128, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTileRead m = readHbdModeTileMono(r, 4);
+    REQUIRE(m.modes.size() == 4);
+    REQUIRE(m.angles.size() == 4);
+    CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.modes[3] == static_cast<int>(entropy::V_PRED));
+    CHECK(m.angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8e: HBD keyframe 64x64 leaf luma mode search selects H_PRED for a horizontal copy") {
+    const std::vector<std::uint16_t> empty;
+    std::vector<std::uint16_t> y = modeTile128(false);
+    TxtRun r = runTxt(128, 128, true, y, empty, empty, 100);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTileRead m = readHbdModeTileMono(r, 4);
+    REQUIRE(m.modes.size() == 4);
+    REQUIRE(m.angles.size() == 4);
+    CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.modes[3] == static_cast<int>(entropy::H_PRED));
+    CHECK(m.angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
 }

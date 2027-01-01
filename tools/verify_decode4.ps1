@@ -172,7 +172,7 @@
 #         pwsh tools/verify_decode4.ps1 [-TenBit128 128]
 #   (the P4-10a 10-bit keyframe mode: the committed
 #    structural_keyframe_10bit_128.obu - 128x128 4:2:0 10-bit q100, 64x64-leaf
-#    DC-only walk, 2 bytes/sample LE. Decodes to yuv420p10le raw 49,152 B =
+#    intra mode search walk, 2 bytes/sample LE. Decodes to yuv420p10le raw 49,152 B =
 #    Y 32,768 + U 8,192 + V 8,192 and compares every plane sample-exactly
 #    (16-bit LE) against the committed keyframe_10bit_128_recon.raw)
 param(
@@ -408,7 +408,7 @@ if ($LosslessF0 -ge 0) {
 
 # P4-10a: 10-bit keyframe mode. Decodes the committed
 # structural_keyframe_10bit_128.obu (128x128 4:2:0 10-bit q100, 64x64-leaf
-# DC-only walk, 2 bytes/sample LE) to yuv420p10le raw (49,152 B = Y 32,768 +
+# intra mode search walk, 2 bytes/sample LE) to yuv420p10le raw (49,152 B = Y 32,768 +
 # U 8,192 + V 8,192) and compares all three planes sample-exactly (16-bit LE)
 # against the committed keyframe_10bit_128_recon.raw (49,152 B).
 if ($TenBit128 -ge 0) {
