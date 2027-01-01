@@ -442,55 +442,157 @@ std::vector<std::uint8_t> fiTargetLuma(int W, int H, int px, int py, int B, int 
     return y;
 }
 
-// P3-8i: build 4:2:0 U/V images whose target 8x8 leaf's chroma block (4x4 at
-// uvX = px/2, uvY = py/2) is exactly the independent chroma predictor
-// (uvMode, angle) of its reconstructed above/left neighbours. A first
-// ordinary walk establishes the chroma edges; the target leaf is coded last
-// at (64,64) in the 72x72 frame, so replacing only its chroma source leaves
-// the neighbour reconstruction fixed. V/H at angle 0 and PAETH do not depend
-// on the neighbour filt-type context. cornerDelta optionally perturbs the
-// top-left chroma sample so a coded residual exercises the UV-derived tx
-// type and the coefficient path.
+// P3-8j: build 4:2:0 U/V images whose target leaf's chroma block is exactly
+// the independent chroma predictor (uvMode, angle) of its reconstructed
+// above/left neighbours. Works for an 8x8 luma leaf (4x4 chroma block,
+// TX_4X4) and a 16x16 luma leaf (8x8 chroma block, TX_8X8). A first ordinary
+// walk establishes the chroma edges and the neighbour UV modes; the target
+// leaf is coded last, so replacing only its chroma source leaves the
+// neighbour reconstruction fixed. The neighbour filt-type context is taken
+// from the decoded UV modes of the leaves covering the above and left chroma
+// pixels, and the chroma top-right/bottom-left availability mirrors the
+// reference rules for a 4x4-tx (8x8 leaf) and an 8x8-tx (16x16 leaf) chroma
+// block. cornerDelta optionally perturbs the top-left chroma sample so a
+// coded residual exercises the UV-derived tx type and the coefficient path.
 struct ChromaTarget420 {
     std::vector<std::uint8_t> u, v;
 };
 
+void findLeafWalk420(int px, int py, int size, int W, int H, int x, int y, int& counter,
+                     int& outIdx, int& outSize) {
+    if (px >= W || py >= H) return;
+    const int half = size / 2;
+    const bool hasRows = (py + half) < H;
+    const bool hasCols = (px + half) < W;
+    const bool leaf = (size == 64 && hasRows && hasCols) ||
+                      (size == 16 && hasRows && hasCols) || size == 8;
+    if (leaf) {
+        if (x >= px && x < px + size && y >= py && y < py + size) {
+            outIdx = counter;
+            outSize = size;
+        }
+        ++counter;
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const int cx = px + (i & 1) * half;
+        const int cy = py + (i >> 1) * half;
+        if (cx >= W || cy >= H) continue;
+        findLeafWalk420(cx, cy, half, W, H, x, y, counter, outIdx, outSize);
+    }
+}
+
+int leafIndexAt420(int W, int H, int x, int y, int* sizeOut = nullptr) {
+    int counter = 0, idx = -1, sz = 0;
+    const int sbCols = (W + 63) / 64, sbRows = (H + 63) / 64;
+    for (int rr = 0; rr < sbRows; ++rr)
+        for (int cc = 0; cc < sbCols; ++cc)
+            findLeafWalk420(cc * 64, rr * 64, 64, W, H, x, y, counter, idx, sz);
+    if (sizeOut) *sizeOut = sz;
+    return idx;
+}
+
 ChromaTarget420 chromaTarget420(int W, int H, int px, int py, int uvMode, int angle,
-                                int cornerDelta = 0) {
+                                int cornerDelta = 0,
+                                const std::vector<std::uint8_t>* yOverride = nullptr,
+                                const std::vector<std::uint8_t>* uBase = nullptr,
+                                const std::vector<std::uint8_t>* vBase = nullptr) {
     const int cw = W / 2, ch = H / 2;
     const int uvX = px / 2, uvY = py / 2;
-    WalkOut o0 = runWalk(W, H, false);
-    std::uint8_t above[2][8] = {}, left[2][8] = {}, al[2] = {};
+    int lumaB = 0;
+    const int targetIdx = leafIndexAt420(W, H, px, py, &lumaB);
+    REQUIRE(targetIdx >= 0);
+    REQUIRE((lumaB == 8 || lumaB == 16));
+    const int db = lumaB / 2;
+    WalkOut o0 = runWalk(W, H, false, yOverride, uBase, vBase);
+    std::vector<int> baseUvModes;
+    readBack(o0, false, nullptr, nullptr, nullptr, nullptr, &baseUvModes, nullptr);
+    REQUIRE(static_cast<int>(baseUvModes.size()) == o0.leafCount);
+    const bool hasTop = py > 0;
+    const bool hasLeft = px > 0;
+    const int miRow = py / 4, miCol = px / 4;
+    // P3-8j: svt_aom_scale_chroma_bsize leaves BLOCK_8X8 and BLOCK_16X16
+    // unchanged, so chroma availability uses the luma 8x8/16x16 tables and
+    // luma mi coordinates (same as keyframeGridTopRightPx/BottomLeftPx).
+    const int log2 = (lumaB == 16) ? 2 : 1;
+    const int blkRow = (miRow & 15) >> log2;
+    const int blkCol = (miCol & 15) >> log2;
+    bool haveTR = false;
+    if (hasTop && (uvX + db) < (W / 2)) {
+        if (blkRow == 0) {
+            haveTR = true;
+        } else if (((blkCol + 1) << log2) < 16) {
+            static const std::uint8_t kTr16[8] = {255, 85, 119, 85, 127, 85, 119, 85};
+            static const std::uint8_t kTr8[32] = {
+                255, 255, 85, 85, 119, 119, 85, 85, 127, 127, 85, 85, 119, 119, 85, 85,
+                255, 127, 85, 85, 119, 119, 85, 85, 127, 127, 85, 85, 119, 119, 85, 85};
+            const int idx = (blkRow << (5 - log2)) + blkCol;
+            const std::uint8_t* table = (lumaB == 16) ? kTr16 : kTr8;
+            haveTR = ((table[idx / 8] >> (idx % 8)) & 1) != 0;
+        }
+    }
+    bool haveBL = false;
+    if (hasLeft && (uvY + db) < (H / 2)) {
+        if (blkCol == 0) {
+            const int startRow = (blkRow << log2) >> 1;
+            const int count = (lumaB == 16) ? 2 : 1;
+            haveBL = (startRow + count) < 8;
+        } else if (((blkRow + 1) << log2) < 16) {
+            static const std::uint8_t kBl16[8] = {84, 16, 84, 0, 84, 16, 84, 0};
+            static const std::uint8_t kBl8[32] = {
+                84, 85, 16, 17, 84, 85, 0, 1, 84, 85, 16, 17, 84, 85, 0, 0,
+                84, 85, 16, 17, 84, 85, 0, 1, 84, 85, 16, 17, 84, 85, 0, 0};
+            const int idx = (blkRow << (5 - log2)) + blkCol;
+            const std::uint8_t* table = (lumaB == 16) ? kBl16 : kBl8;
+            haveBL = ((table[idx / 8] >> (idx % 8)) & 1) != 0;
+        }
+    }
+    const int nTop = hasTop ? db : 0;
+    const int nTR = haveTR ? db : 0;
+    const int nLeft = hasLeft ? db : 0;
+    const int nBL = haveBL ? db : 0;
+    std::uint8_t above[2][16] = {}, left[2][16] = {}, al[2] = {}, pred[2][64] = {};
     for (int comp = 0; comp < 2; ++comp) {
         const std::vector<std::uint8_t>& rc = comp ? o0.reconV : o0.reconU;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < nTop + nTR; ++i)
             above[comp][i] = rc[(std::size_t)(uvY - 1) * cw + uvX + i];
+        for (int i = 0; i < nLeft + nBL; ++i)
             left[comp][i] = rc[(std::size_t)(uvY + i) * cw + uvX - 1];
-        }
-        al[comp] = rc[(std::size_t)(uvY - 1) * cw + uvX - 1];
+        al[comp] = (hasTop && hasLeft) ? rc[(std::size_t)(uvY - 1) * cw + uvX - 1] : 0;
     }
     intra::NeighborContext nctx;
     nctx.aboveMode = intra::DC_PRED;
     nctx.leftMode = intra::DC_PRED;
-    std::uint8_t pred[2][16] = {};
+    if (hasTop) {
+        const int idx = leafIndexAt420(W, H, uvX * 2, (uvY - 1) * 2);
+        REQUIRE((idx >= 0 && idx < static_cast<int>(baseUvModes.size())));
+        nctx.aboveMode = static_cast<intra::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(baseUvModes[idx])));
+    }
+    if (hasLeft) {
+        const int idx = leafIndexAt420(W, H, (uvX - 1) * 2, uvY * 2);
+        REQUIRE((idx >= 0 && idx < static_cast<int>(baseUvModes.size())));
+        nctx.leftMode = static_cast<intra::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(baseUvModes[idx])));
+    }
     for (int comp = 0; comp < 2; ++comp) {
-        intra::buildIntraPredictorsUv(pred[comp], 4,
-                                      static_cast<intra::UvPredictionMode>(uvMode), angle, 4,
-                                      4, al[comp], above[comp], 4, 0, left[comp], 4, 0,
-                                      nctx);
+        intra::buildIntraPredictorsUv(pred[comp], db,
+                                      static_cast<intra::UvPredictionMode>(uvMode), angle, db,
+                                      db, al[comp], above[comp], nTop, nTR, left[comp],
+                                      nLeft, nBL, nctx);
     }
     ChromaTarget420 t;
     t.u.assign((std::size_t)cw * ch, 0);
     t.v.assign((std::size_t)cw * ch, 0);
     for (int y = 0; y < ch; ++y)
         for (int x = 0; x < cw; ++x) {
-            t.u[(std::size_t)y * cw + x] = srcU(x, y);
-            t.v[(std::size_t)y * cw + x] = srcV(x, y);
+            t.u[(std::size_t)y * cw + x] = uBase ? (*uBase)[(std::size_t)y * cw + x] : srcU(x, y);
+            t.v[(std::size_t)y * cw + x] = vBase ? (*vBase)[(std::size_t)y * cw + x] : srcV(x, y);
         }
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c) {
-            t.u[(std::size_t)(uvY + r) * cw + uvX + c] = pred[0][r * 4 + c];
-            t.v[(std::size_t)(uvY + r) * cw + uvX + c] = pred[1][r * 4 + c];
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            t.u[(std::size_t)(uvY + r) * cw + uvX + c] = pred[0][r * db + c];
+            t.v[(std::size_t)(uvY + r) * cw + uvX + c] = pred[1][r * db + c];
         }
     if (cornerDelta != 0) {
         const int u0 = static_cast<int>(pred[0][0]) + cornerDelta;
@@ -1009,16 +1111,154 @@ TEST_CASE("P3-8i: coded chroma residual under a non-DC UV mode uses the UV-deriv
     CHECK(o.eobsV[target] > 0);
 }
 
-TEST_CASE("P3-8i: 16x16 and 64x64 4:2:0 keyframe leaves keep UV_DC_PRED") {
+// P3-8j: independent chroma UV mode search on the 8-bit 4:2:0 keyframe 16x16
+// lossy leaf (8x8 chroma block, TX_8X8). The target leaf at (112,80) is leaf
+// 17 of 128x96; its chroma block is 8x8 at uvX=56, uvY=40 with above and left
+// edges from leaves 15 and 16 (which are themselves searched).
+TEST_CASE("P3-8j: 8-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    // A chroma base whose target above row alternates 20/200 while the left
+    // column is 200 and the above-left sample is 100 makes the pure vertical
+    // copy (angle 0) the unique zero-residual predictor: PAETH picks the
+    // above-left sample at the 20 columns, H copies the left column, DC
+    // averages, and the angled deltas pull in the left/top-right samples.
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint8_t> bu((std::size_t)cw * ch), bv((std::size_t)cw * ch);
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            int val = 120;
+            if (y == 39) {
+                if (x >= 56) val = ((x - 56) & 1) ? 200 : 20;
+                else if (x == 55) val = 100;
+            } else if (x == 55 && y >= 40) {
+                val = 200;
+            }
+            bu[(std::size_t)y * cw + x] = static_cast<std::uint8_t>(val);
+            bv[(std::size_t)y * cw + x] = static_cast<std::uint8_t>(255 - val);
+        }
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 0, nullptr, &bu,
+                         &bv);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(uvAngles.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    CHECK(o.reconU[(std::size_t)40 * 64 + 56] == c.u[(std::size_t)40 * 64 + 56]);
+    CHECK(o.reconV[(std::size_t)40 * 64 + 56] == c.v[(std::size_t)40 * 64 + 56]);
+}
+
+TEST_CASE("P3-8j: 8-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_H_PRED for a horizontal chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_H_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_H_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8j: 8-bit 4:2:0 keyframe 16x16 leaf chroma search selects UV_PAETH_PRED for a PAETH chroma copy") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_PAETH_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_PAETH_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8j: 8-bit 4:2:0 keyframe 16x16 leaf chroma search selects a UV angle delta") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), -3);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(uvAngles.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvAngles[target] == -3);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8j: 16x16 leaf coded chroma residual under a non-DC UV mode uses TX_8X8") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 48);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CAPTURE(uvModes[target]);
+    CAPTURE(uvAngles[target]);
+    CHECK(uvModes[target] != static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(o.eobsU[target] > 0);
+    CHECK(o.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8j: 8-bit 4:2:0 64x64 keyframe leaves keep UV_DC_PRED") {
     const int W = 128, H = 96;
     WalkOut o = runWalk(W, H, false);
     CHECK(o.tileSize > 0);
     std::vector<int> uvModes, uvAngles;
     readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
     REQUIRE(uvModes.size() == 18);
-    for (int i = 0; i < 18; ++i) {
+    for (int i = 0; i < 2; ++i) {
         CAPTURE(i);
         CHECK(uvModes[i] == static_cast<int>(entropy::UV_DC_PRED));
         CHECK(uvAngles[i] == 0);
     }
+}
+
+// P3-8j fix-forward: a filter-intra luma winner uses the mapped UV fast-rate
+// row fimode_to_intramode[fi] (definitions.h:1304; mode_decision.c:3323-3327),
+// not the DC_PRED luma symbol. Fixture: 72x72, leaf 17 (64,64), luma built as
+// the exact FILTER_V predictor of its neighbours (lumaFi=1, emitted luma mode
+// DC_PRED), chroma target is the UV_V_PRED predictor with a +24 corner delta.
+// The mapped row (V_PRED) selects UV_V_PRED angle 0 with coded chroma; the old
+// P3-8i DC row selected UV_SMOOTH_V_PRED instead (firow_old.log vs
+// firow_new.log, 10 of 55 probed FI fixtures differ).
+TEST_CASE("P3-8j: filter-intra luma winner uses the mapped fimode_to_intramode UV row") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const std::vector<std::uint8_t> y = fiTargetLuma(W, H, px, py, 8, 1, false);
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 24, &y);
+    WalkOut o = runWalk(W, H, false, &y, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> modes, angles, fi, uvModes, uvAngles;
+    readBack(o, false, nullptr, &modes, &angles, &fi, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(fi.size() == 18);
+    REQUIRE(modes.size() == 18);
+    CHECK(fi[target] == 1);  // FILTER_V_PRED luma winner
+    CHECK(modes[target] == static_cast<int>(entropy::DC_PRED));
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] > 0);
+    CHECK(o.eobsV[target] > 0);
 }
