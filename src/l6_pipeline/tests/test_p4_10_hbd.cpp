@@ -105,7 +105,7 @@ struct TxtRun {
 
 TxtRun runTxt(int W, int H, bool mono, const std::vector<std::uint16_t>& y,
               const std::vector<std::uint16_t>& u, const std::vector<std::uint16_t>& v,
-              int qindex) {
+              int qindex, int bd = 10) {
     TxtRun r;
     r.W = W;
     r.H = H;
@@ -128,7 +128,7 @@ TxtRun runTxt(int W, int H, bool mono, const std::vector<std::uint16_t>& y,
     pipeline::encodeFrameKeyframeGridHbd10Q(
         y.data(), r.recY.data(), mono ? nullptr : u.data(), mono ? nullptr : v.data(),
         mono ? nullptr : r.recU.data(), mono ? nullptr : r.recV.data(), W, H, qindex, &w, &fc,
-        &naY, &naU, &naV, mono ? 1 : 0, nullptr, 0, 0, 10);
+        &naY, &naU, &naV, mono ? 1 : 0, nullptr, 0, 0, bd);
     r.tile.resize((std::size_t)w.pos);
     r.fc = fc;
     return r;
@@ -168,11 +168,17 @@ entropy::TxType readTxtTile16x16(const TxtRun& r) {
     CHECK(entropy::readUvMode(&rd, &fcR, 1, entropy::DC_PRED) == entropy::UV_DC_PRED);
     CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
                                       static_cast<std::uint32_t>(entropy::DC_PRED)) == 1);
-    CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[entropy::BLOCK_16X16], 2) == 0);
+    entropy::FilterIntraMode fi = entropy::FILTER_INTRA_MODES;
+    const int fiFlag = entropy::readFilterIntra(&rd, &fcR, entropy::BLOCK_16X16, &fi);
+    CHECK(fiFlag == (fi != entropy::FILTER_INTRA_MODES ? 1 : 0));
+    const int intraDir = (fi != entropy::FILTER_INTRA_MODES)
+                             ? static_cast<int>(l16_rdo::fimodeToIntradir[(int)fi])
+                             : static_cast<int>(entropy::DC_PRED);
     entropy::TxType tt = entropy::DCT_DCT;
     std::int32_t rl[1024] = {0};
     (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
-                                   entropy::BLOCK_16X16, 0, 0, 1, entropy::DC_PRED,
+                                   entropy::BLOCK_16X16, 0, 0, 1,
+                                   static_cast<entropy::PredictionMode>(intraDir),
                                    entropy::COMPONENT_LUMA, 100, &tt, 0, r.W / 4, r.H / 4);
     // 4:2:0 chroma at a 16x16 leaf: TX_8X8 BLOCK_8X8 U then V at (0,0).
     for (int comp = 0; comp < 2; ++comp) {
@@ -210,6 +216,7 @@ void fillCosineBump10(std::vector<std::uint16_t>& y, int W, int px, int py, int 
 // mode.
 struct ModeTileRead {
     std::vector<int> modes, angles;
+    std::vector<int> fis, eobs;
     std::vector<entropy::TxType> types;
 };
 
@@ -280,30 +287,48 @@ ModeTileRead readHbdModeTileMono(const TxtRun& r, int expectedLeaves) {
                 modeAbove[miCol + cc] = static_cast<std::uint8_t>(mode);
                 modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
             }
+        int fiMode = static_cast<int>(entropy::FILTER_INTRA_MODES);
         if (size == 16 || size == 8) {
             const entropy::BlockSize fbs = (size == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
             if (entropy::filterIntraAllowed(1, fbs, 0, static_cast<std::uint32_t>(mode))) {
-                CHECK(entropy::odEcReadSymbol(&rd, fcR.filter_intra_cdfs[fbs], 2) == 0);
+                entropy::FilterIntraMode fi = entropy::FILTER_INTRA_MODES;
+                const int fiFlag = entropy::readFilterIntra(&rd, &fcR, fbs, &fi);
+                CHECK(fiFlag == (fi != entropy::FILTER_INTRA_MODES ? 1 : 0));
+                fiMode = static_cast<int>(fi);
+                if (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES)) {
+                    CHECK(mode == static_cast<int>(entropy::DC_PRED));
+                    CHECK(angle == 0);
+                }
             }
         }
+        out.fis.push_back(fiMode);
+        const int intraDir =
+            (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
+                : mode;
         std::int32_t rl[1024] = {0};
         entropy::TxType ttRead = entropy::DCT_DCT;
+        int eobRead = 0;
         if (size == 64) {
-            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan32, entropy::TX_64X64,
-                                           entropy::BLOCK_64X64, miRow, miCol, 1,
-                                           static_cast<entropy::PredictionMode>(mode),
-                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, r.W / 4, r.H / 4);
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan32, entropy::TX_64X64,
+                                               entropy::BLOCK_64X64, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               r.W / 4, r.H / 4);
         } else if (size == 16) {
-            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
-                                           entropy::BLOCK_16X16, miRow, miCol, 1,
-                                           static_cast<entropy::PredictionMode>(mode),
-                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, r.W / 4, r.H / 4);
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan16, entropy::TX_16X16,
+                                               entropy::BLOCK_16X16, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               r.W / 4, r.H / 4);
         } else {
-            (void)entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
-                                           entropy::BLOCK_8X8, miRow, miCol, 1,
-                                           static_cast<entropy::PredictionMode>(mode),
-                                           entropy::COMPONENT_LUMA, 100, &ttRead, 0, r.W / 4, r.H / 4);
+            eobRead = entropy::readBlockCoeffs(&rd, &fcR, &naY, rl, scan8, entropy::TX_8X8,
+                                               entropy::BLOCK_8X8, miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, 100, &ttRead, 0,
+                                               r.W / 4, r.H / 4);
         }
+        out.eobs.push_back(eobRead);
         out.types.push_back(ttRead);
         ++leafIdx;
     };
@@ -380,6 +405,64 @@ std::vector<std::uint16_t> modeTile128(bool vertical) {
     for (int r = 64; r < 128; ++r)
         for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = 720;
     return y;
+}
+
+// P3-8h: HBD equivalents of the P3-8g exact-FI-prediction fixtures. A first
+// walk establishes the target leaf's reconstructed above/left edges; the
+// target leaf (coded after those neighbours) then gets source equal to the
+// filter-intra predictor built from those edges, so the second walk sees a
+// zero-residual FI candidate. cornerDelta optionally perturbs the leaf origin
+// to force coded coefficients through the mapped tx-type context.
+struct FiInput10 {
+    std::vector<std::uint16_t> y, u, v;
+};
+
+FiInput10 fiInput10(int W, int H, int px, int py, int B, int fiMode, bool mono, int bd,
+                    int cornerDelta = 0) {
+    FiInput10 in;
+    const int maxv = (1 << bd) - 1;
+    in.y.resize((std::size_t)W * H);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c)
+            in.y[(std::size_t)r * W + c] =
+                static_cast<std::uint16_t>(((c * 7 + r * 11 + 64) & 1023) << (bd - 10));
+    const int cw = W / 2, ch = H / 2;
+    if (!mono) {
+        in.u.resize((std::size_t)cw * ch);
+        in.v.resize((std::size_t)cw * ch);
+        for (int r = 0; r < ch; ++r)
+            for (int c = 0; c < cw; ++c) {
+                const int uv =
+                    static_cast<int>(((c * 13 + r * 5 + 200) & 1023) << (bd - 10));
+                in.u[(std::size_t)r * cw + c] = static_cast<std::uint16_t>(uv);
+                in.v[(std::size_t)r * cw + c] = static_cast<std::uint16_t>(maxv - uv);
+            }
+    }
+    const std::vector<std::uint16_t> empty;
+    TxtRun base = runTxt(W, H, mono, in.y, mono ? empty : in.u, mono ? empty : in.v, 100, bd);
+    std::uint16_t above[33] = {0}, left[33] = {0};
+    const int nTop = (py > 0) ? B : 0;
+    const int nLeft = (px > 0) ? B : 0;
+    for (int i = 0; i < nTop; ++i)
+        above[i] = base.recY[(std::size_t)(py - 1) * W + px + i];
+    for (int i = 0; i < nLeft; ++i)
+        left[i] = base.recY[(std::size_t)(py + i) * W + px - 1];
+    const std::uint16_t aboveLeft =
+        (py > 0 && px > 0) ? base.recY[(std::size_t)(py - 1) * W + px - 1] : 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    std::uint16_t pred[256] = {0};
+    intra::buildIntraPredictorsHigh(pred, B, intra::DC_PRED, 0, B, B, aboveLeft, above, nTop, 0,
+                                    left, nLeft, 0, nctx, fiMode, false, bd);
+    for (int r = 0; r < B; ++r)
+        for (int c = 0; c < B; ++c)
+            in.y[(std::size_t)(py + r) * W + px + c] = pred[r * B + c];
+    if (cornerDelta != 0) {
+        const int v = static_cast<int>(pred[0]) + cornerDelta;
+        in.y[(std::size_t)py * W + px] = static_cast<std::uint16_t>(v > maxv ? maxv : v);
+    }
+    return in;
 }
 
 }  // namespace
@@ -676,4 +759,95 @@ TEST_CASE("P3-8e: HBD keyframe 64x64 leaf luma mode search selects H_PRED for a 
     CHECK(m.modes[0] == static_cast<int>(entropy::DC_PRED));
     CHECK(m.modes[3] == static_cast<int>(entropy::H_PRED));
     CHECK(m.angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8h: HBD 10-bit keyframe 8x8 leaf luma search selects every filter-intra mode") {
+    const int W = 72, H = 72, B = 8, px = 64, py = 64, target = 17;
+    const std::vector<std::uint16_t> empty;
+    for (int f = 0; f < 5; ++f) {
+        CAPTURE(f);
+        const FiInput10 in = fiInput10(W, H, px, py, B, f, true, 10);
+        TxtRun r = runTxt(W, H, true, in.y, empty, empty, 100, 10);
+        REQUIRE(r.tile.size() > 0u);
+        ModeTileRead m = readHbdModeTileMono(r, 18);
+        REQUIRE(m.modes.size() == 18);
+        REQUIRE(m.angles.size() == 18);
+        REQUIRE(m.fis.size() == 18);
+        REQUIRE(m.eobs.size() == 18);
+        CHECK(m.modes[target] == static_cast<int>(entropy::DC_PRED));
+        CHECK(m.angles[target] == 0);
+        CHECK(m.fis[target] == f);
+        CHECK(m.eobs[target] == 0);
+        int diff = 0;
+        for (int rr = 0; rr < B; ++rr)
+            for (int cc = 0; cc < B; ++cc)
+                diff += (r.recY[(std::size_t)(py + rr) * W + px + cc] !=
+                         in.y[(std::size_t)(py + rr) * W + px + cc]);
+        CHECK(diff == 0);
+    }
+}
+
+TEST_CASE("P3-8h: HBD 10-bit keyframe 16x16 leaf luma search selects every filter-intra mode") {
+    const int W = 80, H = 80, B = 16, px = 64, py = 64, target = 9;
+    const std::vector<std::uint16_t> empty;
+    for (int f = 0; f < 5; ++f) {
+        CAPTURE(f);
+        const FiInput10 in = fiInput10(W, H, px, py, B, f, true, 10);
+        TxtRun r = runTxt(W, H, true, in.y, empty, empty, 100, 10);
+        REQUIRE(r.tile.size() > 0u);
+        ModeTileRead m = readHbdModeTileMono(r, 10);
+        REQUIRE(m.modes.size() == 10);
+        REQUIRE(m.angles.size() == 10);
+        REQUIRE(m.fis.size() == 10);
+        REQUIRE(m.eobs.size() == 10);
+        CHECK(m.modes[target] == static_cast<int>(entropy::DC_PRED));
+        CHECK(m.angles[target] == 0);
+        CHECK(m.fis[target] == f);
+        CHECK(m.eobs[target] == 0);
+        int diff = 0;
+        for (int rr = 0; rr < B; ++rr)
+            for (int cc = 0; cc < B; ++cc)
+                diff += (r.recY[(std::size_t)(py + rr) * W + px + cc] !=
+                         in.y[(std::size_t)(py + rr) * W + px + cc]);
+        CHECK(diff == 0);
+    }
+}
+
+TEST_CASE("P3-8h: HBD 12-bit keyframe 8x8 filter-intra prediction is selected") {
+    const int W = 72, H = 72, B = 8, px = 64, py = 64, target = 17;
+    const std::vector<std::uint16_t> empty;
+    const FiInput10 in = fiInput10(W, H, px, py, B, 4, true, 12);
+    TxtRun r = runTxt(W, H, true, in.y, empty, empty, 100, 12);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTileRead m = readHbdModeTileMono(r, 18);
+    REQUIRE(m.modes.size() == 18);
+    REQUIRE(m.fis.size() == 18);
+    CHECK(m.modes[target] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.angles[target] == 0);
+    CHECK(m.fis[target] == 4);
+    CHECK(m.eobs[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < B; ++rr)
+        for (int cc = 0; cc < B; ++cc)
+            diff += (r.recY[(std::size_t)(py + rr) * W + px + cc] !=
+                     in.y[(std::size_t)(py + rr) * W + px + cc]);
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8h: HBD coded filter-intra residual uses the mapped tx-type context") {
+    const int W = 72, H = 72, B = 8, px = 64, py = 64, target = 17;
+    const std::vector<std::uint16_t> empty;
+    // FILTER_PAETH_PRED maps to DC_PRED for the tx-type CDF row; a +384 corner
+    // delta forces a coded coefficient block so the symbol and CDF state move.
+    const FiInput10 in = fiInput10(W, H, px, py, B, 4, true, 10, 384);
+    TxtRun r = runTxt(W, H, true, in.y, empty, empty, 100, 10);
+    REQUIRE(r.tile.size() > 0u);
+    ModeTileRead m = readHbdModeTileMono(r, 18);
+    REQUIRE(m.modes.size() == 18);
+    REQUIRE(m.fis.size() == 18);
+    REQUIRE(m.eobs.size() == 18);
+    CHECK(m.modes[target] == static_cast<int>(entropy::DC_PRED));
+    CHECK(m.angles[target] == 0);
+    CHECK(m.fis[target] == 4);
+    CHECK(m.eobs[target] > 0);
 }
