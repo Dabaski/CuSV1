@@ -126,8 +126,8 @@ struct ReadCtx {
     entropy::EcFrameContext fcR{};
     entropy::AomReader r{};
     entropy::DcSignLevelCoeffNaWide naY, naU, naV;
-    std::int16_t lscan32[1024]{}, lscan16[256]{}, lscan8[64]{}, uscan32[1024]{},
-        uscan8[64]{};
+    std::int16_t lscan32[1024]{}, lscan16[256]{}, lscan8[64]{}, lscan4[16]{},
+        uscan32[1024]{}, uscan8[64]{};
     std::uint8_t pAbove[1024]{}, pLeft[1024]{};
     std::uint8_t modeAbove[1024]{}, modeLeft[1024]{};
     int leafIdx = 0;
@@ -137,11 +137,14 @@ struct ReadCtx {
     std::vector<int>* yModes;
     std::vector<int>* yAngles;
     std::vector<int>* yFi;
+    std::vector<int>* yUvModes;
+    std::vector<int>* yUvAngles;
 
     ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types,
-            std::vector<int>* modes, std::vector<int>* angles, std::vector<int>* fi)
+            std::vector<int>* modes, std::vector<int>* angles, std::vector<int>* fi,
+            std::vector<int>* uvModes, std::vector<int>* uvAngles)
         : o(out), monochrome(mono), yTypes(types), yModes(modes), yAngles(angles),
-          yFi(fi) {
+          yFi(fi), yUvModes(uvModes), yUvAngles(uvAngles) {
         std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
         std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
     }
@@ -183,11 +186,20 @@ struct ReadCtx {
                 modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
             }
         int fiMode = static_cast<int>(entropy::FILTER_INTRA_MODES);
+        // P3-8i: the 8-bit 4:2:0 keyframe 8x8 lossy leaf emits the searched
+        // chroma UV mode and its UV angle delta; 16x16 and 64x64 leaves keep
+        // UV_DC_PRED in this slice.
+        int uvMode = static_cast<int>(entropy::UV_DC_PRED);
+        int uvAngle = 0;
         if (b == 16 || b == 8) {
             const entropy::BlockSize fbs = (b == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
-            if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1,
-                    static_cast<entropy::PredictionMode>(mode)) ==
-                                   entropy::UV_DC_PRED);
+            if (!monochrome) {
+                uvMode = static_cast<int>(entropy::readUvMode(
+                    &r, &fcR, 1, static_cast<entropy::PredictionMode>(mode)));
+                const int raw = entropy::readUvAngleDelta(
+                    &r, &fcR, bs, static_cast<entropy::UvPredictionMode>(uvMode));
+                uvAngle = raw < 0 ? 0 : raw - MAX_ANGLE_DELTA;
+            }
             // filter_intra pair (entropy_coding.c:5047-5059): allowed only for
             // DC_PRED at bsize <= 32x32. A set flag is followed by one of the
             // five filter modes; the tx-type CDF row uses the mapped intra
@@ -207,6 +219,8 @@ struct ReadCtx {
                     static_cast<entropy::PredictionMode>(mode)) == entropy::UV_DC_PRED);
         }
         if (yFi) yFi->push_back(fiMode);
+        if (yUvModes) yUvModes->push_back(uvMode);
+        if (yUvAngles) yUvAngles->push_back(uvAngle);
         const int intraDir =
             (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
@@ -242,14 +256,17 @@ struct ReadCtx {
             CHECK(bad == 0);
         }
         if (monochrome) return;
-        REQUIRE(b != 8);
         // ---- chroma chains (U then V; 32x32 for a 64x64 leaf, 8x8 for a
-        // 16x16 leaf) ----
+        // 16x16 leaf, 4x4 for an 8x8 leaf) ----
         const int uvX = px / 2, uvY = py / 2;
         const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
-        const entropy::TxSize utxs = (b == 64) ? entropy::TX_32X32 : entropy::TX_8X8;
-        const entropy::BlockSize ubs = (b == 64) ? entropy::BLOCK_32X32 : entropy::BLOCK_8X8;
-        const std::int16_t* uscan = (b == 64) ? uscan32 : uscan8;
+        const entropy::TxSize utxs = (b == 64)   ? entropy::TX_32X32
+                                     : (b == 16) ? entropy::TX_8X8
+                                                 : entropy::TX_4X4;
+        const entropy::BlockSize ubs = (b == 64)   ? entropy::BLOCK_32X32
+                                       : (b == 16) ? entropy::BLOCK_8X8
+                                                   : entropy::BLOCK_4X4;
+        const std::int16_t* uscan = (b == 64) ? uscan32 : (b == 16) ? uscan8 : lscan4;
         for (int comp = 0; comp < 2; ++comp) {
             std::int32_t rc[1024] = {0};
             const std::int32_t* want = comp ? o.coeffsV.data() : o.coeffsU.data();
@@ -308,9 +325,11 @@ struct ReadCtx {
 void readBack(const WalkOut& o, bool monochrome,
               std::vector<entropy::TxType>* yTypes = nullptr,
               std::vector<int>* yModes = nullptr, std::vector<int>* yAngles = nullptr,
-              std::vector<int>* yFi = nullptr) {
+              std::vector<int>* yFi = nullptr,
+              std::vector<int>* yUvModes = nullptr,
+              std::vector<int>* yUvAngles = nullptr) {
     const int W = o.W, H = o.H;
-    ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi);
+    ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi, yUvModes, yUvAngles);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (W / 2) / 4;
@@ -324,6 +343,7 @@ void readBack(const WalkOut& o, bool monochrome,
     transforms::defaultScan32x32(c.lscan32);
     transforms::defaultScan16x16(c.lscan16);
     transforms::defaultScan8x8(c.lscan8);
+    transforms::defaultScan4x4(c.lscan4);
     transforms::defaultScan32x32(c.uscan32);
     transforms::defaultScan8x8(c.uscan8);
     std::memset(c.pAbove, INVALID_NEIGHBOR_DATA, sizeof(c.pAbove));
@@ -420,6 +440,65 @@ std::vector<std::uint8_t> fiTargetLuma(int W, int H, int px, int py, int B, int 
         y[(std::size_t)py * W + px] = static_cast<std::uint8_t>(v > 255 ? 255 : v);
     }
     return y;
+}
+
+// P3-8i: build 4:2:0 U/V images whose target 8x8 leaf's chroma block (4x4 at
+// uvX = px/2, uvY = py/2) is exactly the independent chroma predictor
+// (uvMode, angle) of its reconstructed above/left neighbours. A first
+// ordinary walk establishes the chroma edges; the target leaf is coded last
+// at (64,64) in the 72x72 frame, so replacing only its chroma source leaves
+// the neighbour reconstruction fixed. V/H at angle 0 and PAETH do not depend
+// on the neighbour filt-type context. cornerDelta optionally perturbs the
+// top-left chroma sample so a coded residual exercises the UV-derived tx
+// type and the coefficient path.
+struct ChromaTarget420 {
+    std::vector<std::uint8_t> u, v;
+};
+
+ChromaTarget420 chromaTarget420(int W, int H, int px, int py, int uvMode, int angle,
+                                int cornerDelta = 0) {
+    const int cw = W / 2, ch = H / 2;
+    const int uvX = px / 2, uvY = py / 2;
+    WalkOut o0 = runWalk(W, H, false);
+    std::uint8_t above[2][8] = {}, left[2][8] = {}, al[2] = {};
+    for (int comp = 0; comp < 2; ++comp) {
+        const std::vector<std::uint8_t>& rc = comp ? o0.reconV : o0.reconU;
+        for (int i = 0; i < 4; ++i) {
+            above[comp][i] = rc[(std::size_t)(uvY - 1) * cw + uvX + i];
+            left[comp][i] = rc[(std::size_t)(uvY + i) * cw + uvX - 1];
+        }
+        al[comp] = rc[(std::size_t)(uvY - 1) * cw + uvX - 1];
+    }
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    std::uint8_t pred[2][16] = {};
+    for (int comp = 0; comp < 2; ++comp) {
+        intra::buildIntraPredictorsUv(pred[comp], 4,
+                                      static_cast<intra::UvPredictionMode>(uvMode), angle, 4,
+                                      4, al[comp], above[comp], 4, 0, left[comp], 4, 0,
+                                      nctx);
+    }
+    ChromaTarget420 t;
+    t.u.assign((std::size_t)cw * ch, 0);
+    t.v.assign((std::size_t)cw * ch, 0);
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            t.u[(std::size_t)y * cw + x] = srcU(x, y);
+            t.v[(std::size_t)y * cw + x] = srcV(x, y);
+        }
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            t.u[(std::size_t)(uvY + r) * cw + uvX + c] = pred[0][r * 4 + c];
+            t.v[(std::size_t)(uvY + r) * cw + uvX + c] = pred[1][r * 4 + c];
+        }
+    if (cornerDelta != 0) {
+        const int u0 = static_cast<int>(pred[0][0]) + cornerDelta;
+        const int v0 = static_cast<int>(pred[1][0]) + cornerDelta;
+        t.u[(std::size_t)uvY * cw + uvX] = static_cast<std::uint8_t>(u0 > 255 ? 255 : (u0 < 0 ? 0 : u0));
+        t.v[(std::size_t)uvY * cw + uvX] = static_cast<std::uint8_t>(v0 > 255 ? 255 : (v0 < 0 ? 0 : v0));
+    }
+    return t;
 }
 
 }  // namespace
@@ -833,4 +912,113 @@ TEST_CASE("P3-8g: coded filter-intra residual uses the mapped tx-type context") 
     CHECK(angles[target] == 0);
     CHECK(fi[target] == 4);
     CHECK(o.eobsY[target] > 0);
+}
+
+// P3-8i: independent chroma UV mode search on the 8-bit 4:2:0 keyframe 8x8
+// lossy leaf. The target leaf at (64,64) is leaf 17 of 72x72; its chroma block
+// is 4x4 at uvX=32, uvY=32 with above and left edges from the earlier leaves.
+TEST_CASE("P3-8i: 8-bit 4:2:0 keyframe 8x8 leaf chroma search selects UV_V_PRED for a vertical chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(uvAngles.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    CHECK(o.reconU[(std::size_t)32 * 36 + 32] == c.u[(std::size_t)32 * 36 + 32]);
+    CHECK(o.reconV[(std::size_t)32 * 36 + 32] == c.v[(std::size_t)32 * 36 + 32]);
+}
+
+TEST_CASE("P3-8i: 8-bit 4:2:0 keyframe 8x8 leaf chroma search selects UV_H_PRED for a horizontal chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_H_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_H_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8i: 8-bit 4:2:0 keyframe 8x8 leaf chroma search selects UV_PAETH_PRED for a PAETH chroma copy") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_PAETH_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_PAETH_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8i: 8-bit 4:2:0 keyframe 8x8 leaf chroma search selects a UV angle delta") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), -3);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(uvAngles.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvAngles[target] == -3);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8i: coded chroma residual under a non-DC UV mode uses the UV-derived tx type") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    // A perturbed corner forces chroma coefficients through the UV-derived tx
+    // type of the chosen non-DC UV mode; the
+    // read-back must consume the same symbols and CDF state (the decoder gate
+    // checks the recon). The corner spike moves the winner from UV_V_PRED to a
+    // non-DC mode with coded chroma (UV_PAETH_PRED, ADST_ADST at TX_4X4), so
+    // the assertion is that a non-DC UV mode with coefficients is emitted.
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_V_PRED), 0, 48);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    CAPTURE(uvModes[target]);
+    CAPTURE(uvAngles[target]);
+    CHECK(uvModes[target] != static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] > 0);
+    CHECK(o.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8i: 16x16 and 64x64 4:2:0 keyframe leaves keep UV_DC_PRED") {
+    const int W = 128, H = 96;
+    WalkOut o = runWalk(W, H, false);
+    CHECK(o.tileSize > 0);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 18);
+    for (int i = 0; i < 18; ++i) {
+        CAPTURE(i);
+        CHECK(uvModes[i] == static_cast<int>(entropy::UV_DC_PRED));
+        CHECK(uvAngles[i] == 0);
+    }
 }
