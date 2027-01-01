@@ -9200,6 +9200,50 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   and legacy 64x64 stay DCT_DCT only; non-reduced tx sets, keyframe intra mode
   search, ssim/ac_bias and update_skip_ctx_dc_sign_ctx remain open.
 
+- Intra luma mode search on the 8-bit keyframe 8x8 lossy leaves (P3-8a)
+  (2026-12-31): encodeKeyframeGridLeaf8 now calls chooseIntraLumaMode8 instead
+  of fixed DC_PRED. It evaluates the 13 intra luma modes with the 7 angle
+  deltas -3..+3 for the directional modes (V_PRED..D67_PRED, BLOCK_8X8), each
+  candidate predicting from the reconstructed neighbours and their decided
+  modes (intra::NeighborContext above/left), running the P3-7a TXT search with
+  lumaMode = candidate (tx-type rate row and symbol CDF follow the mode), and
+  scoring the reference-shaped luma RD cost: mode symbol
+  (me.yModeFacBits[topCtx][leftCtx][mode]) + angle-delta symbol
+  (me.angleDeltaFacBits[mode - V_PRED][delta + 3]) + filter-intra flag
+  estimate for DC (filterIntraCost8 from the default
+  filter_intra_cdfs[BLOCK_8X8]) + coefficient/tx-type bits over reconstruction
+  SSE << 4 with the keyframe lambda; ties keep the first candidate. The chosen
+  mode/angle drive writeKfLumaMode, the predictor and reconstruction, the luma
+  writeBlockCoeffs intra_dir, the UV mode CDF row (writeUvMode with the luma
+  mode) and the filter-intra flag (only when allowed for the mode), and update
+  per-mi modeAbove/modeLeft contexts (KeyframeGridCtx; reset per tile).
+  leaf64/leaf16 read the actual neighbour modes for their predictor context
+  and getKfYModeCtx but keep DC_PRED; chroma stays UV_DC_PRED. Only geometries
+  with 8x8 leaves (dimension residues 8/24 mod 64) change; no committed
+  artifact has 8x8 leaves; HBD keyframe leaves stay DC_PRED. TDD: 2 new l6
+  tests in test_p4_3_keyframe_grid.cpp (72x72 mono V-copy/H-copy patterns at
+  leaf 17, neighbour contrast making PAETH/DC wrong; read-back extended for
+  mode/angle, mode contexts, mode-indexed UV CDF row and conditional filter-
+  intra flag): RED 2 cases, 244 assertions, 240 passed / 4 failed - modes 0 vs
+  V_PRED (1) and angle 0 vs 3, modes 0 vs H_PRED (2) and angle 0 vs 3; the
+  leaf 0 DC checks pass; GREEN 2 cases / 212 assertions; full l6 592/592
+  cases, 1,500,318 assertions (was 590/590, 1,500,437); DC-only mode-loop
+  mutation fails exactly the two tests (0 passed / 2 failed, 240/244). Decoder
+  validation probe_p3_8a.py 12/12 (72x72 V/H patterns Cmono 98 -> 83 B, C420
+  106 -> 92 B, C444/C422 104 -> 90 B, recon unchanged; 72x72 C420 cosine 78 B
+  changed mode same recon; 128x96 leaf16, 128x128 and HBD 72x72 leaf8 controls
+  unchanged; FFmpeg/libdav1d and libaom-av1 equal recon). No committed
+  artifact changed; conformance matrix PASS 72 / FAIL 0 / SKIP 0. 16 legacy
+  probes ALL_OK; probe_ldp_gm_hbd.py 42, probe_ldp_gm_444.py 30,
+  probe_ldp_gm.py 22, probe_ldp_gm_rest.py 5 ALL_OK. Proof-matrix part 3 (936
+  cases, 525.9 s) and part 4 (1,392 cases, 788.7 s) re-run: 0 failures.
+  Release CTest 25/25 in 278.01 s; Debug ASan CTest 25/25 in 1180.65 s; GATE
+  unchanged; FATE PASS 32 / FAIL 0. Limits: mode search only on the 8-bit
+  keyframe 8x8 lossy leaves; keyframe 16x16/64x64 leaves and HBD keyframe
+  leaves stay DC_PRED; non-reduced tx sets, the remaining keyframe intra mode
+  search, filter-intra/CFL search, ssim/ac_bias and
+  update_skip_ctx_dc_sign_ctx remain open.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes

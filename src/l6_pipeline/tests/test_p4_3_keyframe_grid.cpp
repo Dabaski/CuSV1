@@ -128,13 +128,20 @@ struct ReadCtx {
     std::int16_t lscan32[1024]{}, lscan16[256]{}, lscan8[64]{}, uscan32[1024]{},
         uscan8[64]{};
     std::uint8_t pAbove[1024]{}, pLeft[1024]{};
+    std::uint8_t modeAbove[1024]{}, modeLeft[1024]{};
     int leafIdx = 0;
     int anyLumaEob = 0;
     std::uint64_t chromaEnergy = 0;
     std::vector<entropy::TxType>* yTypes;
+    std::vector<int>* yModes;
+    std::vector<int>* yAngles;
 
-    ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types)
-        : o(out), monochrome(mono), yTypes(types) {}
+    ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types,
+            std::vector<int>* modes, std::vector<int>* angles)
+        : o(out), monochrome(mono), yTypes(types), yModes(modes), yAngles(angles) {
+        std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
+        std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
+    }
 
     void leaf(int px, int py, int b) {
         const int W = o.W, H = o.H;
@@ -154,24 +161,38 @@ struct ReadCtx {
         int topCtx = 0, leftCtx = 0, angle = 0;
         const bool hasTop = py > 0;
         const bool hasLeft = px > 0;
-        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(entropy::DC_PRED),
-                               hasTop ? 1 : 0, static_cast<int>(entropy::DC_PRED), &topCtx,
+        const int aboveMode = hasTop ? modeAbove[miCol] : static_cast<int>(entropy::DC_PRED);
+        const int leftMode = hasLeft ? modeLeft[miRow] : static_cast<int>(entropy::DC_PRED);
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
+                               hasTop ? 1 : 0, aboveMode, &topCtx,
                                &leftCtx);
-        CHECK(entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle) ==
-              entropy::DC_PRED);
-        CHECK(angle == 0);
+        const int mode = static_cast<int>(
+            entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle));
+        if (b != 8) {
+            CHECK(mode == static_cast<int>(entropy::DC_PRED));
+            CHECK(angle == 0);
+        }
+        if (yModes) yModes->push_back(mode);
+        if (yAngles) yAngles->push_back(angle);
+        const int bwMi = b / 4, bhMi = b / 4;
+        for (int rr = 0; rr < bhMi; ++rr)
+            for (int cc = 0; cc < bwMi; ++cc) {
+                modeAbove[miCol + cc] = static_cast<std::uint8_t>(mode);
+                modeLeft[miRow + rr] = static_cast<std::uint8_t>(mode);
+            }
         if (b == 16 || b == 8) {
             const entropy::BlockSize fbs = (b == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
-            if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1, entropy::DC_PRED) ==
+            if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1,
+                    static_cast<entropy::PredictionMode>(mode)) ==
                                    entropy::UV_DC_PRED);
-            // filter_intra flag: allowed for DC_PRED at bsize <= 32x32; the
-            // walk never picks filter intra, so the symbol is 0.
-            CHECK(entropy::filterIntraAllowed(1, fbs, 0,
-                                              static_cast<std::uint32_t>(
-                                                  entropy::DC_PRED)) == 1);
-            CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[fbs], 2) == 0);
+            // filter_intra flag: allowed only for DC_PRED at bsize <= 32x32;
+            // the walk never picks filter intra, so the symbol is 0.
+            if (entropy::filterIntraAllowed(1, fbs, 0, static_cast<std::uint32_t>(mode))) {
+                CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[fbs], 2) == 0);
+            }
         } else if (!monochrome) {
-            CHECK(entropy::readUvMode(&r, &fcR, 0, entropy::DC_PRED) == entropy::UV_DC_PRED);
+            CHECK(entropy::readUvMode(&r, &fcR, 0,
+                    static_cast<entropy::PredictionMode>(mode)) == entropy::UV_DC_PRED);
         }
         // ---- luma chain ----
         std::int32_t rl[1024] = {0};
@@ -180,16 +201,19 @@ struct ReadCtx {
             (b == 64)
                 ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32, entropy::TX_64X64,
                                            entropy::BLOCK_64X64, miRow, miCol, 1,
-                                           entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                           static_cast<entropy::PredictionMode>(mode),
+                                           entropy::COMPONENT_LUMA, kQ,
                                            &txRead, 0, lumaMiCols, lumaMiRows)
                 : (b == 16)
                       ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
                                                  entropy::BLOCK_16X16, miRow, miCol, 1,
-                                                 entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                                 static_cast<entropy::PredictionMode>(mode),
+                                                 entropy::COMPONENT_LUMA, kQ,
                                                  &txRead, 0, lumaMiCols, lumaMiRows)
                       : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan8, entropy::TX_8X8,
                                                  entropy::BLOCK_8X8, miRow, miCol, 1,
-                                                 entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                                 static_cast<entropy::PredictionMode>(mode),
+                                                 entropy::COMPONENT_LUMA, kQ,
                                                  &txRead, 0, lumaMiCols, lumaMiRows);
         CHECK(leob == (int)o.eobsY[idx]);
         if (yTypes) yTypes->push_back(txRead);
@@ -265,9 +289,10 @@ struct ReadCtx {
 
 // Independent l7 read-back of the emitted tile for one geometry.
 void readBack(const WalkOut& o, bool monochrome,
-              std::vector<entropy::TxType>* yTypes = nullptr) {
+              std::vector<entropy::TxType>* yTypes = nullptr,
+              std::vector<int>* yModes = nullptr, std::vector<int>* yAngles = nullptr) {
     const int W = o.W, H = o.H;
-    ReadCtx c(o, monochrome, yTypes);
+    ReadCtx c(o, monochrome, yTypes, yModes, yAngles);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (W / 2) / 4;
@@ -546,4 +571,50 @@ TEST_CASE("P3-7a: keyframe 8x8 leaf luma keeps DCT_DCT on a smooth cosine residu
     REQUIRE(types.size() == 18);
     CHECK(types[1] == entropy::DCT_DCT);
     CHECK(o.eobsY[1] > 0);
+}
+
+TEST_CASE("P3-8a: 8-bit keyframe 8x8 leaf luma mode search selects V_PRED for a vertical copy") {
+    std::vector<std::uint8_t> y = constantLuma(72, 72, 128);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 72 + c] = 180;  // top-left 64x64
+    for (int r = 56; r < 64; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = 180;  // top neighbour
+    for (int r = 64; r < 72; ++r)
+        for (int c = 56; c < 64; ++c) y[(std::size_t)r * 72 + c] = 60;  // left neighbour
+    for (int r = 64; r < 72; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = 180;  // leaf (64,64)
+    WalkOut o = runWalk(72, 72, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, true, &types, &modes, &angles);
+    REQUIRE(modes.size() == 18);
+    REQUIRE(angles.size() == 18);
+    CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(modes[17] == static_cast<int>(entropy::V_PRED));
+    CHECK(angles[17] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8a: 8-bit keyframe 8x8 leaf luma mode search selects H_PRED for a horizontal copy") {
+    std::vector<std::uint8_t> y = constantLuma(72, 72, 128);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 72 + c] = 180;  // top-left 64x64
+    for (int r = 56; r < 64; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = 60;  // top neighbour
+    for (int r = 64; r < 72; ++r)
+        for (int c = 56; c < 64; ++c) y[(std::size_t)r * 72 + c] = 180;  // left neighbour
+    for (int r = 64; r < 72; ++r)
+        for (int c = 64; c < 72; ++c) y[(std::size_t)r * 72 + c] = 180;  // leaf (64,64)
+    WalkOut o = runWalk(72, 72, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, true, &types, &modes, &angles);
+    REQUIRE(modes.size() == 18);
+    REQUIRE(angles.size() == 18);
+    CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(modes[17] == static_cast<int>(entropy::H_PRED));
+    CHECK(angles[17] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
 }

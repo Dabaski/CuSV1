@@ -2777,6 +2777,10 @@ struct KeyframeGridCtx {
     std::int16_t lscan4[16];     // TX_4X4 default scan (lossless WHT TUs)
     std::uint8_t pAbove[1024];   // reference top_array: one entry per mi column
     std::uint8_t pLeft[1024];    // reference left_array: one entry per mi row
+    // P3-8a: per-mi decided luma modes for the keyframe mode context and
+    // predictor neighbour context (above/left of each leaf).
+    std::uint8_t modeAbove[1024];
+    std::uint8_t modeLeft[1024];
     int leafIdx;
     // P4-4: tile origin in pixels. Prediction availability is tile-relative
     // (reference set_mi_row_col / adaptive_mv_pred: up_available =
@@ -2791,6 +2795,7 @@ struct KeyframeGridCtx {
     // the keyframe full lambda for the 16x16/8x8 lossy luma leaves.
     std::unique_ptr<InterRateTables> txtTables;
     std::uint32_t txtLambda = 0;
+    std::int32_t filterIntraCost8 = 0;  // filter_intra flag 0 cost (DC, 8x8)
 };
 
 // P3-7a: keyframe intra TXT setup. Allintra ENC_MR selects txt_level = 2
@@ -2808,6 +2813,11 @@ void initKeyframeTxt(KeyframeGridCtx& g) {
     g.txtTables = std::make_unique<InterRateTables>();
     buildDefaultInterRateTables(g.txtTables.get(), g.qindex, 0);
     g.txtLambda = rdliteLambda(g.qindex);
+    auto fcTmp = std::make_unique<entropy::EcFrameContext>();
+    entropy::initDefaultEcFrameContext(fcTmp.get(), g.qindex);
+    std::int32_t costs[2] = {0, 0};
+    l16_rdo::getSyntaxRateFromCdf(costs, fcTmp->filter_intra_cdfs[entropy::BLOCK_8X8], nullptr);
+    g.filterIntraCost8 = costs[0];
 }
 
 template <int B>
@@ -2847,13 +2857,15 @@ template <int B>
 transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
                                       const std::int16_t* residual, const std::uint8_t* pred,
                                       std::int32_t* qcOut, std::int32_t* dqOut,
-                                      std::uint16_t* eobOut) {
+                                      std::uint16_t* eobOut, int lumaMode = 0,
+                                      std::uint64_t* coeffBitsOut = nullptr,
+                                      std::uint64_t* sseOut = nullptr) {
     constexpr int N = B * B;
     const entropy::TxSize txSize = (B == 16) ? entropy::TX_16X16 : entropy::TX_8X8;
     const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
     const int txSet = entropy::getExtTxSet(txSize, 0, 1);
     const int sqr = static_cast<int>(entropy::txsizeSqrMap[txSize]);
-    const std::int32_t* txRates = me.intraTxTypeFacBits[txSet][sqr][static_cast<int>(entropy::DC_PRED)];
+    const std::int32_t* txRates = me.intraTxTypeFacBits[txSet][sqr][lumaMode];
     const std::uint32_t lambda = g.txtLambda;
     const std::int16_t* scan = (B == 16) ? g.lscan16 : g.uscan8;
     // tx_type_group order for DTT4_IDTX: DCT_DCT, ADST_ADST, ADST_DCT,
@@ -2864,6 +2876,8 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
     int bestSatd = 2147483647;
     std::uint16_t bestEob = 0;
     transforms::TxType bestType = transforms::TxType::DCT_DCT;
+    std::uint64_t bestCoeffBits = 0;
+    std::uint64_t bestSse = 0;
     std::int32_t bestQc[256] = {0};
     std::int32_t bestDq[256] = {0};
     std::uint8_t levels[TX_PAD_2D];
@@ -2923,7 +2937,7 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
         tc.mdsFastCoeffEstLevel = 1;
         tc.levelsBuf = levels;
         tc.coeffContexts = coeffCtx;
-        tc.lumaMode = static_cast<std::int32_t>(entropy::DC_PRED);
+        tc.lumaMode = static_cast<std::int32_t>(lumaMode);
         tc.filterIntraMode = 5;
         tc.isInter = false;
         tc.reducedTxSet = true;
@@ -2960,6 +2974,8 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
             bestCost = cost;
             bestType = tt;
             bestEob = eob;
+            bestCoeffBits = tout.y;
+            bestSse = sse;
             std::memcpy(bestQc, qc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
             std::memcpy(bestDq, dq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
             if (tti == 0) dctCost = cost;
@@ -2968,7 +2984,96 @@ transforms::TxType chooseIntraLumaTxt(const KeyframeGridCtx& g, int px, int py,
     std::memcpy(qcOut, bestQc, static_cast<std::size_t>(N) * sizeof(std::int32_t));
     std::memcpy(dqOut, bestDq, static_cast<std::size_t>(N) * sizeof(std::int32_t));
     *eobOut = bestEob;
+    if (coeffBitsOut) *coeffBitsOut = bestCoeffBits;
+    if (sseOut) *sseOut = bestSse;
     return bestType;
+}
+
+// P3-8a: intra luma mode search for the 8-bit keyframe 8x8 lossy leaves. The
+// reference keyframe mode decision walks the 13 luma modes, with the seven
+// angle deltas for the directional modes (V_PRED..D67_PRED) because the
+// block is at least 8x8 (writeKfLumaMode emits the angle symbol for
+// directional modes at BLOCK_8X8+). Each candidate builds the predictor from
+// the reconstructed neighbours and their modes, then runs the P3-7a TXT
+// search for the luma TU. The RD cost is the reference-shaped luma cost:
+// RDCOST(keyframe lambda, mode symbol + angle-delta symbol + filter-intra flag
+// estimate (DC only) + coefficient/tx-type bits, reconstruction SSE << 4).
+// Chroma (UV_DC_PRED) and its rate are identical for every luma mode, so they
+// do not affect the luma choice. Ties keep the first candidate in mode order
+// (strict <).
+struct IntraModeChoice8 {
+    int mode = 0;
+    int angle = 0;
+    transforms::TxType txType = transforms::TxType::DCT_DCT;
+    std::int32_t qc[64] = {0};
+    std::int32_t dq[64] = {0};
+    std::uint16_t eob = 0;
+    std::uint8_t pred[64] = {0};
+};
+
+void chooseIntraLumaMode8(const KeyframeGridCtx& g, int px, int py, bool hasTop, bool hasLeft,
+                          const std::uint8_t* above, int nTopPx, const std::uint8_t* left,
+                          int nLeftPx, std::uint8_t aboveLeft, int aboveMode, int leftMode,
+                          IntraModeChoice8* out) {
+    const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
+    const std::uint32_t lambda = g.txtLambda;
+    int topCtx = 0, leftCtx = 0;
+    entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
+                           &leftCtx);
+    const int kDirFirst = static_cast<int>(intra::V_PRED);
+    const int kDirLast = static_cast<int>(intra::D67_PRED);
+    const int kMaxDelta = 3;
+    std::uint64_t bestCost = ~0ULL;
+    IntraModeChoice8 best;
+    bool haveBest = false;
+    for (int mode = static_cast<int>(intra::DC_PRED);
+         mode <= static_cast<int>(intra::PAETH_PRED); ++mode) {
+        const bool directional = (mode >= kDirFirst && mode <= kDirLast);
+        const int deltaCount = directional ? (2 * kMaxDelta + 1) : 1;
+        for (int dc = 0; dc < deltaCount; ++dc) {
+            const int delta = directional ? (dc - kMaxDelta) : 0;
+            intra::NeighborContext nctx;
+            nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+            nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
+            std::uint8_t pred[64] = {0};
+            intra::buildIntraPredictors(pred, 8, mode, delta, 8, 8, aboveLeft, above, nTopPx, 0,
+                                        left, nLeftPx, 0, nctx);
+            std::int16_t residual[64] = {0};
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    residual[y * 8 + x] = static_cast<std::int16_t>(
+                        g.srcY->at(px + x, py + y) - pred[y * 8 + x]);
+            std::int32_t qc[64] = {0}, dq[64] = {0};
+            std::uint16_t eob = 0;
+            std::uint64_t coeffBits = 0, sse = 0;
+            const transforms::TxType tt = chooseIntraLumaTxt<8>(
+                g, px, py, residual, pred, qc, dq, &eob, mode, &coeffBits, &sse);
+            std::uint64_t rate = static_cast<std::uint64_t>(me.yModeFacBits[topCtx][leftCtx][mode]) +
+                                 coeffBits;
+            if (directional) {
+                rate += static_cast<std::uint64_t>(
+                    me.angleDeltaFacBits[mode - kDirFirst][delta + kMaxDelta]);
+            }
+            if (mode == static_cast<int>(intra::DC_PRED)) {
+                rate += static_cast<std::uint64_t>(g.filterIntraCost8);
+            }
+            const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+                static_cast<std::int64_t>(lambda), static_cast<std::int64_t>(rate),
+                static_cast<std::int64_t>(sse << 4)));
+            if (!haveBest || cost < bestCost) {
+                haveBest = true;
+                bestCost = cost;
+                best.mode = mode;
+                best.angle = delta;
+                best.txType = tt;
+                best.eob = eob;
+                std::memcpy(best.qc, qc, sizeof(best.qc));
+                std::memcpy(best.dq, dq, sizeof(best.dq));
+                std::memcpy(best.pred, pred, sizeof(best.pred));
+            }
+        }
+    }
+    *out = best;
 }
 
 // P3-7b: HBD keyframe intra TXT. Same reference controls as P3-7a (allintra
@@ -3321,6 +3426,13 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     const int idx = g.leafIdx++;
     const bool hasTop = py > g.tileY0;
     const bool hasLeft = px > g.tileX0;
+    const int aboveMode = hasTop ? g.modeAbove[miCol] : static_cast<int>(intra::DC_PRED);
+    const int leftMode = hasLeft ? g.modeLeft[miRow] : static_cast<int>(intra::DC_PRED);
+    for (int rr = 0; rr < 16; ++rr)
+        for (int cc = 0; cc < 16; ++cc) {
+            g.modeAbove[miCol + cc] = static_cast<std::uint8_t>(intra::DC_PRED);
+            g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(intra::DC_PRED);
+        }
     const int nTopPx = hasTop ? ((W - px) < 64 ? (W - px) : 64) : 0;
     const int nLeftPx = hasLeft ? ((H - py) < 64 ? (H - py) : 64) : 0;
     std::uint8_t above[65] = {0};
@@ -3331,8 +3443,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
         for (int i = 0; i < nLeftPx; ++i) left[i] = g.reconY->at(px - 1, py + i);
     const std::uint8_t aboveLeft = (hasTop && hasLeft) ? g.reconY->at(px - 1, py - 1) : 0;
     intra::NeighborContext nctx;
-    nctx.aboveMode = intra::DC_PRED;
-    nctx.leftMode = intra::DC_PRED;
+    nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+    nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
     std::uint8_t pred[4096] = {0};
     intra::buildIntraPredictors(pred, 64, intra::DC_PRED, 0, 64, 64, aboveLeft, above, nTopPx, 0,
                                 left, nLeftPx, 0, nctx);
@@ -3349,8 +3461,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
         // tx_mode bit).
         if (g.emit) {
             int topCtx = 0, leftCtx = 0;
-            entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
-                                   hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
+                                   hasTop ? 1 : 0, aboveMode, &topCtx,
                                    &leftCtx);
             entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_64X64, entropy::DC_PRED, topCtx,
                                      leftCtx, 0);
@@ -3420,8 +3532,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     if (g.eobsY) g.eobsY[idx] = eob;
     if (g.emit) {
         int topCtx = 0, leftCtx = 0;
-        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
-                               hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
+                               hasTop ? 1 : 0, aboveMode, &topCtx,
                                &leftCtx);
         entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_64X64, entropy::DC_PRED, topCtx,
                                  leftCtx, 0);
@@ -3649,6 +3761,13 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
     const int idx = g.leafIdx++;
     const bool hasTop = py > g.tileY0;
     const bool hasLeft = px > g.tileX0;
+    const int aboveMode = hasTop ? g.modeAbove[miCol] : static_cast<int>(intra::DC_PRED);
+    const int leftMode = hasLeft ? g.modeLeft[miRow] : static_cast<int>(intra::DC_PRED);
+    for (int rr = 0; rr < 4; ++rr)
+        for (int cc = 0; cc < 4; ++cc) {
+            g.modeAbove[miCol + cc] = static_cast<std::uint8_t>(intra::DC_PRED);
+            g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(intra::DC_PRED);
+        }
     // The geometry rule guarantees a full 16x16 block inside the frame, so the
     // reference edge counts nTopPx/nLeftPx reduce to B when the edge exists.
     const int nTopPx = hasTop ? 16 : 0;
@@ -3661,16 +3780,16 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
         for (int i = 0; i < nLeftPx; ++i) left[i] = g.reconY->at(px - 1, py + i);
     const std::uint8_t aboveLeft = (hasTop && hasLeft) ? g.reconY->at(px - 1, py - 1) : 0;
     intra::NeighborContext nctx;
-    nctx.aboveMode = intra::DC_PRED;
-    nctx.leftMode = intra::DC_PRED;
+    nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+    nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
     std::uint8_t pred[256] = {0};
     intra::buildIntraPredictors(pred, 16, intra::DC_PRED, 0, 16, 16, aboveLeft, above, nTopPx, 0,
                                 left, nLeftPx, 0, nctx);
     if (g.lossless) {
         if (g.emit) {
             int topCtx = 0, leftCtx = 0;
-            entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
-                                   hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
+                                   hasTop ? 1 : 0, aboveMode, &topCtx,
                                    &leftCtx);
             entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_16X16, entropy::DC_PRED, topCtx,
                                      leftCtx, 0);
@@ -3745,8 +3864,8 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
     if (g.eobsY) g.eobsY[idx] = eob;
     if (g.emit) {
         int topCtx = 0, leftCtx = 0;
-        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
-                               hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
+                               hasTop ? 1 : 0, aboveMode, &topCtx,
                                &leftCtx);
         entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_16X16, entropy::DC_PRED, topCtx,
                                  leftCtx, 0);
@@ -3949,25 +4068,31 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
     const int idx = g.leafIdx++;
     const bool hasTop = py > g.tileY0;
     const bool hasLeft = px > g.tileX0;
-    if (g.emit) {
-        int topCtx = 0, leftCtx = 0;
-        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
-                               hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
-                               &leftCtx);
-        entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
-                                 leftCtx, 0);
-        if (!g.monochrome) {
-            const int cflAllowed =
-                g.lossless ? ((!g.chroma444 && !g.chroma422) ? 1 : 0) : 1;
-            entropy::writeUvMode(g.w, g.fc, cflAllowed, entropy::DC_PRED,
-                                 entropy::UV_DC_PRED);
-        }
-        if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
-                                        static_cast<std::uint32_t>(entropy::DC_PRED))) {
-            entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
-        }
-    }
+    const int aboveMode = hasTop ? g.modeAbove[miCol] : static_cast<int>(intra::DC_PRED);
+    const int leftMode = hasLeft ? g.modeLeft[miRow] : static_cast<int>(intra::DC_PRED);
     if (g.lossless) {
+        for (int rr = 0; rr < 2; ++rr)
+            for (int cc = 0; cc < 2; ++cc) {
+                g.modeAbove[miCol + cc] = static_cast<std::uint8_t>(intra::DC_PRED);
+                g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(intra::DC_PRED);
+            }
+        if (g.emit) {
+            int topCtx = 0, leftCtx = 0;
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
+                                   &leftCtx);
+            entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_8X8, entropy::DC_PRED, topCtx,
+                                     leftCtx, 0);
+            if (!g.monochrome) {
+                const int cflAllowed =
+                    g.lossless ? ((!g.chroma444 && !g.chroma422) ? 1 : 0) : 1;
+                entropy::writeUvMode(g.w, g.fc, cflAllowed, entropy::DC_PRED,
+                                     entropy::UV_DC_PRED);
+            }
+            if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
+                                            static_cast<std::uint32_t>(entropy::DC_PRED))) {
+                entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
+            }
+        }
         if (g.eobsY) g.eobsY[idx] = 0xFFFF;
         for (int ty = 0; ty < 8; ty += 4)
             for (int tx = 0; tx < 8; tx += 4)
@@ -4005,48 +4130,71 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         if (g.eobsV) g.eobsV[idx] = 0xFFFF;
         return;
     }
-    // ---- lossy luma: 8x8 DC_PRED + P3-7a intra TXT on TX_8X8 ----
-    std::uint8_t above[9] = {0}, left[9] = {0}, pred[64] = {0};
+    // ---- lossy luma: 8x8 intra mode search + P3-7a intra TXT on TX_8X8 ----
+    std::uint8_t above[9] = {0}, left[9] = {0};
     if (hasTop)
         for (int i = 0; i < 8; ++i) above[i] = g.reconY->at(px + i, py - 1);
     if (hasLeft)
         for (int i = 0; i < 8; ++i) left[i] = g.reconY->at(px - 1, py + i);
     const std::uint8_t aboveLeft =
         (hasTop && hasLeft) ? g.reconY->at(px - 1, py - 1) : 0;
-    intra::NeighborContext nctx;
-    nctx.aboveMode = intra::DC_PRED;
-    nctx.leftMode = intra::DC_PRED;
-    intra::buildIntraPredictors(pred, 8, intra::DC_PRED, 0, 8, 8, aboveLeft, above,
-                                hasTop ? 8 : 0, 0, left, hasLeft ? 8 : 0, 0, nctx);
-    std::int16_t residual[64] = {0};
-    for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 8; ++x)
-            residual[y * 8 + x] =
-                static_cast<std::int16_t>(g.srcY->at(px + x, py + y) - pred[y * 8 + x]);
-    std::int32_t lb[64] = {0}, qc[64] = {0}, dq[64] = {0};
-    std::uint16_t eob = 0;
-    transforms::TxType txType = transforms::TxType::DCT_DCT;
+    IntraModeChoice8 choice;
     if (g.qindex > 0 && g.txtTables) {
-        txType = chooseIntraLumaTxt<8>(g, px, py, residual, pred, qc, dq, &eob);
+        chooseIntraLumaMode8(g, px, py, hasTop, hasLeft, above, hasTop ? 8 : 0, left,
+                             hasLeft ? 8 : 0, aboveLeft, aboveMode, leftMode, &choice);
     } else {
+        intra::NeighborContext nctx;
+        nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+        nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
+        intra::buildIntraPredictors(choice.pred, 8, intra::DC_PRED, 0, 8, 8, aboveLeft, above,
+                                    hasTop ? 8 : 0, 0, left, hasLeft ? 8 : 0, 0, nctx);
+        std::int16_t residual[64] = {0};
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                residual[y * 8 + x] = static_cast<std::int16_t>(
+                    g.srcY->at(px + x, py + y) - choice.pred[y * 8 + x]);
+        std::int32_t lb[64] = {0};
         transforms::fwdTxfm2d8x8(residual, lb, 8, transforms::TxType::DCT_DCT);
-        transforms::quantizeFp8x8(lb, g.qt, g.uscan8, qc, dq, &eob);
+        transforms::quantizeFp8x8(lb, g.qt, g.uscan8, choice.qc, choice.dq, &choice.eob);
+        choice.mode = static_cast<int>(intra::DC_PRED);
+        choice.angle = 0;
+        choice.txType = transforms::TxType::DCT_DCT;
     }
+    for (int rr = 0; rr < 2; ++rr)
+        for (int cc = 0; cc < 2; ++cc) {
+            g.modeAbove[miCol + cc] = static_cast<std::uint8_t>(choice.mode);
+            g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(choice.mode);
+        }
     if (g.coeffsY)
-        for (int i = 0; i < 64; ++i) g.coeffsY[idx * 1024 + i] = qc[i];
-    if (g.eobsY) g.eobsY[idx] = eob;
+        for (int i = 0; i < 64; ++i) g.coeffsY[idx * 1024 + i] = choice.qc[i];
+    if (g.eobsY) g.eobsY[idx] = choice.eob;
     if (g.emit) {
-        entropy::writeBlockCoeffs(g.w, g.fc, g.naY, qc, g.uscan8, entropy::TX_8X8,
-                                  entropy::BLOCK_8X8, eob, miRow, miCol, 1,
-                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  static_cast<entropy::TxType>(static_cast<int>(txType)),
-                                  g.qindex, 0, g.lumaMiCols,
-                                  g.lumaMiRows);
+        int topCtx = 0, leftCtx = 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
+                               &leftCtx);
+        entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_8X8,
+                                 static_cast<entropy::PredictionMode>(choice.mode), topCtx,
+                                 leftCtx, choice.angle);
+        if (!g.monochrome) {
+            const int cflAllowed = 1;
+            entropy::writeUvMode(g.w, g.fc, cflAllowed,
+                                 static_cast<entropy::PredictionMode>(choice.mode),
+                                 entropy::UV_DC_PRED);
+        }
+        if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
+                                        static_cast<std::uint32_t>(choice.mode))) {
+            entropy::odEcWriteSymbol(g.w, 0, g.fc->filter_intra_cdfs[entropy::BLOCK_8X8], 2);
+        }
+        entropy::writeBlockCoeffs(
+            g.w, g.fc, g.naY, choice.qc, g.uscan8, entropy::TX_8X8, entropy::BLOCK_8X8,
+            choice.eob, miRow, miCol, 1, static_cast<entropy::PredictionMode>(choice.mode),
+            entropy::COMPONENT_LUMA, static_cast<entropy::TxType>(static_cast<int>(choice.txType)),
+            g.qindex, 0, g.lumaMiCols, g.lumaMiRows);
     }
     {
         std::uint8_t blk[64] = {0};
-        for (int i = 0; i < 64; ++i) blk[i] = pred[i];
-        if (eob > 0) transforms::invTxfm2dAdd8x8(dq, blk, 8, txType);
+        for (int i = 0; i < 64; ++i) blk[i] = choice.pred[i];
+        if (choice.eob > 0) transforms::invTxfm2dAdd8x8(choice.dq, blk, 8, choice.txType);
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x) g.reconY->at(px + x, py + y) = blk[y * 8 + x];
     }
@@ -5331,6 +5479,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
         return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
+    memset(g.modeAbove, static_cast<int>(intra::DC_PRED), sizeof(g.modeAbove));
+    memset(g.modeLeft, static_cast<int>(intra::DC_PRED), sizeof(g.modeLeft));
     const int sbCols = (g.W + 63) / 64;
     const int sbRows = (g.H + 63) / 64;
     for (int r = 0; r < sbRows; ++r)
@@ -5443,6 +5593,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
             // Tile-local partition context and coefficient NA arrays.
             memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
             memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
+            memset(g.modeAbove, static_cast<int>(intra::DC_PRED), sizeof(g.modeAbove));
+            memset(g.modeLeft, static_cast<int>(intra::DC_PRED), sizeof(g.modeLeft));
             memset(naY, 0xFF, sizeof(*naY));
             memset(naU, 0xFF, sizeof(*naU));
             memset(naV, 0xFF, sizeof(*naV));
