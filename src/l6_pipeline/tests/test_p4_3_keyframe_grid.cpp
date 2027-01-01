@@ -168,7 +168,7 @@ struct ReadCtx {
                                &leftCtx);
         const int mode = static_cast<int>(
             entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle));
-        if (b != 8) {
+        if (b == 64) {
             CHECK(mode == static_cast<int>(entropy::DC_PRED));
             CHECK(angle == 0);
         }
@@ -617,4 +617,47 @@ TEST_CASE("P3-8a: 8-bit keyframe 8x8 leaf luma mode search selects H_PRED for a 
     CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
     CHECK(modes[17] == static_cast<int>(entropy::H_PRED));
     CHECK(angles[17] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8b: 8-bit keyframe 16x16 leaf luma mode search selects V_PRED for a vertical copy") {
+    std::vector<std::uint8_t> y = constantLuma(128, 96, 128);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = 180;  // top-left 64x64
+    for (int r = 64; r < 80; ++r)
+        for (int c = 0; c < 16; ++c) y[(std::size_t)r * 128 + c] = 60;  // leaf 2: left neighbour
+    for (int r = 64; r < 80; ++r)
+        for (int c = 16; c < 32; ++c) y[(std::size_t)r * 128 + c] = 180;  // leaf 3: (16,64)
+    WalkOut o = runWalk(128, 96, false, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, false, &types, &modes, &angles);
+    REQUIRE(modes.size() == 18);
+    REQUIRE(angles.size() == 18);
+    CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(modes[3] == static_cast<int>(entropy::V_PRED));
+    CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8b: 8-bit keyframe 16x16 leaf luma mode search selects H_PRED for a horizontal copy") {
+    std::vector<std::uint8_t> y = constantLuma(128, 96, 128);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = 180;  // top-left 64x64
+    for (int c = 16; c < 32; ++c) y[(std::size_t)63 * 128 + c] = 60;  // top neighbour stripe
+    for (int r = 64; r < 80; ++r)
+        for (int c = 0; c < 16; ++c) y[(std::size_t)r * 128 + c] = 180;  // leaf 2: left neighbour
+    for (int r = 64; r < 80; ++r)
+        for (int c = 16; c < 32; ++c) y[(std::size_t)r * 128 + c] = 180;  // leaf 3: (16,64)
+    WalkOut o = runWalk(128, 96, false, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, false, &types, &modes, &angles);
+    REQUIRE(modes.size() == 18);
+    REQUIRE(angles.size() == 18);
+    CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(modes[3] == static_cast<int>(entropy::H_PRED));
+    CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
 }
