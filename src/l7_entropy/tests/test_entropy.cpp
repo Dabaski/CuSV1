@@ -833,6 +833,80 @@ TEST_CASE("uv_mode symbol pair matches gate bytes and round-trips (CS1b)") {
     CHECK(entropy::ecFrameCdfsEqual(&fc, &fcR) == 1);
 }
 
+// P3-8l: write_cfl_alphas / read_cfl_alphas (entropy_coding.c:1060-1072; aom
+// decodemv.c:150-176, called at :826-828 only when uv_mode == UV_CFL_PRED).
+// joint_sign on cfl_sign_cdf (8 symbols); then the U magnitude on
+// cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)] (16 symbols) only when the U sign
+// is nonzero; then V likewise. Defaults: cabac_context_model.c:335-346;
+// refresh :790-791; counter reset :2057-2058. The writer and reader advance
+// the same two CDF families.
+TEST_CASE("cfl_alphas pair round-trips, skips zero-sign magnitudes and adapts the cfl CDFs (P3-8l)") {
+    entropy::EcFrameContext fc;
+    entropy::initDefaultEcFrameContext(&fc, 100);
+    entropy::EcFrameContext fcR;
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    const entropy::EcFrameContext fcDefault = fc;
+    // cabac_context_model.c:335-346 default tables, ICDF form (AOM_ICDF(x) =
+    // 32768 - x) with zeroed adaptation-counter slots.
+    CHECK(fc.cfl_sign_cdf[0] == (entropy::AomCdfProb)(32768 - 1418));
+    CHECK(fc.cfl_sign_cdf[6] == (entropy::AomCdfProb)(32768 - 32294));
+    CHECK(fc.cfl_sign_cdf[8] == 0);
+    static const int kAlphaFirst[6] = {7637, 14365, 11532, 26990, 17248, 14738};
+    static const int kAlphaLast[6] = {32724, 32684, 32697, 32732, 32622, 32660};
+    for (int i = 0; i < 6; ++i) {
+        CHECK(fc.cfl_alpha_cdf[i][0] == (entropy::AomCdfProb)(32768 - kAlphaFirst[i]));
+        CHECK(fc.cfl_alpha_cdf[i][14] == (entropy::AomCdfProb)(32768 - kAlphaLast[i]));
+        CHECK(fc.cfl_alpha_cdf[i][16] == 0);
+    }
+    // Joint signs: 0 = U zero/V neg, 1 = U zero/V pos, 5 = U pos/V zero,
+    // 6 = U pos/V neg (CFL_SIGN_U/V, definitions.h:1126-1128).
+    static const int kCaseIdx[4] = {0x31, 0x03, 0x40, 0x13};
+    static const int kCaseSigns[4] = {6, 1, 5, 7};
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        entropy::writeCflAlphas(&w, &fc, kCaseIdx[i], kCaseSigns[i]);
+    }
+    entropy::odEcStopEncode(&w);
+    CHECK(w.pos > 0);
+    // The symbol stream adapted both CDF families (and the reader must too).
+    CHECK(std::memcmp(fc.cfl_sign_cdf, fcDefault.cfl_sign_cdf, sizeof(fc.cfl_sign_cdf)) != 0);
+    CHECK(std::memcmp(fc.cfl_alpha_cdf, fcDefault.cfl_alpha_cdf, sizeof(fc.cfl_alpha_cdf)) != 0);
+    CHECK(fc.cfl_sign_cdf[8] == 4);
+    for (int i = 0; i < 4; ++i) {
+        const int signs = kCaseSigns[i];
+        if (CFL_SIGN_U(signs) != 0)
+            CHECK(fc.cfl_alpha_cdf[CFL_CONTEXT_U(signs)][16] > 0);
+        if (CFL_SIGN_V(signs) != 0)
+            CHECK(fc.cfl_alpha_cdf[CFL_CONTEXT_V(signs)][16] > 0);
+    }
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    r.allow_update_cdf = 1;
+    for (int i = 0; i < 4; ++i) {
+        std::uint8_t idx = 0, signs = 0;
+        entropy::readCflAlphas(&r, &fcR, &idx, &signs);
+        CHECK((int)idx == kCaseIdx[i]);
+        CHECK((int)signs == kCaseSigns[i]);
+    }
+    CHECK(entropy::ecFrameCdfsEqual(&fc, &fcR) == 1);
+    const int tell = entropy::odEcDecTell(&r.ec);
+    CHECK(tell <= (int)w.pos * 8);
+    CHECK(tell >= (int)w.pos * 8 - 64);
+    // resetEcFrameContextCounters clears the adaptation counters of both
+    // families while keeping the adapted probabilities.
+    entropy::EcFrameContext fcReset = fc;
+    entropy::resetEcFrameContextCounters(&fcReset);
+    CHECK(fcReset.cfl_sign_cdf[8] == 0);
+    for (int i = 0; i < CFL_ALPHA_CONTEXTS; ++i) CHECK(fcReset.cfl_alpha_cdf[i][16] == 0);
+    CHECK(fcReset.cfl_sign_cdf[0] == fc.cfl_sign_cdf[0]);
+    CHECK(fcReset.cfl_alpha_cdf[0][0] == fc.cfl_alpha_cdf[0][0]);
+}
+
 static const unsigned char ecuv4U_bytes[7] = {
     0x09, 0xa0, 0xca, 0x10, 0x67, 0x4b, 0x80
 };

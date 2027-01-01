@@ -253,10 +253,30 @@ enum FilterIntraMode {
 // CflAllowedType (definitions.h:1121, verbatim)
 enum CflAllowedType { CFL_DISALLOWED, CFL_ALLOWED, CFL_ALLOWED_TYPES };
 
+// P3-8l: CFL alpha constants (definitions.h:1112-1135). The macro token
+// sequences are identical to the l16 rate_est.h copies so both headers can be
+// included in either order without a redefinition.
+#define CFL_ALPHABET_SIZE_LOG2 4    // definitions.h:1112
+#define CFL_ALPHABET_SIZE 16      // definitions.h:1113
+#define CFL_IDX_U(idx) ((idx) >> CFL_ALPHABET_SIZE_LOG2)    // definitions.h:1114
+#define CFL_IDX_V(idx) ((idx) & (CFL_ALPHABET_SIZE - 1))     // definitions.h:1115
+#define CFL_PRED_U 0              // definitions.h:1117 CflPredType
+#define CFL_PRED_V 1
+#define CFL_PRED_PLANES 2
+#define CFL_SIGNS 3               // definitions.h:1119
+#define CFL_JOINT_SIGNS 8         // definitions.h:1124 = 3*3-1
+#define CFL_SIGN_U(js) ((((js) + 1) * 11) >> 5)   // definitions.h:1126
+#define CFL_SIGN_V(js) (((js) + 1) - CFL_SIGNS * CFL_SIGN_U(js))  // :1128
+#define CFL_SIGN_ZERO 0           // definitions.h:1119 enum order
+#define CFL_CONTEXT_U(js) ((js) + 1 - CFL_SIGNS)  // definitions.h:1133
+#define CFL_CONTEXT_V(js) (CFL_SIGN_V(js) * CFL_SIGNS + CFL_SIGN_U(js) - CFL_SIGNS)  // :1135
+#define CFL_ALPHA_CONTEXTS (CFL_JOINT_SIGNS + 1 - CFL_SIGNS)  // definitions.h:1132
+
 // UvPredictionMode (definitions.h:1210-1227, verbatim order). UV_CFL_PRED is
-// enumerated but the CFL-specific combine (cfl_alpha AC-from-luma) is OUT of
-// scope (named deviation, CH-series/CS1): at the prediction surface SVT folds
-// UV_CFL_PRED to DC_PRED (g_uv2y, common_utils.c:14-31).
+// a real candidate for the 8-bit 4:2:0 keyframe grid 8x8/16x16 lossy leaves
+// since P3-8l (CFL alpha search + writeCflAlphas/readCflAlphas); at the plain
+// prediction surface SVT still folds UV_CFL_PRED to DC_PRED (g_uv2y,
+// common_utils.c:14-31), and the alpha search is what adds the AC term.
 enum UvPredictionMode {
     UV_DC_PRED = 0,
     UV_V_PRED = 1,
@@ -603,6 +623,12 @@ struct EcFrameContext {
     // Disallowed rows: 13-symbol (counter at cdf[13]); allowed rows:
     // 14-symbol (counter at cdf[14]).
     AomCdfProb uv_mode_cdf[CFL_ALLOWED_TYPES][INTRA_MODES][CDF_SIZE(UV_INTRA_MODES)];
+    // P3-8l: the CFL alpha CDFs (cabac_context_model.h:301-302; defaults
+    // cabac_context_model.c:335-346; COPY_CDF :790-791; counter reset
+    // :2057-2058). cfl_sign_cdf is an 8-symbol row (counter cdf[8]);
+    // cfl_alpha_cdf rows are 16-symbol (counter cdf[16]).
+    AomCdfProb cfl_sign_cdf[CDF_SIZE(CFL_JOINT_SIGNS)];
+    AomCdfProb cfl_alpha_cdf[CFL_ALPHA_CONTEXTS][CDF_SIZE(CFL_ALPHABET_SIZE)];
     // SYM1: the palette CDF families (cabac_context_model.h:306-311,
     // verbatim shapes). The color-index rows are CDF_SIZE(PALETTE_COLORS)
     // wide but code n symbols (n = palette size, 2..8): the adaptation
@@ -951,14 +977,25 @@ PredictionMode readKfLumaMode(AomReader* r, EcFrameContext* fc, BlockSize bsize,
 // ---------------------------------------------------------------------------
 // encode_intra_chroma_mode_av1's mode symbol (entropy_coding.c:1080-1081):
 // uv_mode_cdf[cflAllowed][luma_mode], alphabet UV_INTRA_MODES - !cflAllowed
-// (13 disallowed / 14 allowed). The write_cfl_alphas branch (:1083-1085,
-// chroma_mode == UV_CFL_PRED) is DEFERRED - named (UV_CFL_PRED is not a D2
-// candidate, pipeline.cpp:1721; the alphas are dead in our emission).
-// Read twin: aom decodemv.c:140-148 (read_intra_mode_uv).
+// (13 disallowed / 14 allowed). When chroma_mode == UV_CFL_PRED the reference
+// follows the mode with write_cfl_alphas (:1083-1085), which is the separate
+// P3-8l writeCflAlphas/readCflAlphas pair below (the emitter calls it right
+// after this symbol). Read twin: aom decodemv.c:140-148 (read_intra_mode_uv).
 void writeUvMode(AomWriter* w, EcFrameContext* fc, int cfl_allowed, PredictionMode luma_mode,
                  UvPredictionMode chroma_mode);
 UvPredictionMode readUvMode(AomReader* r, EcFrameContext* fc, int cfl_allowed,
                             PredictionMode luma_mode);
+
+// P3-8l: write_cfl_alphas / read_cfl_alphas (entropy_coding.c:1060-1072; aom
+// decodemv.c:150-176, called at :826-828 only when uv_mode == UV_CFL_PRED).
+// joint_sign on cfl_sign_cdf (CFL_JOINT_SIGNS = 8 symbols); then, only when
+// the U sign is nonzero, the U magnitude CFL_IDX_U(idx) on
+// cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)] (16 symbols); then the same for V.
+// readCflAlphas writes the decoded joint sign to *joint_sign and the combined
+// (u << 4) | v index to *idx.
+void writeCflAlphas(AomWriter* w, EcFrameContext* fc, int idx, int joint_sign);
+void readCflAlphas(AomReader* r, EcFrameContext* fc, std::uint8_t* idx,
+                   std::uint8_t* joint_sign);
 
 // encode_intra_chroma_mode_av1's angle-delta symbol (entropy_coding.c:1087-
 // 1092): symbol = angle_delta + MAX_ANGLE_DELTA through

@@ -139,12 +139,16 @@ struct ReadCtx {
     std::vector<int>* yFi;
     std::vector<int>* yUvModes;
     std::vector<int>* yUvAngles;
+    std::vector<int>* yCflSigns;
+    std::vector<int>* yCflIdx;
 
     ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types,
             std::vector<int>* modes, std::vector<int>* angles, std::vector<int>* fi,
-            std::vector<int>* uvModes, std::vector<int>* uvAngles)
+            std::vector<int>* uvModes, std::vector<int>* uvAngles,
+            std::vector<int>* cflSigns = nullptr, std::vector<int>* cflIdx = nullptr)
         : o(out), monochrome(mono), yTypes(types), yModes(modes), yAngles(angles),
-          yFi(fi), yUvModes(uvModes), yUvAngles(uvAngles) {
+          yFi(fi), yUvModes(uvModes), yUvAngles(uvAngles), yCflSigns(cflSigns),
+          yCflIdx(cflIdx) {
         std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
         std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
     }
@@ -192,10 +196,21 @@ struct ReadCtx {
         // for 64x64 (rd_cost.c:483).
         int uvMode = static_cast<int>(entropy::UV_DC_PRED);
         int uvAngle = 0;
+        int cflSigns = -1;
+        int cflIdx = -1;
         const int uvCflAllowed = (b == 64) ? 0 : 1;
         if (!monochrome) {
             uvMode = static_cast<int>(entropy::readUvMode(
                 &r, &fcR, uvCflAllowed, static_cast<entropy::PredictionMode>(mode)));
+            // P3-8l: write_cfl_alphas/read_cfl_alphas follow the UV mode
+            // symbol when the decoded mode is UV_CFL_PRED (entropy_coding.c:
+            // 1083-1085; aom decodemv.c:826-828).
+            if (uvMode == static_cast<int>(entropy::UV_CFL_PRED)) {
+                std::uint8_t ci = 0, cs = 0;
+                entropy::readCflAlphas(&r, &fcR, &ci, &cs);
+                cflIdx = static_cast<int>(ci);
+                cflSigns = static_cast<int>(cs);
+            }
             const int raw = entropy::readUvAngleDelta(
                 &r, &fcR, bs, static_cast<entropy::UvPredictionMode>(uvMode));
             uvAngle = raw < 0 ? 0 : raw - MAX_ANGLE_DELTA;
@@ -220,6 +235,8 @@ struct ReadCtx {
         if (yFi) yFi->push_back(fiMode);
         if (yUvModes) yUvModes->push_back(uvMode);
         if (yUvAngles) yUvAngles->push_back(uvAngle);
+        if (yCflSigns) yCflSigns->push_back(cflSigns);
+        if (yCflIdx) yCflIdx->push_back(cflIdx);
         const int intraDir =
             (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
@@ -328,9 +345,12 @@ void readBack(const WalkOut& o, bool monochrome,
               std::vector<int>* yModes = nullptr, std::vector<int>* yAngles = nullptr,
               std::vector<int>* yFi = nullptr,
               std::vector<int>* yUvModes = nullptr,
-              std::vector<int>* yUvAngles = nullptr, bool requireChromaEnergy = true) {
+              std::vector<int>* yUvAngles = nullptr, bool requireChromaEnergy = true,
+              std::vector<int>* yCflSigns = nullptr,
+              std::vector<int>* yCflIdx = nullptr) {
     const int W = o.W, H = o.H;
-    ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi, yUvModes, yUvAngles);
+    ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi, yUvModes, yUvAngles,
+              yCflSigns, yCflIdx);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (W / 2) / 4;
@@ -637,7 +657,102 @@ void fillChroma420(int W, int H, std::vector<std::uint8_t>& bu,
             if (val > 255) val = 255;
             bu[(std::size_t)y * cw + x] = static_cast<std::uint8_t>(val);
             bv[(std::size_t)y * cw + x] = static_cast<std::uint8_t>(255 - val);
+    }
+}
+
+// P3-8l: CFL target builder for the 4:2:0 keyframe 8x8/16x16 lossy leaves.
+// The chroma base planes are flat 128, so the target leaf's DC prediction is
+// 128. A first walk with the luma override establishes the target leaf's luma
+// reconstruction (luma decisions do not depend on chroma). The CFL AC input
+// is then derived independently: 4:2:0 subsampling (2x2 sum << 1) followed by
+// the average subtraction (intra_prediction.c:421-477). The target chroma is
+// the exact CFL prediction at (alphaU, alphaV) (cfl_c.c:16-41):
+// clip(128 + round_pow2_signed(alpha_q3 * ac_q3, 6)). The expected joint sign
+// and alpha index follow cfl_idx_to_alpha / CFL_SIGN_U/V (definitions.h:
+// 1112-1135): magnitude c = |alpha| - 1, index (u << 4) | v, signs 0/1/2 =
+// zero/neg/pos, joint sign = U_sign * 3 + V_sign - 1. cornerDelta optionally
+// perturbs a top-left patch so the CFL winner codes a nonzero residual.
+struct CflTarget420 {
+    std::vector<std::uint8_t> u, v;
+    int signs = 0;
+    int idx = 0;
+};
+
+int roundPow2Signed(int value, int n) {
+    return value < 0 ? -(((-value) + ((1 << n) >> 1)) >> n)
+                     : ((value + ((1 << n) >> 1)) >> n);
+}
+
+CflTarget420 cflTarget420(int W, int H, int px, int py, int alphaU, int alphaV,
+                          const std::vector<std::uint8_t>* yOverride = nullptr,
+                          int cornerDelta = 0, int patchW = 1, int patchH = 1) {
+    const int cw = W / 2, ch = H / 2;
+    const int uvX = px / 2, uvY = py / 2;
+    int lumaB = 0;
+    REQUIRE(leafIndexAt420(W, H, px, py, &lumaB) >= 0);
+    REQUIRE((lumaB == 8 || lumaB == 16 || lumaB == 64));
+    const int db = lumaB / 2;
+    std::vector<std::uint8_t> baseU((std::size_t)cw * ch, 128);
+    std::vector<std::uint8_t> baseV((std::size_t)cw * ch, 128);
+    WalkOut o0 = runWalk(W, H, false, yOverride, &baseU, &baseV);
+    std::uint8_t luma[4096] = {0};
+    for (int r = 0; r < lumaB; ++r)
+        for (int c = 0; c < lumaB; ++c)
+            luma[r * lumaB + c] = o0.reconY[(std::size_t)(py + r) * W + px + c];
+    std::int16_t ac[1024] = {0};
+    int sum = 0;
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            const int q = (luma[(2 * r) * lumaB + 2 * c] +
+                           luma[(2 * r) * lumaB + 2 * c + 1] +
+                           luma[(2 * r + 1) * lumaB + 2 * c] +
+                           luma[(2 * r + 1) * lumaB + 2 * c + 1])
+                          << 1;
+            ac[r * db + c] = static_cast<std::int16_t>(q);
+            sum += q;
         }
+    const int log2db = (db == 4) ? 2 : (db == 8) ? 3 : 5;
+    const int avg = (sum + ((db * db) >> 1)) >> (2 * log2db);
+    for (int i = 0; i < db * db; ++i) ac[i] = static_cast<std::int16_t>(ac[i] - avg);
+    CflTarget420 t;
+    t.u.assign((std::size_t)cw * ch, 128);
+    t.v.assign((std::size_t)cw * ch, 128);
+    auto signOf = [](int a) { return a > 0 ? 2 : (a < 0 ? 1 : 0); };
+    const int magU = alphaU > 0 ? alphaU - 1 : (alphaU < 0 ? -alphaU - 1 : 0);
+    const int magV = alphaV > 0 ? alphaV - 1 : (alphaV < 0 ? -alphaV - 1 : 0);
+    t.signs = signOf(alphaU) * 3 + signOf(alphaV) - 1;
+    t.idx = ((magU << 4) | magV);
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            const int q = ac[r * db + c];
+            const int pu = 128 + roundPow2Signed(alphaU * q, 6);
+            const int pv = 128 + roundPow2Signed(alphaV * q, 6);
+            t.u[(std::size_t)(uvY + r) * cw + uvX + c] =
+                static_cast<std::uint8_t>(pu < 0 ? 0 : (pu > 255 ? 255 : pu));
+            t.v[(std::size_t)(uvY + r) * cw + uvX + c] =
+                static_cast<std::uint8_t>(pv < 0 ? 0 : (pv > 255 ? 255 : pv));
+        }
+    if (cornerDelta != 0) {
+        for (int r = 0; r < patchH; ++r)
+            for (int c = 0; c < patchW; ++c) {
+                const std::size_t i = (std::size_t)(uvY + r) * cw + uvX + c;
+                const int u0 = static_cast<int>(t.u[i]) + cornerDelta;
+                const int v0 = static_cast<int>(t.v[i]) + cornerDelta;
+                t.u[i] = static_cast<std::uint8_t>(u0 > 255 ? 255 : (u0 < 0 ? 0 : u0));
+                t.v[i] = static_cast<std::uint8_t>(v0 > 255 ? 255 : (v0 < 0 ? 0 : v0));
+            }
+    }
+    return t;
+}
+
+// P3-8l: default srcY luma with a smooth 2D cosine bump inside the target
+// leaf, so the leaf's reconstruction carries a strong AC component for CFL.
+std::vector<std::uint8_t> cflLumaTile420(int W, int H, int px, int py, int B) {
+    std::vector<std::uint8_t> y((std::size_t)W * H);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c) y[(std::size_t)r * W + c] = srcY(c, r);
+    fillCosineBump(y, W, px, py, B);
+    return y;
 }
 
 }  // namespace
@@ -1458,10 +1573,16 @@ TEST_CASE("P3-8k: flat 4:2:0 chroma keeps UV_DC_PRED on 64x64 keyframe leaves") 
 // not the DC_PRED luma symbol. Fixture: 72x72, leaf 17 (64,64), luma built as
 // the exact FILTER_V predictor of its neighbours (lumaFi=1, emitted luma mode
 // DC_PRED), chroma target is the UV_V_PRED predictor with a +24 corner delta.
-// The mapped row (V_PRED) selects UV_V_PRED angle 0 with coded chroma; the old
-// P3-8i DC row selected UV_SMOOTH_V_PRED instead (firow_old.log vs
+// P3-8j: the mapped row (V_PRED) selected UV_V_PRED angle 0 with coded chroma;
+// the old P3-8i DC row selected UV_SMOOTH_V_PRED instead (firow_old.log vs
 // firow_new.log, 10 of 55 probed FI fixtures differ).
-TEST_CASE("P3-8j: filter-intra luma winner uses the mapped fimode_to_intramode UV row") {
+// P3-8l: with the CFL candidate enabled on the 8x8 leaf, the same +24-corner
+// fixture is now won by UV_CFL_PRED (CFL cost below the independent winner for
+// both the mapped and the DC row, so this fixture no longer discriminates the
+// row by mode identity). The mapped row still feeds chooseKeyframeChroma420
+// (both the independent UV fast-rate row and the CFL mode/alpha rate); this
+// case pins the FI luma winner, the emitted luma mode and the CFL read-back.
+TEST_CASE("P3-8j/P3-8l: filter-intra luma winner feeds the mapped UV row and selects CFL on the corner-delta fixture") {
     const int W = 72, H = 72, px = 64, py = 64, target = 17;
     const std::vector<std::uint8_t> y = fiTargetLuma(W, H, px, py, 8, 1, false);
     const ChromaTarget420 c =
@@ -1469,15 +1590,189 @@ TEST_CASE("P3-8j: filter-intra luma winner uses the mapped fimode_to_intramode U
     WalkOut o = runWalk(W, H, false, &y, &c.u, &c.v);
     CHECK(o.tileSize > 0);
     CHECK(o.leafCount == 18);
-    std::vector<int> modes, angles, fi, uvModes, uvAngles;
-    readBack(o, false, nullptr, &modes, &angles, &fi, &uvModes, &uvAngles);
+    std::vector<int> modes, angles, fi, uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, &modes, &angles, &fi, &uvModes, &uvAngles, true, &cflSigns,
+             &cflIdx);
     REQUIRE(uvModes.size() == 18);
     REQUIRE(fi.size() == 18);
     REQUIRE(modes.size() == 18);
+    REQUIRE(cflSigns.size() == 18);
+    REQUIRE(cflIdx.size() == 18);
     CHECK(fi[target] == 1);  // FILTER_V_PRED luma winner
     CHECK(modes[target] == static_cast<int>(entropy::DC_PRED));
-    CHECK(uvModes[target] == static_cast<int>(entropy::UV_V_PRED));
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
     CHECK(uvAngles[target] == 0);
+    CHECK(cflSigns[target] >= 0);
+    CHECK(cflIdx[target] >= 0);
     CHECK(o.eobsU[target] > 0);
     CHECK(o.eobsV[target] > 0);
+}
+
+// P3-8l: CFL chroma search on the 8-bit 4:2:0 keyframe 16x16 and 8x8 lossy
+// leaves (cfl_allowed = 1, cfl_level 1 -> itr_th = 2 for allintra ENC_MR;
+// reference product_coding_loop.c:6879-6885, :3500-3631, :3850-3958). The
+// target chroma is the exact CFL prediction built from the target leaf's own
+// luma reconstruction over a flat-128 chroma base (DC predictor 128), so CFL
+// is the zero-residual candidate. Selected joint signs/indices follow
+// cfl_idx_to_alpha and CFL_SIGN_U/V. The read-back consumes the UV mode
+// symbol followed by readCflAlphas whenever UV_CFL_PRED is decoded.
+TEST_CASE("P3-8l: 8-bit 4:2:0 keyframe 16x16 leaf chroma search selects CFL with searched alphas") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 16);
+    const CflTarget420 t = cflTarget420(W, H, px, py, 4, -3, &y);
+    REQUIRE(t.signs == 6);   // U POS, V NEG
+    REQUIRE(t.idx == 0x32);  // U alpha +4 -> magnitude 3; V alpha -3 -> magnitude 2
+    WalkOut o = runWalk(W, H, false, &y, &t.u, &t.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, false,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(cflSigns.size() == 18);
+    REQUIRE(cflIdx.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(cflSigns[target] == 6);
+    CHECK(cflIdx[target] == 0x32);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    // The CFL reconstruction reproduces the exact prediction target.
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) {
+            const std::size_t i = (std::size_t)(40 + r) * 64 + 56 + c;
+            CAPTURE(r);
+            CAPTURE(c);
+            CHECK(o.reconU[i] == t.u[i]);
+            CHECK(o.reconV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8l: 16x16 leaf CFL with a zero-sign U plane omits the U magnitude symbol") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 16);
+    // U stays flat 128 (alpha 0); V carries alpha +4 (magnitude 3): joint
+    // sign 1 = U zero / V positive, index 0x03 (U nibble unused).
+    const CflTarget420 t = cflTarget420(W, H, px, py, 0, 4, &y);
+    REQUIRE(t.signs == 1);
+    REQUIRE(t.idx == 0x03);
+    WalkOut o = runWalk(W, H, false, &y, &t.u, &t.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, false,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(cflSigns.size() == 18);
+    REQUIRE(cflIdx.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(cflSigns[target] == 1);
+    CHECK(cflIdx[target] == 0x03);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) {
+            const std::size_t i = (std::size_t)(40 + r) * 64 + 56 + c;
+            CHECK(o.reconU[i] == 128);
+            CHECK(o.reconV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8l: 8-bit 4:2:0 keyframe 8x8 leaf chroma search selects CFL with searched alphas") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 8);
+    // Both alphas positive: U +3 (magnitude 2), V +2 (magnitude 1), joint
+    // sign 7 = U pos / V pos, index 0x21.
+    const CflTarget420 t = cflTarget420(W, H, px, py, 3, 2, &y);
+    REQUIRE(t.signs == 7);
+    REQUIRE(t.idx == 0x21);
+    WalkOut o = runWalk(W, H, false, &y, &t.u, &t.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, false,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(cflSigns.size() == 18);
+    REQUIRE(cflIdx.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(cflSigns[target] == 7);
+    CHECK(cflIdx[target] == 0x21);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            const std::size_t i = (std::size_t)(32 + r) * 36 + 32 + c;
+            CAPTURE(r);
+            CAPTURE(c);
+            CHECK(o.reconU[i] == t.u[i]);
+            CHECK(o.reconV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8l: 16x16 leaf coded residual under CFL uses DCT_DCT chroma transforms") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 16);
+    // A +40 patch on the top-left 4x4 of the 8x8 chroma block keeps the CFL
+    // winner but forces coded residual in both chroma planes. The exact
+    // alpha magnitudes depend on the R-D tradeoff the patch introduces, so
+    // this case asserts the CFL winner and coded eobs while the exact-target
+    // cases above pin the selected signs/index. The CFL tx type is DCT_DCT
+    // (product_coding_loop.c:3750) and the chroma coefficient direction is
+    // uv2y(UV_CFL_PRED) = DC_PRED.
+    const CflTarget420 t = cflTarget420(W, H, px, py, 4, -3, &y, 40, 4, 4);
+    WalkOut o = runWalk(W, H, false, &y, &t.u, &t.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, true,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(cflSigns[target] >= 0);
+    CHECK(cflIdx[target] >= 0);
+    CHECK(o.eobsU[target] > 0);
+    CHECK(o.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8l: flat chroma with luma AC keeps the independent UV_DC_PRED winner") {
+    const int W = 128, H = 96, px = 112, py = 80, target = 17;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 16);
+    const int cw = W / 2, ch = H / 2;
+    std::vector<std::uint8_t> flat((std::size_t)cw * ch, 128);
+    WalkOut o = runWalk(W, H, false, &y, &flat, &flat);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 18);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, false,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 18);
+    REQUIRE(cflSigns.size() == 18);
+    REQUIRE(cflIdx.size() == 18);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(cflSigns[target] == -1);
+    CHECK(cflIdx[target] == -1);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8l: 64x64 leaf never selects CFL even for a CFL-like chroma target") {
+    const int W = 128, H = 128, px = 64, py = 64, target = 3;
+    const std::vector<std::uint8_t> y = cflLumaTile420(W, H, px, py, 64);
+    const CflTarget420 t = cflTarget420(W, H, px, py, 4, -3, &y);
+    WalkOut o = runWalk(W, H, false, &y, &t.u, &t.v);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    std::vector<int> uvModes, uvAngles, cflSigns, cflIdx;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles, true,
+             &cflSigns, &cflIdx);
+    REQUIRE(uvModes.size() == 4);
+    REQUIRE(cflSigns.size() == 4);
+    REQUIRE(cflIdx.size() == 4);
+    CHECK(uvModes[target] != static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(cflSigns[target] == -1);
+    CHECK(cflIdx[target] == -1);
 }

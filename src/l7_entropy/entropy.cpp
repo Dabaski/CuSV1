@@ -581,6 +581,20 @@ static const AomCdfProb uv_mode_cdf_default[CFL_ALLOWED_TYPES][INTRA_MODES][CDF_
 #include "uv_mode_cdfs_default.inc"
 };
 
+// P3-8l: default_cfl_sign_cdf / default_cfl_alpha_cdf
+// (cabac_context_model.c:335-346, verbatim; COPY_CDF :790-791).
+static const AomCdfProb cfl_sign_cdf_default[CDF_SIZE(CFL_JOINT_SIGNS)] = {
+    AOM_CDF8(1418, 2123, 13340, 18405, 26972, 28343, 32294)
+};
+static const AomCdfProb cfl_alpha_cdf_default[CFL_ALPHA_CONTEXTS][CDF_SIZE(CFL_ALPHABET_SIZE)] = {
+    {AOM_CDF16( 7637, 20719, 31401, 32481, 32657, 32688, 32692, 32696, 32700, 32704, 32708, 32712, 32716, 32720, 32724)},
+    {AOM_CDF16(14365, 23603, 28135, 31168, 32167, 32395, 32487, 32573, 32620, 32647, 32668, 32672, 32676, 32680, 32684)},
+    {AOM_CDF16(11532, 22380, 28445, 31360, 32349, 32523, 32584, 32649, 32673, 32677, 32681, 32685, 32689, 32693, 32697)},
+    {AOM_CDF16(26990, 31402, 32282, 32571, 32692, 32696, 32700, 32704, 32708, 32712, 32716, 32720, 32724, 32728, 32732)},
+    {AOM_CDF16(17248, 26058, 28904, 30608, 31305, 31877, 32126, 32321, 32394, 32464, 32516, 32560, 32576, 32593, 32622)},
+    {AOM_CDF16(14738, 21678, 25779, 27901, 29024, 30302, 30980, 31843, 32144, 32413, 32520, 32594, 32622, 32656, 32660)}
+};
+
 // default_angle_delta_cdf (cabac_context_model.c:87-96, verbatim)
 static const AomCdfProb angle_delta_cdf_default[DIRECTIONAL_MODES][CDF_SIZE(2 * MAX_ANGLE_DELTA + 1)] = {
     {AOM_CDF7( 2180,  5032,  7567, 22776, 26989, 30217)},
@@ -899,6 +913,9 @@ void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx) {
     // reset :2054-2056; not qindex-bucketed).
     memcpy(fc->inter_ext_tx_cdf, inter_ext_tx_cdfs_default, sizeof(fc->inter_ext_tx_cdf));
     memcpy(fc->uv_mode_cdf, uv_mode_cdf_default, sizeof(fc->uv_mode_cdf));
+    // P3-8l: the CFL alpha families (COPY_CDF cabac_context_model.c:790-791).
+    memcpy(fc->cfl_sign_cdf, cfl_sign_cdf_default, sizeof(fc->cfl_sign_cdf));
+    memcpy(fc->cfl_alpha_cdf, cfl_alpha_cdf_default, sizeof(fc->cfl_alpha_cdf));
     // SYM1: the palette + seg families (COPY_CDF, cabac_context_model.c
     // :736-:746, :765-:766, :784 - none of them is qindex-bucketed).
     memcpy(fc->palette_y_size_cdf, palette_y_size_cdfs_default, sizeof(fc->palette_y_size_cdf));
@@ -1001,6 +1018,10 @@ void resetEcFrameContextCounters(EcFrameContext* fc) {
         else
             fc->partition_cdf[i][8] = 0;
     }
+    // P3-8l: RESET_CDF_COUNTER(cfl_sign_cdf, 8) / (cfl_alpha_cdf, 16)
+    // (cabac_context_model.c:2057-2058).
+    resetCdf1D(fc->cfl_sign_cdf, CFL_JOINT_SIGNS);
+    resetCdfRows(fc->cfl_alpha_cdf, CFL_ALPHABET_SIZE);
     resetCdfRows(fc->kf_y_cdf, INTRA_MODES);
     resetCdfRows(fc->angle_delta_cdf, 2 * MAX_ANGLE_DELTA + 1);
     resetCdfRows(fc->skip_cdfs, 2);
@@ -1031,6 +1052,8 @@ int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b) {
            memcmp(a->intra_ext_tx_cdf, b->intra_ext_tx_cdf, sizeof(a->intra_ext_tx_cdf)) == 0 &&
            memcmp(a->inter_ext_tx_cdf, b->inter_ext_tx_cdf, sizeof(a->inter_ext_tx_cdf)) == 0 &&
            memcmp(a->uv_mode_cdf, b->uv_mode_cdf, sizeof(a->uv_mode_cdf)) == 0 &&
+           memcmp(a->cfl_sign_cdf, b->cfl_sign_cdf, sizeof(a->cfl_sign_cdf)) == 0 &&
+           memcmp(a->cfl_alpha_cdf, b->cfl_alpha_cdf, sizeof(a->cfl_alpha_cdf)) == 0 &&
            memcmp(a->palette_y_size_cdf, b->palette_y_size_cdf, sizeof(a->palette_y_size_cdf)) == 0 &&
            memcmp(a->palette_uv_size_cdf, b->palette_uv_size_cdf, sizeof(a->palette_uv_size_cdf)) == 0 &&
            memcmp(a->palette_y_mode_cdf, b->palette_y_mode_cdf, sizeof(a->palette_y_mode_cdf)) == 0 &&
@@ -2052,22 +2075,58 @@ PredictionMode uv2y(UvPredictionMode mode) {
 }
 
 // CS1b: encode_intra_chroma_mode_av1's mode symbol (entropy_coding.c:1080-
-// 1081); the write_cfl_alphas branch (:1083-1085, chroma_mode == UV_CFL_PRED)
-// is DEFERRED - UV_CFL_PRED is not a D2 candidate (pipeline.cpp:1721), the
-// alphas are dead in our emission (named deviation).
+// 1081). The write_cfl_alphas branch (:1083-1085, chroma_mode == UV_CFL_PRED)
+// is the separate P3-8l writeCflAlphas pair below; the emitter calls it right
+// after this symbol.
 void writeUvMode(AomWriter* w, EcFrameContext* fc, int cfl_allowed, PredictionMode luma_mode,
                  UvPredictionMode chroma_mode) {
     odEcWriteSymbol(w, chroma_mode, fc->uv_mode_cdf[cfl_allowed][luma_mode],
                     UV_INTRA_MODES - !cfl_allowed);
 }
 
-// Read twin: aom decodemv.c:140-148 (read_intra_mode_uv); the write_cfl_alphas
-// read branch (decodemv.c:150-176 read_cfl_alphas at uv_mode == UV_CFL_PRED,
-// :826-828) is deferred with the writer's.
+// Read twin: aom decodemv.c:140-148 (read_intra_mode_uv); the CFL alpha read
+// branch (decodemv.c:150-176 read_cfl_alphas at uv_mode == UV_CFL_PRED,
+// :826-828) is the separate P3-8l readCflAlphas pair below.
 UvPredictionMode readUvMode(AomReader* r, EcFrameContext* fc, int cfl_allowed,
                             PredictionMode luma_mode) {
     return (UvPredictionMode)odEcReadSymbol(r, fc->uv_mode_cdf[cfl_allowed][luma_mode],
                                             UV_INTRA_MODES - !cfl_allowed);
+}
+
+// P3-8l: write_cfl_alphas (entropy_coding.c:1060-1071, verbatim).
+void writeCflAlphas(AomWriter* w, EcFrameContext* fc, int idx, int joint_sign) {
+    odEcWriteSymbol(w, joint_sign, fc->cfl_sign_cdf, CFL_JOINT_SIGNS);
+    // Magnitudes are only signaled for nonzero codes.
+    if (CFL_SIGN_U(joint_sign) != CFL_SIGN_ZERO) {
+        odEcWriteSymbol(w, CFL_IDX_U(idx), fc->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)],
+                        CFL_ALPHABET_SIZE);
+    }
+    if (CFL_SIGN_V(joint_sign) != CFL_SIGN_ZERO) {
+        odEcWriteSymbol(w, CFL_IDX_V(idx), fc->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)],
+                        CFL_ALPHABET_SIZE);
+    }
+}
+
+// P3-8l: read_cfl_alphas (aom decodemv.c:150-167, verbatim).
+void readCflAlphas(AomReader* r, EcFrameContext* fc, std::uint8_t* idx,
+                   std::uint8_t* joint_sign) {
+    const std::uint8_t signs =
+        static_cast<std::uint8_t>(odEcReadSymbol(r, fc->cfl_sign_cdf, CFL_JOINT_SIGNS));
+    std::uint8_t value = 0;
+    // Magnitudes are only coded for nonzero values.
+    if (CFL_SIGN_U(signs) != CFL_SIGN_ZERO) {
+        value = static_cast<std::uint8_t>(
+            static_cast<std::uint8_t>(odEcReadSymbol(
+                r, fc->cfl_alpha_cdf[CFL_CONTEXT_U(signs)], CFL_ALPHABET_SIZE))
+            << CFL_ALPHABET_SIZE_LOG2);
+    }
+    if (CFL_SIGN_V(signs) != CFL_SIGN_ZERO) {
+        value = static_cast<std::uint8_t>(
+            value + static_cast<std::uint8_t>(odEcReadSymbol(
+                        r, fc->cfl_alpha_cdf[CFL_CONTEXT_V(signs)], CFL_ALPHABET_SIZE)));
+    }
+    *joint_sign = signs;
+    *idx = value;
 }
 
 // CS1b: encode_intra_chroma_mode_av1's angle-delta symbol (entropy_coding.c:
