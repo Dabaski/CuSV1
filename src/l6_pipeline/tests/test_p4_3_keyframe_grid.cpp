@@ -168,10 +168,9 @@ struct ReadCtx {
                                &leftCtx);
         const int mode = static_cast<int>(
             entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle));
-        if (b == 64) {
-            CHECK(mode == static_cast<int>(entropy::DC_PRED));
-            CHECK(angle == 0);
-        }
+        // P3-8f: 64x64 leaves search the 13 luma modes and the 7 angle deltas
+        // for directional modes; the read-back records the decoded mode/angle
+        // and every per-mi context follows it.
         if (yModes) yModes->push_back(mode);
         if (yAngles) yAngles->push_back(angle);
         const int bwMi = b / 4, bhMi = b / 4;
@@ -342,6 +341,27 @@ void fillCosineBump(std::vector<std::uint8_t>& y, int W, int px, int py, int B) 
             y[(std::size_t)(py + r) * W + px + c] = static_cast<std::uint8_t>(std::lround(v));
         }
     }
+}
+
+// P3-8f: 128x128 8-bit monochrome mode-search source with four 64x64 leaves:
+// leaf 0 (0,0), leaf 1 (64,0), leaf 2 (0,64) and the worked example at leaf 3
+// (64,64). Leaf 0 is 180 throughout. V: leaf 1 (above the target) is 180 and
+// leaf 2 (left of the target) is 60; H swaps them; the target leaf 3 is 180.
+// The above-left pixel (63,63) stays 180 from leaf 0, so DC/PAETH are pulled to
+// the wrong edge while V_PRED/H_PRED copies the true edge.
+std::vector<std::uint8_t> modeTile128(bool vertical) {
+    std::vector<std::uint8_t> y((std::size_t)128 * 128, 128);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = 180;
+    const std::uint8_t top = vertical ? 180 : 60;
+    const std::uint8_t left = vertical ? 60 : 180;
+    for (int r = 0; r < 64; ++r)
+        for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = top;
+    for (int r = 64; r < 128; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 128 + c] = left;
+    for (int r = 64; r < 128; ++r)
+        for (int c = 64; c < 128; ++c) y[(std::size_t)r * 128 + c] = 180;
+    return y;
 }
 
 }  // namespace
@@ -657,6 +677,40 @@ TEST_CASE("P3-8b: 8-bit keyframe 16x16 leaf luma mode search selects H_PRED for 
     readBack(o, false, &types, &modes, &angles);
     REQUIRE(modes.size() == 18);
     REQUIRE(angles.size() == 18);
+    // Leaf 0 is the top-left 64x64 (now searched by P3-8f): its own bottom row
+    // carries the stripe at cols 16..31, so the 64x64 search picks V_PRED with
+    // angle delta +3 (decoded raw symbol 3) for it.
+    CHECK(modes[0] == static_cast<int>(entropy::V_PRED));
+    CHECK(angles[0] == 3);
+    CHECK(modes[3] == static_cast<int>(entropy::H_PRED));
+    CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8f: 8-bit keyframe 64x64 leaf luma mode search selects V_PRED for a vertical copy") {
+    const std::vector<std::uint8_t> y = modeTile128(true);
+    WalkOut o = runWalk(128, 128, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, true, &types, &modes, &angles);
+    REQUIRE(modes.size() == 4);
+    REQUIRE(angles.size() == 4);
+    CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
+    CHECK(modes[3] == static_cast<int>(entropy::V_PRED));
+    CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA
+}
+
+TEST_CASE("P3-8f: 8-bit keyframe 64x64 leaf luma mode search selects H_PRED for a horizontal copy") {
+    const std::vector<std::uint8_t> y = modeTile128(false);
+    WalkOut o = runWalk(128, 128, true, &y);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    std::vector<entropy::TxType> types;
+    std::vector<int> modes, angles;
+    readBack(o, true, &types, &modes, &angles);
+    REQUIRE(modes.size() == 4);
+    REQUIRE(angles.size() == 4);
     CHECK(modes[0] == static_cast<int>(entropy::DC_PRED));
     CHECK(modes[3] == static_cast<int>(entropy::H_PRED));
     CHECK(angles[3] == 3);  // decoded raw symbol: angle_delta 0 + MAX_ANGLE_DELTA

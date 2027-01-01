@@ -23,8 +23,10 @@
 //   pinned searched decision walk (committed artifacts byte-identical); every
 //   other accepted geometry uses the generic keyframe grid walk (multiples of
 //   8 up to 4096; 64x64 roots with 16x16/8x8 partial-edge leaves; generic grid
-//   leaves are DC_PRED / UV_DC_PRED). Lossless uses the 4x4 WHT walk; lossy
-//   uses TX_64X64/TX_32X32 and the partial-edge TX shapes.
+//   luma leaves search the 13 luma modes and angle deltas (8x8 P3-8a, 16x16
+//   P3-8b, 64x64 P3-8f; chroma stays UV_DC_PRED, 64x64 luma is DCT_DCT only)).
+//   Lossless uses the 4x4 WHT walk; lossy uses TX_64X64/TX_32X32 and the
+//   partial-edge TX shapes.
 // - Low-delay P (64x64 tile grids up to 128 tiles): 8-bit 4:2:0/mono searched
 //   full-RD leaf; 10/12-bit 4:2:0/mono 8-bit-downshifted proxy decision +
 //   real HBD-plane re-rank; 8/10/12-bit 4:4:4/4:2:2 searched P leaf with the
