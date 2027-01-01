@@ -3818,6 +3818,12 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     in.fullLambda = fullLambda;
                     in.allowHighPrecisionMv = 1;
                     in.distToCostTh = 0xFFFF;
+                    // P4-12w: switchable interpolation filter search on the
+                    // 10/12-bit 4:4:4/4:2:2 low-delay P leaf (real 64x64 luma +
+                    // 4:2:0 chroma proxy decision; the HBD re-rank scores each
+                    // candidate with its decided pack on the real planes).
+                    // ROTZOOM frames keep the regular header.
+                    in.enableIfs = (gmBorder == 0) ? 1 : 0;
                     // P4-12n: the frame-level TRANSLATION model preset.
                     // P4-12r: on ROTZOOM frames the proxy decision gets a
                     // TRANSLATION preset at the tile-centre global MV.
@@ -3991,7 +3997,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         enc->chroma444 ? 1 : 0, enc->chroma422 ? 1 : 0, nullptr, enc->bitDepth,
                         &blk, &interPredictAdapter, static_cast<std::uint32_t>(strideYPad),
                         static_cast<std::uint32_t>(strideCPad),
-                        static_cast<std::uint32_t>(strideCPad), gmBorder);
+                        static_cast<std::uint32_t>(strideCPad), gmBorder,
+                        (gmBorder == 0) ? 1 : 0, gmWmtype);
                     tileDecisions[(std::size_t)tileIndex] = blk;
                     if (tileIndex == 0 && result != nullptr) {
                         result->chosenIndex = hbdChosenIndex;
@@ -4007,6 +4014,9 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                         result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
                         result->gmWmtype = gmWmtype;
                         for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
+                        result->interpFilters =
+                            static_cast<std::uint32_t>(blk.block_mi.interp_filters);
+                        result->ifs = (gmBorder == 0) ? 1u : 0u;
                     }
                 } else {
                 pixels::Plane src8Y(64, 64, 8), src8U(32, 32, 8), src8V(32, 32, 8);
@@ -4062,6 +4072,12 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                 in.fullLambda = fullLambda;
                 in.allowHighPrecisionMv = 1;
                 in.distToCostTh = 0xFFFF;
+                // P4-12w: switchable interpolation filter search on the
+                // 10/12-bit 4:2:0/mono low-delay P leaf (8-bit downshifted
+                // proxy decision; the HBD re-rank scores each candidate with
+                // its decided pack on the real planes). ROTZOOM frames keep
+                // the regular header.
+                in.enableIfs = (gmBorder == 0) ? 1 : 0;
                 // P4-12n: the frame-level TRANSLATION model preset.
                 // P4-12r: on ROTZOOM frames the proxy decision gets a
                 // TRANSLATION preset at the tile-centre global MV.
@@ -4116,6 +4132,9 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                     result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
                     result->gmWmtype = gmWmtype;
                     for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
+                    result->interpFilters =
+                        static_cast<std::uint32_t>(blk.block_mi.interp_filters);
+                    result->ifs = (gmBorder == 0) ? 1u : 0u;
                 }
                 const int strideYPad = 64 + 2 * kF1Border;
                 const int strideCPad = 32 + 2 * kF1Border;
@@ -4251,6 +4270,9 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             result->gmApplied = (gmWmtype != 0) ? 1u : 0u;
                             result->gmWmtype = gmWmtype;
                             for (int k = 0; k < 6; ++k) result->gmWmmat[k] = gmWmmat[k];
+                            result->interpFilters =
+                                static_cast<std::uint32_t>(blk.block_mi.interp_filters);
+                            result->ifs = (gmBorder == 0) ? 1u : 0u;
                         }
                     }
                 }
@@ -4270,7 +4292,7 @@ nullptr : recUT,
                     mono ?
                     nullptr : recVT, baseQIdx, &wTile, &fcTile, &naY, &naU, &naV,
                     &interPredictAdapter, &blk, true, mono, nullptr, enc->bitDepth,
-                    gmBorder);
+                    gmBorder, (gmBorder == 0) ? 1 : 0, gmWmtype);
                 }
             }
             if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -4555,7 +4577,8 @@ nullptr : recVT, 64, 64, baseQIdx, &wTile,
                             enc->bitDepth, &blk, &interPredictAdapter,
                             static_cast<std::uint32_t>(strideYPad),
                             static_cast<std::uint32_t>(strideCPad),
-                            static_cast<std::uint32_t>(strideCPad), gmBorder);
+                            static_cast<std::uint32_t>(strideCPad), gmBorder,
+                            (gmBorder == 0) ? 1 : 0, gmWmtype);
                     } else {
                     const int strideYPad = 64 + 2 * kF1Border;
                     const int strideCPad = 32 + 2 * kF1Border;
@@ -4615,7 +4638,7 @@ nullptr : recUT, mono ?
 nullptr : recVT, baseQIdx, &wTile, &fcTile,
                         &naY, &naU, &naV, &interPredictAdapter,
                         &tileDecisions[(std::size_t)tileIndex], true, mono, &rstTile,
-                        enc->bitDepth, gmBorder);
+                        enc->bitDepth, gmBorder, (gmBorder == 0) ? 1 : 0, gmWmtype);
                     }
                 }
                 if (wTile.pos == 0 || wTile.pos > enc->tileBuf.size()) return 0;
@@ -4694,7 +4717,12 @@ nullptr : recVT, baseQIdx, &wTile, &fcTile,
         frame.allowHighPrecisionMv = 1;
         frame.txModeSelect = 1;
         frame.primaryRefFrame = hs.primary_ref_frame;
-        frame.interpolationFilter = 0;
+        // P4-12w: switchable interpolation filters on the HBD (10/12-bit)
+        // low-delay P multi-tile leaf for 4:2:0/mono and 4:4:4/4:2:2 (header
+        // value 4 = SWITCHABLE; the per-leaf write_mb_interp_filter symbols
+        // ride the searched HBD leaf writers). ROTZOOM frames keep
+        // EIGHTTAP_REGULAR (their warp leaves signal no filter).
+        frame.interpolationFilter = (gmBorder == 0) ? 4 : 0;
         frame.isMotionModeSwitchable = 0;
         frame.allowWarpedMotion = 0;
         // P4-12n: the HBD frame-level GM model for LAST_FRAME (index 1) and the

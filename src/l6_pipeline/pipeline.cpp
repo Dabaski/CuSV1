@@ -5105,7 +5105,8 @@ static bool encodeHbd10InterLeaf(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst, int bitDepth, int gmBorder) {
+    const KeyframeRestorationState* rst, int bitDepth, int gmBorder,
+    int switchableInterp, int frameGmWmtype) {
     const int bd = bitDepth;
     if (srcY == nullptr || refY == nullptr || reconY == nullptr ||
         interPredictionFn == nullptr || searchedDecision == nullptr || w == nullptr ||
@@ -5213,10 +5214,18 @@ static bool encodeHbd10InterLeaf(
                                    static_cast<int>(entropy::BLOCK_64X64),
                                    static_cast<int>(entropy::BLOCK_64X64), w);
     }
+    // P4-12w: switchable interpolation filters on the HBD 4:2:0/mono leaf.
+    // write_mb_interp_filter sits after the mode/MV suffix and before the
+    // tx-size/coefficient symbols; the LAST-slot GM model decides whether a
+    // GLOBALMV leaf still needs the symbol.
+    int gmWmtypeLeaf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    gmWmtypeLeaf[1] = frameGmWmtype;
+    const int interpMode = switchableInterp != 0 ? 4 /* SWITCHABLE */ : 0;
     writeSearchedInterLeafSymbols(
         w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
         (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index, 1,
-        skip ? 1 : 0);
+        skip ? 1 : 0, interpMode, (std::uint32_t)blk.block_mi.interp_filters,
+        gmWmtypeLeaf);
     if (qindex == 0) {
         if (!skip) {
             std::int16_t scan4[16];
@@ -5688,7 +5697,7 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     const KeyframeRestorationState* rst, int bitDepth,
     const cl::ClBlk* searchedDecision, cl::InterPredictionFn interPredictionFn,
     std::uint32_t refStrideY, std::uint32_t refStrideU, std::uint32_t refStrideV,
-    int gmBorder) {
+    int gmBorder, int switchableInterp, int frameGmWmtype) {
     if (w == nullptr || fc == nullptr || srcY == nullptr || refY == nullptr ||
         reconY == nullptr)
         return;
@@ -5756,15 +5765,25 @@ void encodeFrameInterZeroMvChromaHbd10Q(
                                   static_cast<int>(entropy::BLOCK_64X64),
                                   static_cast<int>(entropy::BLOCK_64X64), w);
     }
+    // P4-12w: switchable interpolation filters on the HBD 4:4:4/4:2:2 leaf.
+    // write_mb_interp_filter sits after the mode/MV suffix and before the
+    // tx-size/coefficient symbols; the LAST-slot GM model decides whether a
+    // GLOBALMV leaf still needs the symbol.
+    int gmWmtypeLeaf[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    gmWmtypeLeaf[1] = frameGmWmtype;
+    const int interpMode = switchableInterp != 0 ? 4 /* SWITCHABLE */ : 0;
     if (searched) {
         writeSearchedInterLeafSymbols(
             w, fc, static_cast<int>(searchedDecision->block_mi.mode),
             searchedDecision->block_mi.mv[0][0], searchedDecision->block_mi.mv[0][1],
             static_cast<std::int32_t>(searchedDecision->predmv[0].x),
             static_cast<std::int32_t>(searchedDecision->predmv[0].y),
-            searchedDecision->drl_index, 1, skip ? 1 : 0);
+            searchedDecision->drl_index, 1, skip ? 1 : 0, interpMode,
+            static_cast<std::uint32_t>(searchedDecision->block_mi.interp_filters),
+            gmWmtypeLeaf);
     } else {
-        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0);
+        writeSearchedInterLeafSymbols(w, fc, 13 /* NEARESTMV */, 0, 0, 0, 0, 0, 1, 0,
+                                      interpMode, 0, gmWmtypeLeaf);
     }
     if (qindex != 0)
         writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, txDepth, skip ? 1 : 0, 16, 16);
@@ -5930,11 +5949,13 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naY, entropy::DcSignLevelCoeffNa* naU,
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
-    const KeyframeRestorationState* rst, int bitDepth, int gmBorder) {
+    const KeyframeRestorationState* rst, int bitDepth, int gmBorder,
+    int switchableInterp, int frameGmWmtype) {
     (void)encodeHbd10InterLeaf(srcY, srcU, srcV, refY, refStrideY, refU, refStrideU,
                                 refV, refStrideV, reconY, reconU, reconV, qindex, w, fc,
                                 naY, naU, naV, interPredictionFn, searchedDecision,
-                                keepCdfState, monochrome, rst, bitDepth, gmBorder);
+                                keepCdfState, monochrome, rst, bitDepth, gmBorder,
+                                switchableInterp, frameGmWmtype);
 }
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,

@@ -4133,3 +4133,94 @@ TEST_CASE("P4-12v: 8-bit low-delay P 4:4:4/4:2:2 selects switchable interpolatio
         l19_encoder::lowDelayPDestroy(enc);
     }
 }
+
+// P4-12w: switchable interpolation filters on the HBD (10/12-bit) low-delay P
+// multi-tile leaf. Same smooth-blob content as P4-12u/P4-12v at the real bit
+// depth; the half-pixel translated P frames select EIGHTTAP_SMOOTH (pack
+// 0x10001) and the HBD frame header signals interpolation_filter = SWITCHABLE.
+TEST_CASE("P4-12w: HBD low-delay P 10/12-bit selects switchable interpolation filters") {
+    struct HbdIfsCfg { int bd; bool mono; bool c444; bool c422; };
+    const HbdIfsCfg cfgs[5] = {{10, false, false, false}, {12, false, false, false},
+                               {10, true, false, false}, {10, false, true, false},
+                               {10, false, false, true}};
+    const int W = 128, H = 128;
+    const int cells = 8;
+    std::vector<int> grid((std::size_t)cells * cells);
+    std::uint32_t s = 7u;
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        s = s * 1664525u + 1013904223u;
+        grid[i] = (int)((s >> 8) % 256u);
+    }
+    auto sampleBlob = [&](double x, double y) {
+        const double fx = std::max(0.0, std::min(cells - 1.001, x * cells / W));
+        const double fy = std::max(0.0, std::min(cells - 1.001, y * cells / H));
+        const int x0 = (int)fx, y0 = (int)fy;
+        const double ax = fx - x0, ay = fy - y0;
+        return (1 - ay) * ((1 - ax) * grid[(std::size_t)y0 * cells + x0] +
+                           ax * grid[(std::size_t)y0 * cells + x0 + 1]) +
+               ay * ((1 - ax) * grid[(std::size_t)(y0 + 1) * cells + x0] +
+                     ax * grid[(std::size_t)(y0 + 1) * cells + x0 + 1]);
+    };
+    auto sampleSine = [&](double x, double y) {
+        const double v = 128.0 + 60.0 * std::sin(2.0 * 3.14159265358979323846 * (x * 0.12) + 0.7) *
+                                     std::cos(2.0 * 3.14159265358979323846 * (y * 0.12 * 0.7) + 0.3);
+        return std::max(0.0, std::min(255.0, v));
+    };
+    for (const HbdIfsCfg& cfg : cfgs) {
+        const int cw = cfg.mono ? 0 : (cfg.c444 ? W : W / 2);
+        const int ch = cfg.mono ? 0 : ((cfg.c444 || cfg.c422) ? H : H / 2);
+        const int maxv = (1 << cfg.bd) - 1;
+        const int mid = 128 << (cfg.bd - 8);
+        std::vector<std::uint16_t> fY((std::size_t)W * H, 0);
+        std::vector<std::uint16_t> fU((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        std::vector<std::uint16_t> fV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        l19_encoder::LowDelayPEncoder* enc = l19_encoder::lowDelayPCreate(
+            4, false, W, H, cfg.mono, true, false, false, cfg.c444, cfg.c422, cfg.bd);
+        CAPTURE(cfg.bd);
+        CAPTURE(cfg.mono);
+        CAPTURE(cfg.c444);
+        CAPTURE(cfg.c422);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> dst(1u << 20, 0);
+        std::vector<std::uint16_t> recY((std::size_t)W * H, 0),
+            recU((std::size_t)std::max(1, cw) * std::max(1, ch), 0),
+            recV((std::size_t)std::max(1, cw) * std::max(1, ch), 0);
+        l19_encoder::F1FrameDecision d[3]{};
+        for (int f = 0; f < 3; ++f) {
+            for (int r = 0; r < H; ++r)
+                for (int c = 0; c < W; ++c) {
+                    const double val = (cfg.c444 || cfg.c422)
+                        ? sampleBlob(c + 0.5 * f, r + 0.5 * f * 0.5)
+                        : sampleSine(c + 0.5 * f, r + 0.5 * f * 0.5);
+                    const int v = (int)std::lround(val * maxv / 255.0);
+                    fY[(std::size_t)r * W + c] =
+                        (std::uint16_t)std::max(0, std::min(maxv, v));
+                }
+            if (!cfg.mono) {
+                for (int r = 0; r < ch; ++r)
+                    for (int c = 0; c < cw; ++c) {
+                        fU[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                        fV[(std::size_t)r * cw + c] = (std::uint16_t)mid;
+                    }
+            }
+            REQUIRE(l19_encoder::lowDelayPEncodeFrame10(
+                        enc, fY.data(), cfg.mono ? nullptr : fU.data(),
+                        cfg.mono ? nullptr : fV.data(), dst.data(), (std::uint32_t)dst.size(),
+                        recY.data(), cfg.mono ? nullptr : recU.data(),
+                        cfg.mono ? nullptr : recV.data(), &d[f], 100, 33847u, 30.0, W, H,
+                        0) > 0);
+        }
+        CHECK(d[0].ifs == 0u);  // keyframe: no inter header field
+        CHECK(d[1].ifs == 1u);  // P frame: interpolation_filter = SWITCHABLE
+        CHECK(d[2].ifs == 1u);
+        // 4:2:0/mono sine content picks MULTITAP_SHARP (0x20002); 4:4:4/4:2:2
+        // smooth blobs pick EIGHTTAP_SMOOTH (0x10001); both directions share
+        // the pack (enable_dual_filter 0).
+        const std::uint32_t expPack = (cfg.c444 || cfg.c422) ? 0x10001u : 0x20002u;
+        CHECK(d[1].interpFilters == expPack);
+        const std::uint32_t p2 = d[2].interpFilters;
+        CHECK((p2 & 0xFFFFu) == (p2 >> 16));
+        CHECK((p2 & 0xFFFFu) <= 3u);
+        l19_encoder::lowDelayPDestroy(enc);
+    }
+}

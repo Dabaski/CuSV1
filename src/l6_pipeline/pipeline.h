@@ -478,7 +478,12 @@ void encodeFrameInterHbd10Q(
     entropy::DcSignLevelCoeffNa* naV, cl::InterPredictionFn interPredictionFn,
     const cl::ClBlk* searchedDecision, bool keepCdfState, bool monochrome,
     const KeyframeRestorationState* rst = nullptr, int bitDepth = 10,
-    int gmBorder = 0);
+    int gmBorder = 0, int switchableInterp = 0, int frameGmWmtype = 0);
+// P4-12w: switchableInterp (1 = frame-header SWITCHABLE) adds the per-leaf
+// write_mb_interp_filter symbol for the decided HBD searchedDecision pack
+// (block_mi.interp_filters; 0 = EIGHTTAP_REGULAR) after the mode/MV suffix;
+// frameGmWmtype is the frame-level GM model of the LAST slot (index 1). The
+// defaults keep every pre-P4-12w caller and stream byte-identical.
 
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
@@ -566,7 +571,12 @@ void encodeFrameInterZeroMvChromaHbd10Q(
     const cl::ClBlk* searchedDecision = nullptr,
     cl::InterPredictionFn interPredictionFn = nullptr,
     std::uint32_t refStrideY = 64, std::uint32_t refStrideU = 0,
-    std::uint32_t refStrideV = 0, int gmBorder = 0);
+    std::uint32_t refStrideV = 0, int gmBorder = 0, int switchableInterp = 0,
+    int frameGmWmtype = 0);
+// P4-12w: switchableInterp / frameGmWmtype add the per-leaf
+// write_mb_interp_filter symbol for the HBD 4:4:4/4:2:2 searched leaf from
+// searchedDecision->block_mi.interp_filters (identity GM default; defaults
+// keep every pre-P4-12w caller and stream byte-identical).
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

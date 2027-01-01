@@ -8916,6 +8916,36 @@ skip with a `SKIP:`-prefixed message when no CUDA device is present.
   EIGHTTAP_REGULAR; 4:4:4/4:2:2 IFS decision uses a 4:2:0 chroma proxy; dual
   filter 0; TX types stay DCT_DCT only.
 
+- Switchable interpolation filter search on the HBD (10/12-bit) low-delay P
+  leaf (P4-12w) (2026-12-31): the P4-12u/P4-12v IFS wiring is extended to the
+  10/12-bit low-delay P multi-tile leaf for 4:2:0/mono and 4:4:4/4:2:2. Both
+  HBD proxy decisions enable IFS when gmBorder == 0; the HBD re-rank predicts
+  each candidate with its decided pack through the 16-bit adapter and scores
+  it on the real HBD planes; the HBD frame header signals interpolation_filter
+  = SWITCHABLE (4) when gmBorder == 0; and the HBD 4:2:0/mono
+  (encodeHbd10InterLeaf) and 4:4:4/4:2:2 (encodeFrameInterZeroMvChromaHbd10Q)
+  leaf writers emit the per-leaf filter symbol on pass-1 and restoration
+  pass-2. ROTZOOM frames (gmBorder > 0) and the pinned legacy 64x64 plain path
+  keep EIGHTTAP_REGULAR. TDD: new l19 test `P4-12w: HBD low-delay P 10/12-bit
+  selects switchable interpolation filters` over 5 configs (10/12-bit 4:2:0,
+  10-bit mono, 10-bit 4:4:4, 10-bit 4:2:2): RED 40 assertions, 25 passed / 15
+  failed (every config ifs 0 vs 1 on both P frames, pack 0 vs 65537); GREEN
+  50/50 after per-format content selection (sine 4:2:0/mono -> 0x20002
+  MULTITAP_SHARP; blob 4:4:4/4:2:2 -> 0x10001 EIGHTTAP_SMOOTH; P frame 2 legal
+  and direction-equal). Full l19 73/73 cases, 186,938 assertions; l17 205/205,
+  167,885; l6 579/579, 1,499,098; l15 312/312, 31,611; CLI 79/79, 958,191. 9
+  synthetic HBD IFS streams (10/12-bit 4:2:0/mono/4:4:4/4:2:2, incl.
+  restoration pass-2) decode equal to recon under FFmpeg/libdav1d and libaom-
+  av1. probe_ldp_gm_hbd.py 42 ALL_OK: 7 static HBD streams change at
+  unchanged/1-byte-larger size (flags False -> True); probe_ldp_gm.py 22,
+  probe_ldp_gm_rest.py 5, probe_ldp_gm_444.py 30 ALL_OK; 16 legacy probes
+  ALL_OK. Proof-matrix part 3 (936 cases, 488.1 s) and part 4 (1,392 cases,
+  730.2 s) re-run: 0 failures. Release CTest 25/25 in 268.94 s; Debug ASan
+  CTest 25/25 in 1113.57 s; GATE unchanged; FATE PASS 32 / FAIL 0. Limits:
+  IFS on all low-delay P multi-tile leaves; ROTZOOM and the legacy 64x64 plain
+  path keep EIGHTTAP_REGULAR; HBD IFS decision uses the 8-bit downshifted
+  proxy; dual filter 0; TX types stay DCT_DCT only.
+
 - Decode probes (FFmpeg/libdav1d, plus libaom for mono low-delay) confirm
   decoded raw equals encoder recon for 4:2:0 and monochrome restoration across
   single-tile/multi-tile/all-intra/low-delay P; FFmpeg acceptance includes
