@@ -809,7 +809,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
     {
         // Non-square multiples of 64 are admitted by the 10-bit HBD walk
         // (full-SB grid, one 64x64 leaf per cell); 64x128 is encode- and
-        // decode-verified through the CLI (798 B, libdav1d/libaom 0 diff).
+        // decode-verified through the CLI (no committed artifact).
         Av1GpuCfg cns = cfg;
         cns.bit_depth = 10;
         cns.width = 64;
@@ -4477,7 +4477,9 @@ TEST_CASE("P4-10: CLI 10-bit keyframe 128x128 == committed artifact + recon") {
                      &obu));
     REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_10bit_128_recon.raw",
                      &raw));
-    CHECK_EQ((int)obu.size(), 2898);  // P3-8e: 64x64-leaf intra mode search walk
+    // P3-8e 64x64-leaf intra mode search, P3-8p independent 64x64-leaf chroma
+    // search (2,898 -> 2,831 B, re-baselined with both decoders == recon).
+    CHECK_EQ((int)obu.size(), 2831);
     REQUIRE(raw.size() == 49152u);
     const std::filesystem::path dir = testDir();
     const std::filesystem::path in = dir / "hbd128.y4m";
