@@ -4506,14 +4506,24 @@ KeyframeChromaChoiceT<DB> chooseKeyframeChroma420(const KeyframeGridCtx& g, int 
     // chosen alphas and check_best_indepedant_cfl (:3850-3958): the
     // independent winner keeps the leaf only when it is strictly cheaper than
     // CFL, ties select CFL. The 64x64 leaf (DB == 32) has cfl_allowed = 0 and
-    // never runs this block.
-    if constexpr (DB == 4 || DB == 8) {
-        if (lumaRecon != nullptr && !chroma444) {
+    // never runs this block; P3-8u enables the same candidate on the 8-bit
+    // 4:4:4 8x8/16x16 leaves (DB = 8/16, cfl_allowed = 1) with the mapped
+    // full-resolution luma AC input (no 4:2:0 subsampling) and the leaf's
+    // transform size (TX_8X8 / TX_16X16).
+    if constexpr (DB == 4 || DB == 8 || DB == 16) {
+        if (lumaRecon != nullptr) {
             // AC component of the CFL prediction: 4:2:0 luma subsampling then
-            // average subtraction (intra_prediction.c:421-477).
+            // average subtraction (intra_prediction.c:421-477). P3-8u maps the
+            // 4:4:4 chroma leaves to full-resolution luma (luma << 3, no
+            // subsampling; mapped extension, the pinned reference hardcodes
+            // 4:2:0).
             std::int16_t acQ3[mdc::kCflBufSquare] = {0};
-            mdc::cflLumaSubsampling420Lbd(lumaRecon, lumaStride, acQ3, lumaB, lumaB);
-            const int log2db = (DB == 4) ? 2 : 3;
+            if (chroma444) {
+                mdc::cflLuma444Lbd(lumaRecon, lumaStride, acQ3, DB, DB);
+            } else {
+                mdc::cflLumaSubsampling420Lbd(lumaRecon, lumaStride, acQ3, lumaB, lumaB);
+            }
+            const int log2db = (DB == 4) ? 2 : ((DB == 8) ? 3 : 4);
             mdc::subtractAverage(acQ3, DB, DB, (DB * DB) >> 1, 2 * log2db);
             // Base for the CFL prediction is the leaf's DC predictor.
             std::uint8_t dcPred[2][kN] = {};
@@ -4567,10 +4577,14 @@ KeyframeChromaChoiceT<DB> chooseKeyframeChroma420(const KeyframeGridCtx& g, int 
                     transforms::fwdTxfm2d4x4(res, cb, 4, tt);
                     transforms::quantizeFp4x4(cb, g.qt, g.lscan4, ev->qc, ev->dq, &ev->eob);
                     transforms::invTxfm2dAdd4x4(ev->dq, blk, 4, tt);
-                } else {
+                } else if constexpr (DB == 8) {
                     transforms::fwdTxfm2d8x8(res, cb, 8, tt);
                     transforms::quantizeFp8x8(cb, g.qt, g.uscan8, ev->qc, ev->dq, &ev->eob);
                     transforms::invTxfm2dAdd8x8(ev->dq, blk, 8, tt);
+                } else {
+                    transforms::fwdTxfm2d16x16(res, cb, 16, tt);
+                    transforms::quantizeFp16x16(cb, g.qt, g.lscan16, ev->qc, ev->dq, &ev->eob);
+                    transforms::invTxfm2dAdd16x16(ev->dq, blk, 16, tt);
                 }
                 std::uint64_t sse = 0;
                 for (int i = 0; i < kN; ++i) {
@@ -5269,8 +5283,9 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
     KeyframeChromaChoiceT<8> chroma;
     bool chromaChosen = false;
     // P3-8s: independent chroma UV mode search on the 16x16 4:4:4 lossy leaf
-    // (16x16 chroma block at luma coordinates, TX_16X16). No CFL candidate on
-    // 4:4:4 yet (named gap); lumaRecon stays nullptr.
+    // (16x16 chroma block at luma coordinates, TX_16X16). P3-8u adds the CFL
+    // candidate on the same leaf (cfl_allowed = 1) from the leaf's luma
+    // reconstruction (full-resolution 4:4:4 AC, DB = 16 / TX_16X16).
     KeyframeChromaChoiceT<16> chroma444Choice;
     bool chroma444Chosen = false;
     if (!g.monochrome && g.chroma444 && g.txtTables != nullptr) {
@@ -5279,7 +5294,7 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
                 ? l16_rdo::fimodeToIntraMode[choice.filterIntra]
                 : choice.mode;
         chroma444Choice =
-            chooseKeyframeChroma420<16>(g, px, py, uvRow, 16, hasTop, hasLeft, nullptr, 0, true);
+            chooseKeyframeChroma420<16>(g, px, py, uvRow, 16, hasTop, hasLeft, lumaRec, 16, true);
         chroma444Chosen = true;
     }
     if (!g.monochrome && !g.chroma444 && !g.chroma422 && g.txtTables != nullptr &&
@@ -5323,8 +5338,10 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
                                  static_cast<entropy::UvPredictionMode>(chosenUv));
             if (chromaChosen || chroma444Chosen) {
                 if (chosenUv == static_cast<int>(entropy::UV_CFL_PRED)) {
-                    entropy::writeCflAlphas(g.w, g.fc, chroma.cflAlphaIdx,
-                                            chroma.cflAlphaSigns);
+                    entropy::writeCflAlphas(
+                        g.w, g.fc,
+                        chromaChosen ? chroma.cflAlphaIdx : chroma444Choice.cflAlphaIdx,
+                        chromaChosen ? chroma.cflAlphaSigns : chroma444Choice.cflAlphaSigns);
                 }
                 entropy::writeUvAngleDelta(
                     g.w, g.fc, entropy::BLOCK_16X16,
@@ -5725,8 +5742,9 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
     KeyframeChromaChoiceT<4> chroma;
     bool chromaChosen = false;
     // P3-8q: independent chroma UV mode search on the 8x8 4:4:4 lossy leaf
-    // (8x8 chroma block at luma coordinates, TX_8X8). No CFL candidate on
-    // 4:4:4 yet (named gap); lumaRecon stays nullptr.
+    // (8x8 chroma block at luma coordinates, TX_8X8). P3-8u adds the CFL
+    // candidate on the same leaf (cfl_allowed = 1) from the leaf's luma
+    // reconstruction (full-resolution 4:4:4 AC, DB = 8 / TX_8X8).
     KeyframeChromaChoiceT<8> chroma444Choice;
     bool chroma444Chosen = false;
     if (!g.monochrome && g.chroma444 && g.txtTables != nullptr) {
@@ -5735,7 +5753,7 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
                 ? l16_rdo::fimodeToIntraMode[choice.filterIntra]
                 : choice.mode;
         chroma444Choice =
-            chooseKeyframeChroma420<8>(g, px, py, uvRow, 8, hasTop, hasLeft, nullptr, 0, true);
+            chooseKeyframeChroma420<8>(g, px, py, uvRow, 8, hasTop, hasLeft, lumaRec, 8, true);
         chroma444Chosen = true;
     }
     if (!g.monochrome && !g.chroma444 && !g.chroma422 && g.txtTables != nullptr) {
@@ -5773,8 +5791,12 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
             entropy::writeUvMode(g.w, g.fc, cflAllowed,
                                  static_cast<entropy::PredictionMode>(choice.mode),
                                  static_cast<entropy::UvPredictionMode>(chosenUv));
-            if (chromaChosen && chroma.uvMode == static_cast<int>(entropy::UV_CFL_PRED)) {
-                entropy::writeCflAlphas(g.w, g.fc, chroma.cflAlphaIdx, chroma.cflAlphaSigns);
+            if (chosenUv == static_cast<int>(entropy::UV_CFL_PRED) &&
+                (chromaChosen || chroma444Chosen)) {
+                entropy::writeCflAlphas(
+                    g.w, g.fc,
+                    chromaChosen ? chroma.cflAlphaIdx : chroma444Choice.cflAlphaIdx,
+                    chromaChosen ? chroma.cflAlphaSigns : chroma444Choice.cflAlphaSigns);
             }
             if (chromaChosen || chroma444Chosen) {
                 entropy::writeUvAngleDelta(

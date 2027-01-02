@@ -48,6 +48,13 @@ void cflPredictLbd(const std::int16_t* pred_buf_q3, std::uint8_t* pred, std::int
 void cflLumaSubsampling420Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
                               std::int32_t width, std::int32_t height);
 
+// P3-8u: mapped 4:4:4 CFL AC input. The pinned SVT reference only carries the
+// 4:2:0 luma subsampling; at 4:4:4 the chroma block has the luma block's
+// dimensions, so every luma reconstruction sample enters the AC buffer at Q3
+// (luma << 3, no subsampling) and subtractAverage removes the block average.
+void cflLuma444Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                   std::int32_t width, std::int32_t height);
+
 // svt_subtract_average_c (intra_prediction.c:451-477).
 void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
                      std::int32_t round_offset, std::int32_t num_pel_log2);
