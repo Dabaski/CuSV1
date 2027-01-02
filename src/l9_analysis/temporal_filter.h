@@ -185,6 +185,16 @@ std::uint32_t highbd10Var4x4(const std::uint16_t* a, int aStride,
                              const std::uint16_t* b, int bStride,
                              std::uint32_t* sse);
 
+// P3-8z: the HIGHBD_VAR(8, 16) and HIGHBD_VAR(4, 8) instances (svt_psnr.c:176,
+// :179), the fn_ptr->vf_hbd_10 targets for the 8x16 and 4x8 chroma blocks of
+// the HBD 4:2:2 16x16 and 8x8 luma leaves (BLOCK_8X16 / BLOCK_4X8).
+std::uint32_t highbd10Var8x16(const std::uint16_t* a, int aStride,
+                              const std::uint16_t* b, int bStride,
+                              std::uint32_t* sse);
+std::uint32_t highbd10Var4x8(const std::uint16_t* a, int aStride,
+                             const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse);
+
 // 1:1 port of svt_aom_noise_log1p_fp16 (temporal_filtering.c:568-586).
 int32_t noiseLog1pFp16(int32_t noiseLevelFp16);
 

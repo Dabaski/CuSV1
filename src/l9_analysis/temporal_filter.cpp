@@ -1123,6 +1123,31 @@ std::uint32_t highbd10Var4x4(const std::uint16_t* a, int aStride, const std::uin
     return (var >= 0) ? (std::uint32_t)var : 0;
 }
 
+// P3-8z: HIGHBD_VAR(8, 16) and HIGHBD_VAR(4, 8) (svt_psnr.c:176, :179) - the
+// fn_ptr->vf_hbd_10 targets for the 8x16 / 4x8 chroma blocks of the HBD 4:2:2
+// 16x16 / 8x8 luma leaves (BLOCK_8X16 / BLOCK_4X8). Same core, same shifts.
+std::uint32_t highbd10Var8x16(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                              std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 8, 16, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (8 * 16);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var4x8(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 4, 8, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (4 * 8);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
 // A11D-T4: 1:1 port of convert_64x64_info_to_32x32_info
 // (temporal_filtering.c:2509-2569). The four 32x32 sub-blocks of the
 // 64x64 luma block; each block-error = fn_ptr->vf(pred, stride << shift,
