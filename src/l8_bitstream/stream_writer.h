@@ -121,9 +121,10 @@ struct FrameConfig {
     // (a keyframe may still save its adapted CDFs into the refreshed slots).
     int primaryRefFrame = 7;
     int refreshFrameContextBackward = 0;
-    // P4-3b: frame-header tx_mode_select bit (1 = TX_MODE_SELECT: the tile
-    // carries tx-size / txfm-partition symbols). Default 0 keeps every
-    // pre-P4-3b stream byte-identical.
+    // P4-3b / P3-9a: frame-header tx_mode_select bit (1 = TX_MODE_SELECT: the
+    // tile carries tx-size / txfm-partition symbols). Used by inter frames
+    // (P4-3b) and by the 8-bit generic keyframe grid (P3-9a). Default 0 keeps
+    // every TX_MODE_LARGEST stream byte-identical.
     int txModeSelect = 0;
     // Frame-level global motion (write_global_motion, entropy_coding.c:
     // 3064-3097): per reference frame LAST..ALTREF (index 1..7) the wmtype

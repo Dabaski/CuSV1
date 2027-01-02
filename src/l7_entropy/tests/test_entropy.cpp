@@ -2589,3 +2589,137 @@ TEST_CASE("INV-23: corrupt segment id invokes the vendor error handler") {
     CHECK(got == -1);
     CHECK(map[0] == 0);
 }
+
+// P3-9a: keyframe TX_MODE_SELECT tx_size depth symbol + txfm context. The
+// reference codes an intra block's tx size as a depth symbol at
+// tx_size_cdf[bsize_to_tx_size_cat(bsize)][get_tx_size_context(xd)] with
+// alphabet max_depths + 1 (write_selected_tx_size, entropy_coding.c:4626-4643;
+// aom read_selected_tx_size, decodeframe.c:1127-1141), then updates the
+// per-mi above/left transform context bytes with the TU dimensions
+// (set_txfm_ctxs, entropy_coding.c:4555-4573). The arrays start at
+// NEIGHBOR_ARRAY_INVALID (0xFF) per tile.
+TEST_CASE("P3-9a keyframe tx_size depth symbol and transform context round-trip") {
+    std::uint8_t above[32], left[32];
+    std::memset(above, 0xFF, sizeof(above));
+    std::memset(left, 0xFF, sizeof(left));
+    entropy::EcFrameContext fc;
+    entropy::initDefaultEcFrameContext(&fc, 100);
+    entropy::EcFrameContext fcR;
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+
+    // Block 1: 64x64 at mi (0,0), no above/left -> ctx 0, depth 0 (TX_64X64).
+    int c0 = entropy::kfTxSizeContext(above, left, 0, 0, entropy::BLOCK_64X64);
+    CHECK(c0 == 0);
+    entropy::writeKfTxSize(&w, &fc, entropy::BLOCK_64X64, entropy::TX_64X64, c0);
+    entropy::setKfTxfmCtxs(entropy::TX_64X64, 16, 16, above, left);
+    CHECK(above[0] == 64);
+    CHECK(above[15] == 64);
+    CHECK(left[0] == 64);
+    CHECK(left[15] == 64);
+
+    // Block 2: 64x64 at mi col 16 (same row): above unavailable (0xFF), left
+    // 64 >= max_tx_wide 64 -> ctx 1; depth 1 (TX_32X32, four 32x32 TUs).
+    int c1 = entropy::kfTxSizeContext(above + 16, left, 0, 1, entropy::BLOCK_64X64);
+    CHECK(c1 == 1);
+    entropy::writeKfTxSize(&w, &fc, entropy::BLOCK_64X64, entropy::TX_32X32, c1);
+    entropy::setKfTxfmCtxs(entropy::TX_32X32, 16, 16, above + 16, left);
+    CHECK(above[16] == 32);
+    CHECK(above[31] == 32);
+    CHECK(left[0] == 32);
+    CHECK(left[15] == 32);
+
+    // Block 3: 64x64 at mi row 16, col 0: above 64 >= 64, left unavailable ->
+    // ctx 1; depth 2 (TX_16X16, sixteen 16x16 TUs).
+    int c2 = entropy::kfTxSizeContext(above, left + 16, 1, 0, entropy::BLOCK_64X64);
+    CHECK(c2 == 1);
+    entropy::writeKfTxSize(&w, &fc, entropy::BLOCK_64X64, entropy::TX_16X16, c2);
+    entropy::setKfTxfmCtxs(entropy::TX_16X16, 16, 16, above, left + 16);
+    CHECK(above[0] == 16);
+    CHECK(left[16] == 16);
+
+    // Block 4: 16x16 at mi (16,16): above 32 >= 16 and left 16 >= 16 -> ctx 2;
+    // depth 1 (TX_8X8).
+    int c3 = entropy::kfTxSizeContext(above + 16, left + 16, 1, 1, entropy::BLOCK_16X16);
+    CHECK(c3 == 2);
+    entropy::writeKfTxSize(&w, &fc, entropy::BLOCK_16X16, entropy::TX_8X8, c3);
+    entropy::setKfTxfmCtxs(entropy::TX_8X8, 4, 4, above + 16, left + 16);
+    CHECK(above[16] == 8);
+    CHECK(above[19] == 8);
+    CHECK(left[16] == 8);
+    CHECK(left[19] == 8);
+    CHECK(above[20] == 32);  // outside the 4-mi extent: previous 32-byte row kept
+
+    // Block 5: 8x8 with fresh arrays, left neighbour 8 >= max_tx_high 8 ->
+    // ctx 1; depth 1 (TX_4X4).
+    std::uint8_t above2[4], left2[4];
+    std::memset(above2, 0xFF, sizeof(above2));
+    std::memset(left2, 0xFF, sizeof(left2));
+    left2[0] = 8;
+    int c4 = entropy::kfTxSizeContext(above2, left2, 0, 1, entropy::BLOCK_8X8);
+    CHECK(c4 == 1);
+    entropy::writeKfTxSize(&w, &fc, entropy::BLOCK_8X8, entropy::TX_4X4, c4);
+    entropy::setKfTxfmCtxs(entropy::TX_4X4, 2, 2, above2, left2);
+    CHECK(above2[0] == 4);
+    CHECK(above2[1] == 4);
+    CHECK(left2[0] == 4);
+    CHECK(left2[1] == 4);
+    entropy::odEcStopEncode(&w);
+    REQUIRE(w.pos > 0);
+
+    // Reader round-trip with adaptation: fresh default CDFs, same contexts
+    // computed from the same per-mi arrays.
+    entropy::AomReader r{};
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    r.allow_update_cdf = 1;
+    std::uint8_t ra[32], rl[32];
+    std::memset(ra, 0xFF, sizeof(ra));
+    std::memset(rl, 0xFF, sizeof(rl));
+    int depth = -1;
+    int ctx = entropy::kfTxSizeContext(ra, rl, 0, 0, entropy::BLOCK_64X64);
+    CHECK(ctx == 0);
+    CHECK(entropy::readKfTxSize(&r, &fcR, entropy::BLOCK_64X64, ctx, &depth) ==
+          entropy::TX_64X64);
+    CHECK(depth == 0);
+    entropy::setKfTxfmCtxs(entropy::TX_64X64, 16, 16, ra, rl);
+    ctx = entropy::kfTxSizeContext(ra + 16, rl, 0, 1, entropy::BLOCK_64X64);
+    CHECK(ctx == 1);
+    CHECK(entropy::readKfTxSize(&r, &fcR, entropy::BLOCK_64X64, ctx, &depth) ==
+          entropy::TX_32X32);
+    CHECK(depth == 1);
+    entropy::setKfTxfmCtxs(entropy::TX_32X32, 16, 16, ra + 16, rl);
+    ctx = entropy::kfTxSizeContext(ra, rl + 16, 1, 0, entropy::BLOCK_64X64);
+    CHECK(ctx == 1);
+    CHECK(entropy::readKfTxSize(&r, &fcR, entropy::BLOCK_64X64, ctx, &depth) ==
+          entropy::TX_16X16);
+    CHECK(depth == 2);
+    entropy::setKfTxfmCtxs(entropy::TX_16X16, 16, 16, ra, rl + 16);
+    ctx = entropy::kfTxSizeContext(ra + 16, rl + 16, 1, 1, entropy::BLOCK_16X16);
+    CHECK(ctx == 2);
+    CHECK(entropy::readKfTxSize(&r, &fcR, entropy::BLOCK_16X16, ctx, &depth) ==
+          entropy::TX_8X8);
+    CHECK(depth == 1);
+    entropy::setKfTxfmCtxs(entropy::TX_8X8, 4, 4, ra + 16, rl + 16);
+    std::uint8_t ra2[4], rl2[4];
+    std::memset(ra2, 0xFF, sizeof(ra2));
+    std::memset(rl2, 0xFF, sizeof(rl2));
+    rl2[0] = 8;
+    ctx = entropy::kfTxSizeContext(ra2, rl2, 0, 1, entropy::BLOCK_8X8);
+    CHECK(ctx == 1);
+    CHECK(entropy::readKfTxSize(&r, &fcR, entropy::BLOCK_8X8, ctx, &depth) ==
+          entropy::TX_4X4);
+    CHECK(depth == 1);
+    CHECK(entropy::ecFrameCdfsEqual(&fc, &fcR) == 1);
+
+    // The adapted tx_size_cdf must differ from a fresh default context (the
+    // new families are part of the compared frame-context surface).
+    entropy::EcFrameContext fresh;
+    entropy::initDefaultEcFrameContext(&fresh, 100);
+    CHECK(entropy::ecFrameCdfsEqual(&fc, &fresh) == 0);
+}

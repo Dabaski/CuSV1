@@ -59,7 +59,8 @@ WalkOut runWalk(int W, int H, bool monochrome,
                 const std::vector<std::uint8_t>* yOverride = nullptr,
                 const std::vector<std::uint8_t>* uOverride = nullptr,
                 const std::vector<std::uint8_t>* vOverride = nullptr,
-                bool chroma444 = false, bool chroma422 = false) {
+                bool chroma444 = false, bool chroma422 = false,
+                bool txModeSelect = false) {
     WalkOut o;
     o.W = W;
     o.H = H;
@@ -101,7 +102,8 @@ WalkOut runWalk(int W, int H, bool monochrome,
                                        o.coeffsU.data(), o.coeffsV.data(), o.eobsY.data(),
                                        o.eobsU.data(), o.eobsV.data(), kQ, &w, &fc, &naY, &naU,
                                        &naV, monochrome ? 1 : 0, 0, nullptr,
-                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0,
+                                       txModeSelect ? 1 : 0);
     o.tileSize = w.pos;
     o.fc = fc;
     o.tile.resize(o.tileSize);
@@ -127,6 +129,7 @@ struct ReadCtx {
     bool monochrome;
     bool chroma444;
     bool chroma422;
+    bool txModeSelect;
     int lumaMiCols, lumaMiRows, chromaMiCols, chromaMiRows;
     entropy::EcFrameContext fcR{};
     entropy::AomReader r{};
@@ -134,6 +137,7 @@ struct ReadCtx {
     std::int16_t lscan32[1024]{}, lscan16[256]{}, lscan8[64]{}, lscan4[16]{},
         uscan32[1024]{}, uscan8[64]{}, uscan8x16[128]{}, uscan4x8[32]{};
     std::uint8_t pAbove[1024]{}, pLeft[1024]{};
+    std::uint8_t txfmAbove[1024]{}, txfmLeft[1024]{};
     std::uint8_t modeAbove[1024]{}, modeLeft[1024]{};
     int leafIdx = 0;
     int anyLumaEob = 0;
@@ -146,18 +150,23 @@ struct ReadCtx {
     std::vector<int>* yUvAngles;
     std::vector<int>* yCflSigns;
     std::vector<int>* yCflIdx;
+    std::vector<int>* yTxDepths;
 
     ReadCtx(const WalkOut& out, bool mono, std::vector<entropy::TxType>* types,
             std::vector<int>* modes, std::vector<int>* angles, std::vector<int>* fi,
             std::vector<int>* uvModes, std::vector<int>* uvAngles,
             std::vector<int>* cflSigns = nullptr, std::vector<int>* cflIdx = nullptr,
-            bool c444 = false, bool c422 = false)
-        : o(out), monochrome(mono), chroma444(c444), chroma422(c422), yTypes(types),
+            bool c444 = false, bool c422 = false, bool txSel = false,
+            std::vector<int>* txDepths = nullptr)
+        : o(out), monochrome(mono), chroma444(c444), chroma422(c422),
+          txModeSelect(txSel), yTypes(types),
           yModes(modes), yAngles(angles),
           yFi(fi), yUvModes(uvModes), yUvAngles(uvAngles), yCflSigns(cflSigns),
-          yCflIdx(cflIdx) {
+          yCflIdx(cflIdx), yTxDepths(txDepths) {
         std::memset(modeAbove, static_cast<int>(entropy::DC_PRED), sizeof(modeAbove));
         std::memset(modeLeft, static_cast<int>(entropy::DC_PRED), sizeof(modeLeft));
+        std::memset(txfmAbove, INVALID_NEIGHBOR_DATA, sizeof(txfmAbove));
+        std::memset(txfmLeft, INVALID_NEIGHBOR_DATA, sizeof(txfmLeft));
     }
 
     void leaf(int px, int py, int b) {
@@ -244,6 +253,19 @@ struct ReadCtx {
         if (yUvAngles) yUvAngles->push_back(uvAngle);
         if (yCflSigns) yCflSigns->push_back(cflSigns);
         if (yCflIdx) yCflIdx->push_back(cflIdx);
+        // P3-9a: TX_MODE_SELECT luma tx_size depth symbol, after the mode info
+        // and before the luma coefficients. The transform context arrays store
+        // the TU dimensions in pixels and start at 0xFF (unavailable).
+        if (txModeSelect) {
+            const int txCtx = entropy::kfTxSizeContext(
+                txfmAbove + miCol, txfmLeft + miRow, hasTop ? 1 : 0, hasLeft ? 1 : 0, bs);
+            int depth = 0;
+            const entropy::TxSize ts =
+                entropy::readKfTxSize(&r, &fcR, bs, txCtx, &depth);
+            if (yTxDepths) yTxDepths->push_back(depth);
+            const int n8 = b / 4;
+            entropy::setKfTxfmCtxs(ts, n8, n8, txfmAbove + miCol, txfmLeft + miRow);
+        }
         const int intraDir =
             (fiMode != static_cast<int>(entropy::FILTER_INTRA_MODES))
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
@@ -496,10 +518,11 @@ void readBack(const WalkOut& o, bool monochrome,
               std::vector<int>* yUvAngles = nullptr, bool requireChromaEnergy = true,
               std::vector<int>* yCflSigns = nullptr,
               std::vector<int>* yCflIdx = nullptr, bool chroma444 = false,
-              bool chroma422 = false) {
+              bool chroma422 = false, bool txModeSelect = false,
+              std::vector<int>* yTxDepths = nullptr) {
     const int W = o.W, H = o.H;
     ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi, yUvModes, yUvAngles,
-              yCflSigns, yCflIdx, chroma444, chroma422);
+              yCflSigns, yCflIdx, chroma444, chroma422, txModeSelect, yTxDepths);
     c.lumaMiCols = W / 4;
     c.lumaMiRows = H / 4;
     c.chromaMiCols = (chroma444 ? W : W / 2) / 4;
@@ -3884,4 +3907,79 @@ TEST_CASE("P3-8y: 4:2:2 64x64 leaf never selects CFL even for a CFL-like chroma 
     CHECK(uvModes[target] != static_cast<int>(entropy::UV_CFL_PRED));
     CHECK(cflSigns[target] == -1);
     CHECK(cflIdx[target] == -1);
+}
+
+// P3-9a: keyframe TX_MODE_SELECT depth-0 emission. With the frame header in
+// TX_MODE_SELECT every lossy 64x64 / 16x16 leaf codes a luma tx_size depth
+// symbol (depth 0 = TX_64X64 / TX_16X16, the whole-block transform the
+// TX_MODE_LARGEST walk already used) after its mode info and before its luma
+// coefficients, and updates the per-mi transform context. The recon, coeffs
+// and eobs are unchanged from the TX_MODE_LARGEST walk; only the tile syntax
+// and the adapted CDF state change. The read-back uses the l7 tx_size reader
+// with its own transform-context arrays, so the symbol order, context and CDF
+// adaptation are checked end to end.
+TEST_CASE("P3-9a: keyframe grid TX_MODE_SELECT emits depth-0 tx_size symbols (176x144 4:2:0)") {
+    const int W = 176, H = 144;
+    WalkOut base = runWalk(W, H, false);
+    WalkOut sel = runWalk(W, H, false, nullptr, nullptr, nullptr, false, false, true);
+    CHECK(base.tileSize > 0);
+    CHECK(base.leafCount == 17);
+    CHECK(sel.tileSize > 0);
+    CHECK(sel.leafCount == 17);
+    // The extra tx_size symbols change the tile bytes and length.
+    CHECK(sel.tileSize != base.tileSize);
+    CHECK(sel.tile != base.tile);
+    // Depth 0 selects the same whole-block transforms: the decisions are
+    // byte-identical in the recon and coefficient planes.
+    CHECK(sel.reconY == base.reconY);
+    CHECK(sel.reconU == base.reconU);
+    CHECK(sel.reconV == base.reconV);
+    CHECK(sel.eobsY == base.eobsY);
+    CHECK(sel.eobsU == base.eobsU);
+    CHECK(sel.eobsV == base.eobsV);
+    CHECK(sel.coeffsY == base.coeffsY);
+    CHECK(sel.coeffsU == base.coeffsU);
+    CHECK(sel.coeffsV == base.coeffsV);
+    std::vector<int> txDepths;
+    readBack(sel, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true,
+             nullptr, nullptr, false, false, true, &txDepths);
+    REQUIRE(txDepths.size() == 17);
+    for (int d : txDepths) CHECK(d == 0);
+    // The legacy TX_MODE_LARGEST walk still reads back with the old tree.
+    readBack(base, false);
+}
+
+TEST_CASE("P3-9a: keyframe grid TX_MODE_SELECT depth-0 on mono, 4:4:4 and 4:2:2 grids") {
+    struct TxSelCase {
+        bool mono;
+        bool c444;
+        bool c422;
+    };
+    const TxSelCase cases[3] = {{true, false, false}, {false, true, false}, {false, false, true}};
+    for (int i = 0; i < 3; ++i) {
+        const bool mono = cases[i].mono, c444 = cases[i].c444, c422 = cases[i].c422;
+        CAPTURE(mono);
+        CAPTURE(c444);
+        CAPTURE(c422);
+        WalkOut base = runWalk(128, 64, mono, nullptr, nullptr, nullptr, c444, c422);
+        WalkOut sel = runWalk(128, 64, mono, nullptr, nullptr, nullptr, c444, c422, true);
+        CHECK(sel.tileSize > 0);
+        CHECK(sel.leafCount == 2);
+        // The extra symbols change the tile bytes; byte rounding can keep the
+        // total tile length equal, so compare content rather than length.
+        CHECK(sel.tile != base.tile);
+        CHECK(sel.reconY == base.reconY);
+        if (!mono) {
+            CHECK(sel.reconU == base.reconU);
+            CHECK(sel.reconV == base.reconV);
+        }
+        std::vector<int> txDepths;
+        readBack(sel, mono, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true,
+                 nullptr, nullptr, c444, c422, true, &txDepths);
+        REQUIRE(txDepths.size() == 2);
+        CHECK(txDepths[0] == 0);
+        CHECK(txDepths[1] == 0);
+        readBack(base, mono, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true,
+                 nullptr, nullptr, c444, c422);
+    }
 }

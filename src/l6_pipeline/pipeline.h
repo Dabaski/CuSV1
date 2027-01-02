@@ -387,7 +387,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                                 entropy::DcSignLevelCoeffNaWide* naU,
                                 entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                                 int lossless = 0, const KeyframeRestorationState* rst = nullptr,
-                                int chroma444 = 0, int chroma422 = 0);
+                                int chroma444 = 0, int chroma422 = 0,
+                                int txModeSelect = 0);
 // P4-9: trailing lossless = 1 selects the lossless 4x4 WHT leaf path
 // (qindex 0; keyframeLosslessGeometryValid geometry; per-leaf coeffs/eobs
 // are NOT populated - eobs are set to the 0xFFFF sentinel when supplied -
@@ -433,7 +434,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                                 int tileColsLog2, int tileRowsLog2, int lossless = 0,
                                 const KeyframeRestorationState* rstBase = nullptr,
                                 entropy::RestorationRunningRefs* const* rstRefs = nullptr,
-                                int chroma444 = 0, int chroma422 = 0);
+                                int chroma444 = 0, int chroma422 = 0,
+                                int txModeSelect = 0);
 
 // M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
 // default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md

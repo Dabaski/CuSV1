@@ -2812,7 +2812,29 @@ struct KeyframeGridCtx {
     std::int32_t filterIntraOnCost8 = 0;
     std::int32_t filterIntraOnCost16 = 0;
     std::int32_t filterIntraModeCost[5] = {0, 0, 0, 0, 0};
+    // P3-9a: keyframe TX_MODE_SELECT state. 0 = TX_MODE_LARGEST (the legacy
+    // tile syntax, no tx_size symbol); 1 = emit the per-leaf luma tx_size
+    // depth symbol after the filter-intra symbols and track the per-mi
+    // transform context (above/left bytes, NEIGHBOR_ARRAY_INVALID at tile
+    // start).
+    int txModeSelect = 0;
+    std::uint8_t txfmAbove[1024];
+    std::uint8_t txfmLeft[1024];
 };
+
+// P3-9a: emit one keyframe leaf's luma tx_size depth symbol (TX_MODE_SELECT)
+// and update the per-mi transform-context bytes (write_selected_tx_size +
+// set_txfm_ctxs, entropy_coding.c:4626-4672). The caller calls this after the
+// luma mode/UV mode/filter-intra symbols and before the luma coefficients.
+void emitKeyframeTxSize(KeyframeGridCtx& g, int miRow, int miCol, int size,
+                        entropy::TxSize txSize, entropy::BlockSize bs, bool hasTop,
+                        bool hasLeft) {
+    const int n8 = size / 4;
+    const int ctx = entropy::kfTxSizeContext(g.txfmAbove + miCol, g.txfmLeft + miRow,
+                                             hasTop ? 1 : 0, hasLeft ? 1 : 0, bs);
+    entropy::writeKfTxSize(g.w, g.fc, bs, txSize, ctx);
+    entropy::setKfTxfmCtxs(txSize, n8, n8, g.txfmAbove + miCol, g.txfmLeft + miRow);
+}
 
 // P3-8b: above-right / bottom-left reference pixel counts the reference passes
 // to build_intra_predictors for a leaf coded as PARTITION_NONE with one BxB
@@ -5370,6 +5392,11 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
                     static_cast<entropy::UvPredictionMode>(chroma.uvMode), chroma.angle);
             }
         }
+        // P3-9a: TX_MODE_SELECT luma tx_size depth symbol (depth 0 =
+        // TX_64X64), after the mode info and before the luma coefficients.
+        if (g.txModeSelect && !g.lossless)
+            emitKeyframeTxSize(g, miRow, miCol, 64, entropy::TX_64X64,
+                               entropy::BLOCK_64X64, hasTop, hasLeft);
         entropy::writeBlockCoeffs(g.w, g.fc, g.naY, choice.qc, g.lscan32, entropy::TX_64X64,
                                   entropy::BLOCK_64X64, choice.eob, miRow, miCol, 1,
                                   static_cast<entropy::PredictionMode>(choice.mode),
@@ -5847,6 +5874,11 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
                 g.w, g.fc, entropy::BLOCK_16X16,
                 static_cast<entropy::FilterIntraMode>(choice.filterIntra));
         }
+        // P3-9a: TX_MODE_SELECT luma tx_size depth symbol (depth 0 =
+        // TX_16X16), after filter-intra and before the luma coefficients.
+        if (g.txModeSelect && !g.lossless)
+            emitKeyframeTxSize(g, miRow, miCol, 16, entropy::TX_16X16,
+                               entropy::BLOCK_16X16, hasTop, hasLeft);
         // P3-8g: the luma TXT/coefficient tx-type context uses the mapped
         // filter-intra direction for FI candidates (common_utils.c:33).
         const int intraDir =
@@ -6368,6 +6400,11 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
                 g.w, g.fc, entropy::BLOCK_8X8,
                 static_cast<entropy::FilterIntraMode>(choice.filterIntra));
         }
+        // P3-9a: TX_MODE_SELECT luma tx_size depth symbol (depth 0 = TX_8X8),
+        // after filter-intra and before the luma coefficients.
+        if (g.txModeSelect && !g.lossless)
+            emitKeyframeTxSize(g, miRow, miCol, 8, entropy::TX_8X8,
+                               entropy::BLOCK_8X8, hasTop, hasLeft);
         const int intraDir =
             (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[choice.filterIntra])
@@ -9857,7 +9894,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                               int lossless, const KeyframeRestorationState* rst,
-    int chroma444, int chroma422) {
+    int chroma444, int chroma422, int txModeSelect) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
@@ -9890,6 +9927,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsV = eobsV;
     g.qindex = qindex;
     g.lossless = lossless ? 1 : 0;
+    g.txModeSelect = txModeSelect ? 1 : 0;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
@@ -9918,6 +9956,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
         return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
+    memset(g.txfmAbove, INVALID_NEIGHBOR_DATA, sizeof(g.txfmAbove));
+    memset(g.txfmLeft, INVALID_NEIGHBOR_DATA, sizeof(g.txfmLeft));
     memset(g.modeAbove, static_cast<int>(intra::DC_PRED), sizeof(g.modeAbove));
     memset(g.modeLeft, static_cast<int>(intra::DC_PRED), sizeof(g.modeLeft));
     memset(g.uvModeAbove, static_cast<int>(intra::UV_DC_PRED), sizeof(g.uvModeAbove));
@@ -9943,7 +9983,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               int tileColsLog2, int tileRowsLog2, int lossless,
     const KeyframeRestorationState* rstBase,
     entropy::RestorationRunningRefs* const* rstRefs,
-    int chroma444, int chroma422) {
+    int chroma444, int chroma422, int txModeSelect) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -10000,6 +10040,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsV = eobsV;
     g.qindex = qindex;
     g.lossless = lossless ? 1 : 0;
+    g.txModeSelect = txModeSelect ? 1 : 0;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
@@ -10036,6 +10077,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
             // Tile-local partition context and coefficient NA arrays.
             memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
             memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
+            memset(g.txfmAbove, INVALID_NEIGHBOR_DATA, sizeof(g.txfmAbove));
+            memset(g.txfmLeft, INVALID_NEIGHBOR_DATA, sizeof(g.txfmLeft));
     memset(g.modeAbove, static_cast<int>(intra::DC_PRED), sizeof(g.modeAbove));
     memset(g.modeLeft, static_cast<int>(intra::DC_PRED), sizeof(g.modeLeft));
     memset(g.uvModeAbove, static_cast<int>(intra::UV_DC_PRED), sizeof(g.uvModeAbove));

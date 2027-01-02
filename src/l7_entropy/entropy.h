@@ -594,6 +594,17 @@ extern const std::uint8_t intraModeContext[INTRA_MODES];
 
 // FRAME_CONTEXT slice (cabac_context_model.h:299-345, the tables this
 // layer writes/reads).
+// P3-9a: the reference TX CDF dimensions: MAX_TX_CATS=4, TX_SIZE_CONTEXTS=3,
+// MAX_TX_DEPTH=2, TXFM_PARTITION_CONTEXTS=21 (definitions.h:407-408,1353;
+// cabac_context_model.h:229). Shared with the inter tx-size surface in
+// inter_symbols.h.
+enum {
+    kMaxTxCats = 4,
+    kTxSizeContexts = 3,
+    kMaxTxDepth = 2,
+    kTxFmPartitionContexts = 21,
+};
+
 struct EcFrameContext {
     AomCdfProb kf_y_cdf[KF_MODE_CONTEXTS][KF_MODE_CONTEXTS][CDF_SIZE(INTRA_MODES)];
     AomCdfProb angle_delta_cdf[DIRECTIONAL_MODES][CDF_SIZE(2 * MAX_ANGLE_DELTA + 1)];
@@ -658,6 +669,13 @@ struct EcFrameContext {
     AomCdfProb delta_q_cdf[CDF_SIZE(DELTA_Q_PROBS + 1)];
     AomCdfProb delta_lf_multi_cdf[FRAME_LF_COUNT][CDF_SIZE(DELTA_LF_PROBS + 1)];
     AomCdfProb delta_lf_cdf[CDF_SIZE(DELTA_LF_PROBS + 1)];
+    // P3-9a: the transform-size / transform-partition CDF families
+    // (cabac_context_model.h:319,347; defaults cabac_context_model.c:587-592,
+    // :666-671). Used by the keyframe TX_MODE_SELECT tx_size depth symbol and
+    // carried in the keyframe frame context so encoder and decoder adapt the
+    // same rows.
+    AomCdfProb txfm_partition_cdf[kTxFmPartitionContexts][CDF_SIZE(2)];
+    AomCdfProb tx_size_cdf[kMaxTxCats][kTxSizeContexts][CDF_SIZE(kMaxTxDepth + 1)];
 };
 
 // Initialize from the SVT default tables (cabac_context_model.c:59-97,
@@ -680,6 +698,22 @@ void resetEcFrameContextCounters(EcFrameContext* fc);
 
 // Bitwise equality of the four tables (test-side adapted-cdf comparison).
 int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b);
+
+// P3-9a: keyframe TX_MODE_SELECT transform-size surface (intra arm). A block
+// with bsize > BLOCK_4X4 codes its luma tx size as a depth symbol at
+// tx_size_cdf[bsize_to_tx_size_cat(bsize)][get_tx_size_context(xd)] with
+// alphabet max_depths + 1 (write_selected_tx_size, entropy_coding.c:4626-4643;
+// aom read_selected_tx_size, decodeframe.c:1127-1141), then set_txfm_ctxs
+// (entropy_coding.c:4555-4573) writes the TU extent into the per-mi above/left
+// transform-context bytes. The context arrays start at NEIGHBOR_ARRAY_INVALID
+// (0xFF) at each tile start.
+int kfTxSizeContext(const std::uint8_t* above, const std::uint8_t* left, int hasAbove,
+                    int hasLeft, BlockSize bsize);
+void setKfTxfmCtxs(TxSize tx_size, int n8w, int n8h, std::uint8_t* above, std::uint8_t* left);
+void writeKfTxSize(AomWriter* w, EcFrameContext* fc, BlockSize bsize, TxSize tx_size,
+                   int txCtx);
+TxSize readKfTxSize(AomReader* r, EcFrameContext* fc, BlockSize bsize, int txCtx,
+                    int* depthOut);
 
 // svt_aom_get_kf_y_mode_ctx (entropy_coding.c:1004-1021), flattened:
 // SVT reads neighbor modes from xd (left_available/up_available derefs);

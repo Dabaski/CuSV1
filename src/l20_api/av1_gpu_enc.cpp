@@ -243,7 +243,8 @@ static std::uint32_t lowDelayPFullLambda(int qindex) {
 // PRIMARY_REF_NONE) and feeds the l8 FrameConfig. Every KEY_FRAME resets the
 // CDFs, so the walk runs with a fresh default EcFrameContext per frame.
 bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
-                       const std::vector<std::vector<std::uint8_t>>& tiles, int64_t pts) {
+                       const std::vector<std::vector<std::uint8_t>>& tiles, int64_t pts,
+                       int txModeSelect = 0) {
     pipeline::pd::PdCtx pdCtx{};
     pipeline::pd::initPdContextDefaults(&pdCtx);
     pipeline::pd::RpsPcs pcs{};
@@ -262,6 +263,7 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
     bitstream::FrameConfig frame{};
     frame.frameType = 0;  // KEY_FRAME
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
+    frame.txModeSelect = txModeSelect;  // P3-9a: 8-bit generic keyframe grid
     frame.refreshFrameMask = hs.refresh_frame_mask;
     if (enc->deblocked) {
         frame.loopFilterLevel[0] = enc->deblockLevels[0];
@@ -689,7 +691,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                                coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                                eobsV.data(), enc->effQ, &w1, &fc, &naY, &naU, &naV,
                                                monochrome, lossless, nullptr, chroma444 ? 1 : 0,
-                                               chroma422 ? 1 : 0);
+                                               chroma422 ? 1 : 0, 1);
         }
         // The recon into the session buffers, then deblock + CDEF (reference
         // order), exactly as the baseline path does.
@@ -813,7 +815,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                            coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                            eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                            monochrome, lossless, &rst, chroma444 ? 1 : 0,
-                                           chroma422 ? 1 : 0);
+                                           chroma422 ? 1 : 0, 1);
         if (w.pos == 0 || w.pos > tile.size()) return false;
         tile.resize((std::size_t)w.pos);
         *tileOut = std::move(tile);
@@ -839,7 +841,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                        monochrome, lossless, nullptr,
-                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -1371,7 +1373,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
         eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
-        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
     if (leaves != leafCount) return false;
     const bool preRestorationFilters =
         !losslessFlag && (enc->cfg.deblock != 0 || enc->cfg.cdef != 0);
@@ -1490,7 +1492,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             coeffsV.data(), eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ,
             writers.data(), cdfs.data(), &naY, &naU, &naV, monochrome,
             enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2, losslessFlag, &rstBase,
-            refsPerTile.data(), chroma444 ? 1 : 0, chroma422 ? 1 : 0);
+            refsPerTile.data(), chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
         if (leaves != leafCount) return false;
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col)
@@ -1540,11 +1542,13 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
 
 // Legacy single-frame session assembly (gop_size == 1): still_picture = 1,
 // one TU = TD + SPS + OBU_FRAME. Byte-identical to the P4-8/P4-3 output.
-bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile) {
+bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile,
+                          int txModeSelect = 0) {
     bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
+    frame.txModeSelect = txModeSelect;  // P3-9a: 8-bit generic keyframe grid
     // P5-3b: route the deblock-picked levels to the frame header so the
     // declared loop-filter params match the applied filter.
     if (enc->deblocked) {
@@ -1587,11 +1591,13 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
 // one TU = TD + SPS + OBU_FRAME (assembleFrameTilesTu has the same TD + SPS +
 // OBU_FRAME shape as assembleStream's single-frame path).
 bool assembleLegacyTiles(Av1GpuEnc* enc, int monochrome,
-                         const std::vector<std::vector<std::uint8_t>>& tiles) {
+                         const std::vector<std::vector<std::uint8_t>>& tiles,
+                         int txModeSelect = 0) {
     bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
+    frame.txModeSelect = txModeSelect;  // P3-9a: 8-bit generic keyframe grid
     if (enc->deblocked) {
         frame.loopFilterLevel[0] = enc->deblockLevels[0];
         frame.loopFilterLevel[1] = enc->deblockLevels[1];
@@ -2185,16 +2191,21 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         return AV1_GPU_ENC_ERR_UNSUPPORTED;
     }
     const int monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0;
+    // P3-9a: the 8-bit generic keyframe grid codes TX_MODE_SELECT (per-leaf
+    // tx_size depth symbols); the pinned 64x64 legacy walk and the HBD grid
+    // keep TX_MODE_LARGEST (byte-identical, no tx_size symbols).
+    const int kfTxSelect = (!hbd10 && !pinned) ? 1 : 0;
     if (allIntraMulti) {
-        if (!emitAllIntraFrame(enc, monochrome, tiles, pts)) {
+        if (!emitAllIntraFrame(enc, monochrome, tiles, pts, kfTxSelect)) {
             setError(enc, "multi-frame all-intra TU assembly failed");
             return AV1_GPU_ENC_ERR_UNSUPPORTED;
         }
         ++enc->framesSent;
         enc->haveFrame = true;
     } else {
-        const bool asmOk = multiTile ? assembleLegacyTiles(enc, monochrome, tiles)
-                                     : assembleLegacySingle(enc, monochrome, tiles[0]);
+        const bool asmOk = multiTile
+                               ? assembleLegacyTiles(enc, monochrome, tiles, kfTxSelect)
+                               : assembleLegacySingle(enc, monochrome, tiles[0], kfTxSelect);
         if (!asmOk) {
             setError(enc, "keyframe assembly failed");
             return AV1_GPU_ENC_ERR_UNSUPPORTED;

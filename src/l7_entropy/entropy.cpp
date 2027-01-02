@@ -707,6 +707,16 @@ static const AomCdfProb inter_ext_tx_cdfs_default[EXT_TX_SETS_INTER][EXT_TX_SIZE
 #include "inter_ext_tx_cdfs_default.inc"
 };
 
+// P3-9a: the transform-size / transform-partition defaults (the same extracts
+// as inter_symbols.cpp; cabac_context_model.c:587-592, :666-671).
+static const AomCdfProb kKfTxfmPartitionCdfDefault[kTxFmPartitionContexts][CDF_SIZE(2)] = {
+#include "txfm_partition_cdfs_default.inc"
+};
+static const AomCdfProb
+    kKfTxSizeCdfDefault[kMaxTxCats][kTxSizeContexts][CDF_SIZE(kMaxTxDepth + 1)] = {
+#include "tx_size_cdfs_default.inc"
+};
+
 // SYM1: palette + seg default CDF tables (cabac_context_model.c:477-:509,
 // :511-:586, :652-:664; mechanical extracts, no hand-transcribed values).
 static const AomCdfProb palette_y_size_cdfs_default[PALATTE_BSIZE_CTXS][CDF_SIZE(PALETTE_SIZES)] = {
@@ -944,6 +954,11 @@ void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx) {
     memcpy(fc->delta_lf_multi_cdf, delta_lf_multi_cdfs_default,
            sizeof(fc->delta_lf_multi_cdf));
     memcpy(fc->delta_lf_cdf, delta_lf_cdfs_default, sizeof(fc->delta_lf_cdf));
+    // P3-9a: transform-size / transform-partition families (COPY_CDF
+    // cabac_context_model.c:750,786); identical rows to the inter surface.
+    memcpy(fc->txfm_partition_cdf, kKfTxfmPartitionCdfDefault,
+           sizeof(fc->txfm_partition_cdf));
+    memcpy(fc->tx_size_cdf, kKfTxSizeCdfDefault, sizeof(fc->tx_size_cdf));
 }
 
 namespace {
@@ -1027,6 +1042,14 @@ void resetEcFrameContextCounters(EcFrameContext* fc) {
     resetCdfRows(fc->skip_cdfs, 2);
     resetCdfRows(fc->intra_ext_tx_cdf, TX_TYPES);
     resetCdfRows(fc->inter_ext_tx_cdf, TX_TYPES);
+    // P3-9a: RESET_CDF_COUNTER(txfm_partition_cdf, 2) and the tx_size_cdf
+    // counter positions (cabac_context_model.c:2033-2036): row 0 carries
+    // MAX_TX_DEPTH symbols, rows 1..3 carry MAX_TX_DEPTH + 1.
+    resetCdfRows(fc->txfm_partition_cdf, 2);
+    for (int d = 0; d < kTxSizeContexts; ++d) {
+        fc->tx_size_cdf[0][d][kMaxTxDepth] = 0;
+        for (int c = 1; c < kMaxTxCats; ++c) fc->tx_size_cdf[c][d][kMaxTxDepth + 1] = 0;
+    }
 }
 
 int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b) {
@@ -1065,7 +1088,91 @@ int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b) {
            memcmp(a->seg.tree_cdf, b->seg.tree_cdf, sizeof(a->seg.tree_cdf)) == 0 &&
            memcmp(a->seg.pred_cdf, b->seg.pred_cdf, sizeof(a->seg.pred_cdf)) == 0 &&
            memcmp(a->seg.spatial_pred_seg_cdf, b->seg.spatial_pred_seg_cdf,
-                  sizeof(a->seg.spatial_pred_seg_cdf)) == 0;
+                  sizeof(a->seg.spatial_pred_seg_cdf)) == 0 &&
+           memcmp(a->txfm_partition_cdf, b->txfm_partition_cdf,
+                  sizeof(a->txfm_partition_cdf)) == 0 &&
+           memcmp(a->tx_size_cdf, b->tx_size_cdf, sizeof(a->tx_size_cdf)) == 0;
+}
+
+namespace {
+// P3-9a: the reference block-to-transform helpers for the tx_size symbol
+// (common_utils.c:73-88, :214-237; inter_prediction.h:289-310;
+// entropy_coding.c:4575-4583). Local to this TU as in inter_symbols.cpp.
+const TxSize kKfSubTxSizeMap[TX_SIZES_ALL] = {
+    TX_4X4,   TX_4X4,   TX_8X8,   TX_16X16, TX_32X32, TX_4X4,   TX_4X4,
+    TX_8X8,   TX_8X8,   TX_16X16, TX_16X16, TX_32X32, TX_32X32, TX_4X8,
+    TX_8X4,   TX_8X16,  TX_16X8,  TX_16X32, TX_32X16,
+};
+int kfBsizeToTxSizeCat(BlockSize bsize) {
+    TxSize tx_size = txDepthToTxSize[0][bsize];
+    int depth = 0;
+    while (tx_size != TX_4X4) {
+        depth++;
+        tx_size = kKfSubTxSizeMap[tx_size];
+    }
+    return depth - 1;
+}
+int kfBsizeToMaxDepth(BlockSize bsize) {
+    TxSize tx_size = txDepthToTxSize[0][bsize];
+    int depth = 0;
+    while (depth < kMaxTxDepth && tx_size != TX_4X4) {
+        depth++;
+        tx_size = kKfSubTxSizeMap[tx_size];
+    }
+    return depth;
+}
+int kfTxSizeToDepth(TxSize tx_size, BlockSize bsize) {
+    TxSize ctx_size = txDepthToTxSize[0][bsize];
+    int depth = 0;
+    while (tx_size != ctx_size) {
+        depth++;
+        ctx_size = kKfSubTxSizeMap[ctx_size];
+    }
+    return depth;
+}
+}  // namespace
+
+int kfTxSizeContext(const std::uint8_t* above, const std::uint8_t* left, int hasAbove,
+                    int hasLeft, BlockSize bsize) {
+    const TxSize max_tx_size = txDepthToTxSize[0][bsize];
+    const int max_tx_wide = txSizeWide[max_tx_size];
+    const int max_tx_high = txSizeHigh[max_tx_size];
+    const int a = above[0] >= max_tx_wide;
+    const int l = left[0] >= max_tx_high;
+    if (hasAbove && hasLeft) return a + l;
+    if (hasAbove) return a;
+    if (hasLeft) return l;
+    return 0;
+}
+
+void setKfTxfmCtxs(TxSize tx_size, int n8w, int n8h, std::uint8_t* above, std::uint8_t* left) {
+    const int bw = txSizeWide[tx_size];
+    const int bh = txSizeHigh[tx_size];
+    for (int i = 0; i < n8w; ++i) above[i] = static_cast<std::uint8_t>(bw);
+    for (int i = 0; i < n8h; ++i) left[i] = static_cast<std::uint8_t>(bh);
+}
+
+void writeKfTxSize(AomWriter* w, EcFrameContext* fc, BlockSize bsize, TxSize tx_size,
+                   int txCtx) {
+    if (bsize <= BLOCK_4X4) return;  // block_signals_txsize
+    const int depth = kfTxSizeToDepth(tx_size, bsize);
+    const int max_depths = kfBsizeToMaxDepth(bsize);
+    const int tx_size_cat = kfBsizeToTxSizeCat(bsize);
+    odEcWriteSymbol(w, depth, fc->tx_size_cdf[tx_size_cat][txCtx], max_depths + 1);
+}
+
+TxSize readKfTxSize(AomReader* r, EcFrameContext* fc, BlockSize bsize, int txCtx,
+                    int* depthOut) {
+    if (bsize <= BLOCK_4X4) {
+        if (depthOut) *depthOut = 0;
+        return TX_4X4;
+    }
+    const int max_depths = kfBsizeToMaxDepth(bsize);
+    const int tx_size_cat = kfBsizeToTxSizeCat(bsize);
+    int depth = odEcReadSymbol(r, fc->tx_size_cdf[tx_size_cat][txCtx], max_depths + 1);
+    if (depth < 0 || depth > max_depths) depth = 0;
+    if (depthOut) *depthOut = depth;
+    return txDepthToTxSize[depth][bsize];
 }
 
 // svt_aom_get_kf_y_mode_ctx (entropy_coding.c:1004-1021), flattened

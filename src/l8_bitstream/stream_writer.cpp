@@ -425,9 +425,12 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     fh.is_motion_mode_switchable = inter ? (frame.isMotionModeSwitchable ? 1 : 0) : 0;
     fh.use_ref_frame_mvs = 0;
     fh.frame_refs_short_signaling = 0;
-    // P4-3b: tx_mode_select 1 bit (inter only; a keyframe never writes it).
-    fh.tx_mode = (inter && frame.txModeSelect) ? entropy::HD_TX_MODE_SELECT
-                                               : entropy::HD_TX_MODE_LARGEST;
+    // P4-3b / P3-9a: tx_mode_select 1 bit for every non-lossless frame
+    // (header_symbols.cpp:1535-1539 writes it whenever coded_lossless is 0;
+    // the keyframe 8-bit grid now uses TX_MODE_SELECT). Lossless frames skip
+    // the bit, so tx_mode is irrelevant there.
+    fh.tx_mode = frame.txModeSelect ? entropy::HD_TX_MODE_SELECT
+                                    : entropy::HD_TX_MODE_LARGEST;
     fh.reference_mode = inter ? frame.referenceMode : 0;
     fh.skip_mode_params.skip_mode_allowed = 0;
     fh.skip_mode_params.skip_mode_flag = 0;
