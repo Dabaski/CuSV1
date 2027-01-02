@@ -4215,8 +4215,16 @@ KeyframeChromaChoiceT<DB> chooseKeyframeChroma420(const KeyframeGridCtx& g, int 
             keyframeGridTopRightPx(px, py, lumaB, g.tileX0, g.tileY0, g.tileX1, g.tileY1) > 0;
         const bool haveBL =
             keyframeGridBottomLeftPx(px, py, lumaB, g.tileX0, g.tileY0, g.tileX1, g.tileY1) > 0;
-        nTR = haveTR ? DB : 0;
-        nBL = haveBL ? DB : 0;
+        // P3-8o: the reference limits the top-right and bottom-left chroma
+        // reference counts to the frame edge: n_topright_px = clamp(xr, 0,
+        // txwpx), n_bottomleft_px = clamp(yd, 0, txhpx) with
+        // xr = cw - (uvX + DB) and yd = ch - (uvY + DB) (reconintra.c:1739-1754,
+        // :1804-1820). The luma availability table can say have_tr/have_bl
+        // while a partial right/bottom superblock column has fewer than DB
+        // chroma pixels left (for example 88x72 or 72x88); P3-8i..P3-8l passed
+        // DB and read zero plane padding.
+        nTR = haveTR ? ((g.cw - (uvX + DB)) < DB ? (g.cw - (uvX + DB)) : DB) : 0;
+        nBL = haveBL ? ((g.ch - (uvY + DB)) < DB ? (g.ch - (uvY + DB)) : DB) : 0;
     }
     const int nTop = hasTop ? chromaVisW : 0;
     const int nLeft = hasLeft ? chromaVisH : 0;

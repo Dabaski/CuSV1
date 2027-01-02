@@ -582,9 +582,14 @@ ChromaTarget420 chromaTarget420(int W, int H, int px, int py, int uvMode, int an
         }
     }
     const int nTop = hasTop ? db : 0;
-    const int nTR = haveTR ? db : 0;
+    // P3-8o fix-forward: the reference clamps the top-right and bottom-left
+    // chroma reference counts to the frame edge (n_topright_px = clamp(xr, 0,
+    // txwpx), n_bottomleft_px = clamp(yd, 0, txhpx), reconintra.c:1739-1754,
+    // :1804-1820), so a partial right/bottom superblock column yields fewer
+    // than db reference pixels.
+    const int nTR = haveTR ? ((cw - (uvX + db)) < db ? (cw - (uvX + db)) : db) : 0;
     const int nLeft = hasLeft ? db : 0;
-    const int nBL = haveBL ? db : 0;
+    const int nBL = haveBL ? ((ch - (uvY + db)) < db ? (ch - (uvY + db)) : db) : 0;
     std::uint8_t above[2][64] = {}, left[2][64] = {}, al[2] = {}, pred[2][1024] = {};
     for (int comp = 0; comp < 2; ++comp) {
         const std::vector<std::uint8_t>& rc = comp ? o0.reconV : o0.reconU;
@@ -1775,4 +1780,88 @@ TEST_CASE("P3-8l: 64x64 leaf never selects CFL even for a CFL-like chroma target
     CHECK(uvModes[target] != static_cast<int>(entropy::UV_CFL_PRED));
     CHECK(cflSigns[target] == -1);
     CHECK(cflIdx[target] == -1);
+}
+
+TEST_CASE("P3-8o: 8-bit 88x72 16x16 leaf chroma search clamps top-right pixels to the frame edge") {
+    // 88x72 4:2:0: leaf 4 at (64,16) is a 16x16 leaf with an 8x8 chroma block
+    // at (32,8). Its above-right reference row starts at chroma (40,7): only
+    // four top-right chroma pixels exist before the frame's right edge
+    // (cw = 44), while the luma availability table says have_tr = 1. The
+    // reference clamps n_topright_px to xr = cw - (uvX + 8) = 4
+    // (reconintra.c:1739-1754, :1804-1820). The target block is the D45_PRED
+    // predictor (angle 0) of the reconstructed edges, which consumes the
+    // top-right pixels. Before P3-8o the 8-bit search passed 8 top-right
+    // pixels to the predictor, so the extra four read zero plane padding and
+    // the recon disagreed with libdav1d/libaom on 8-bit 88x72.
+    const int W = 88, H = 72, px = 64, py = 16;
+    int lumaB = 0;
+    const int target = leafIndexAt420(W, H, px, py, &lumaB);
+    REQUIRE(lumaB == 16);
+    REQUIRE(target == 4);
+    const int cw = W / 2;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_D45_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    REQUIRE(o.tileSize > 0);
+    REQUIRE(o.leafCount == 24);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 24);
+    REQUIRE(uvAngles.size() == 24);
+    CAPTURE(uvModes[target]);
+    CAPTURE(uvAngles[target]);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_D45_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 8; ++rr)
+        for (int cc = 0; cc < 8; ++cc) {
+            const std::size_t i = (std::size_t)(8 + rr) * cw + 32 + cc;
+            diff += (o.reconU[i] != c.u[i]) ? 1 : 0;
+            diff += (o.reconV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8o: 8-bit 72x88 16x16 leaf chroma search clamps bottom-left pixels to the frame edge") {
+    // 72x88 4:2:0: leaf 15 at (32,64) is a 16x16 leaf with an 8x8 chroma block
+    // at (16,32). Its below-left reference column starts at chroma (15,40):
+    // only four bottom-left chroma pixels exist before the frame's bottom edge
+    // (ch = 44), while the luma availability table says have_bl = 1. The
+    // reference clamps n_bottomleft_px to yd = ch - (uvY + 8) = 4
+    // (reconintra.c:1739-1754, :1804-1820). Only p_angle > 180 consumes the
+    // bottom-left pixels (intra.cpp needBottom), so the target block is the
+    // UV_D203_PRED predictor (angle 0) of the reconstructed edges. Before
+    // P3-8o the 8-bit search passed 8 bottom-left pixels, so the extra four
+    // read zero plane padding.
+    const int W = 72, H = 88, px = 32, py = 64;
+    int lumaB = 0;
+    const int target = leafIndexAt420(W, H, px, py, &lumaB);
+    REQUIRE(lumaB == 16);
+    REQUIRE(target == 15);
+    const int cw = W / 2;
+    const ChromaTarget420 c =
+        chromaTarget420(W, H, px, py, static_cast<int>(intra::UV_D203_PRED), 0);
+    WalkOut o = runWalk(W, H, false, nullptr, &c.u, &c.v);
+    REQUIRE(o.tileSize > 0);
+    REQUIRE(o.leafCount == 24);
+    std::vector<int> uvModes, uvAngles;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, &uvModes, &uvAngles);
+    REQUIRE(uvModes.size() == 24);
+    REQUIRE(uvAngles.size() == 24);
+    CAPTURE(uvModes[target]);
+    CAPTURE(uvAngles[target]);
+    CHECK(uvModes[target] == static_cast<int>(entropy::UV_D203_PRED));
+    CHECK(uvAngles[target] == 0);
+    CHECK(o.eobsU[target] == 0);
+    CHECK(o.eobsV[target] == 0);
+    int diff = 0;
+    for (int rr = 0; rr < 8; ++rr)
+        for (int cc = 0; cc < 8; ++cc) {
+            const std::size_t i = (std::size_t)(32 + rr) * cw + 16 + cc;
+            diff += (o.reconU[i] != c.u[i]) ? 1 : 0;
+            diff += (o.reconV[i] != c.v[i]) ? 1 : 0;
+        }
+    CHECK(diff == 0);
 }
