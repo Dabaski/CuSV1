@@ -1204,6 +1204,45 @@ TEST_CASE("P3-8 cfl_ac replay: 4:2:0 subsample + subtract average") {
     }
 }
 
+TEST_CASE("P3-8y mapped cfl_luma_subsampling_422: horizontal pair average at Q3") {
+    // Mapped extension for 4:2:2 chroma (ss_x = 1, ss_y = 0): each chroma
+    // sample is the average of its two horizontal luma samples at Q3, i.e.
+    // (a + b) << 2. The 16x16 luma leaf produces an 8x16 chroma AC buffer and
+    // the 8x8 leaf a 4x8 one; samples outside the written region stay
+    // untouched.
+    std::uint8_t luma[16 * 16];
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c)
+            luma[r * 16 + c] = static_cast<std::uint8_t>((r * 13 + c * 7 + 5) & 0xFF);
+    std::int16_t buf[1024];
+    std::memset(buf, 0x5A, sizeof(buf));
+    pipeline::mdc::cflLumaSubsampling422Lbd(luma, 16, buf, 8, 16);
+    int bad = 0;
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 8; ++c) {
+            const int want = (luma[r * 16 + 2 * c] + luma[r * 16 + 2 * c + 1]) << 2;
+            bad += (buf[r * 32 + c] != want) ? 1 : 0;
+        }
+    CHECK(bad == 0);
+    CHECK(buf[16 * 32] == 0x5A5A);  // row 16 is outside the 8x16 output
+    CHECK(buf[8] == 0x5A5A);        // column 8 is outside the 8x16 output
+    std::uint8_t luma8[8 * 8];
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+            luma8[r * 8 + c] = static_cast<std::uint8_t>((r * 11 + c * 5 + 3) & 0xFF);
+    std::memset(buf, 0x5A, sizeof(buf));
+    pipeline::mdc::cflLumaSubsampling422Lbd(luma8, 8, buf, 4, 8);
+    int bad8 = 0;
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 4; ++c) {
+            const int want = (luma8[r * 8 + 2 * c] + luma8[r * 8 + 2 * c + 1]) << 2;
+            bad8 += (buf[r * 32 + c] != want) ? 1 : 0;
+        }
+    CHECK(bad8 == 0);
+    CHECK(buf[8 * 32] == 0x5A5A);  // row 8 is outside the 4x8 output
+    CHECK(buf[4] == 0x5A5A);       // column 4 is outside the 4x8 output
+}
+
 TEST_CASE("P3-8 cfl_ac_comp replay: compute_cfl_ac_components over the recon fixture") {
     const auto& rows = gRows.byTag["cfl_ac_comp"];
     REQUIRE(rows.size() == 7);

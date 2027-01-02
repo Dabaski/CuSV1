@@ -149,6 +149,21 @@ void cflLuma444Hbd(const std::uint16_t* input, std::int32_t input_stride, std::i
     }
 }
 
+// P3-8y: mapped 4:2:2 CFL AC input. Horizontal-only subsampling (ss_x = 1,
+// ss_y = 0): each chroma sample is the average of its horizontal luma pair at
+// Q3 ((a + b) << 2). Same mapped-extension status as the 4:4:4 AC input above
+// (the pinned reference only carries 4:2:0 subsampling).
+void cflLumaSubsampling422Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            output_q3[i] = static_cast<std::int16_t>((input[2 * i] + input[2 * i + 1]) << 2);
+        }
+        input += input_stride;
+        output_q3 += kCflBufLine;
+    }
+}
+
 void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
                      std::int32_t round_offset, std::int32_t num_pel_log2) {
     std::int32_t sum_q3 = 0;

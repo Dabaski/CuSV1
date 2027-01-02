@@ -72,6 +72,14 @@ void cflLuma444Lbd(const std::uint8_t* input, std::int32_t input_stride, std::in
 void cflLuma444Hbd(const std::uint16_t* input, std::int32_t input_stride, std::int16_t* output_q3,
                    std::int32_t width, std::int32_t height);
 
+// P3-8y: mapped 4:2:2 CFL AC input. The pinned SVT reference only carries the
+// 4:2:0 luma subsampling; at 4:2:2 (ss_x = 1, ss_y = 0) the chroma block is
+// half the luma width and the full luma height, so each chroma sample is the
+// average of its two horizontal luma samples at Q3 ((a + b) << 2) and
+// subtractAverage then removes the block average over the CW x CH block.
+void cflLumaSubsampling422Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height);
+
 // svt_subtract_average_c (intra_prediction.c:451-477).
 void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
                      std::int32_t round_offset, std::int32_t num_pel_log2);
