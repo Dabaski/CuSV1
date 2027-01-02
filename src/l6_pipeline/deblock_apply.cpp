@@ -26,7 +26,9 @@ namespace pipeline {
 // l14 BlockSize order (definitions.h:883-905): BLOCK_8X8=3, BLOCK_16X16=6,
 // BLOCK_32X32=9, BLOCK_64X64=12.
 static void keyframeTreeWalk(int width, int height, int miCols, int miRows, std::vector<int>& out,
-                             int px, int py, int size) {
+                             int px, int py, int size, const int* leafTxDepth = nullptr,
+                             int leafTxCount = 0, int* leafCounter = nullptr,
+                             std::vector<int>* txOut = nullptr) {
     if (px >= width || py >= height) return;  // the node's own walk guard
     // The walk's leaf rule (encodeKeyframeGridNode, pipeline.cpp:3083-3090):
     // hasRows = (py + half) < H, hasCols = (px + half) < W with half = size/2;
@@ -41,16 +43,28 @@ static void keyframeTreeWalk(int width, int height, int miCols, int miRows, std:
                       size == 8;
     if (leaf) {
         const int bs = (size == 64) ? 12 : (size == 32) ? 9 : (size == 16) ? 6 : 3;
+        int depth = 0;
+        if (leafTxDepth != nullptr && leafCounter != nullptr) {
+            const int idx = (*leafCounter)++;
+            depth = (idx < leafTxCount) ? leafTxDepth[idx] : 0;
+        }
         const int mr1 = (py + size) / 4, mc1 = (px + size) / 4;
         for (int mr = py / 4; mr < mr1 && mr < miRows; ++mr)
-            for (int mc = px / 4; mc < mc1 && mc < miCols; ++mc)
+            for (int mc = px / 4; mc < mc1 && mc < miCols; ++mc) {
                 out[static_cast<std::size_t>(mr) * miCols + mc] = bs;
+                if (txOut != nullptr)
+                    (*txOut)[static_cast<std::size_t>(mr) * miCols + mc] = depth;
+            }
         return;
     }
-    keyframeTreeWalk(width, height, miCols, miRows, out, px, py, half);
-    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py, half);
-    keyframeTreeWalk(width, height, miCols, miRows, out, px, py + half, half);
-    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py + half, half);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px, py, half, leafTxDepth,
+                     leafTxCount, leafCounter, txOut);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py, half, leafTxDepth,
+                     leafTxCount, leafCounter, txOut);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px, py + half, half, leafTxDepth,
+                     leafTxCount, leafCounter, txOut);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py + half, half, leafTxDepth,
+                     leafTxCount, leafCounter, txOut);
 }
 
 void keyframeTreeMiBsize(int width, int height, std::vector<int>& out) {
@@ -68,7 +82,8 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
                           std::int32_t levelsOut[4],
                           const l10_filters::deblock::DlfWalls* meSkipWalls,
                           const DeblockBlockInfo* blocks, int blockCols, int blockRows,
-                          int chroma444, int chroma422) {
+                          int chroma444, int chroma422, const int* leafTxDepth,
+                          int leafTxCount) {
     if (y == nullptr || u == nullptr || v == nullptr || levelsOut == nullptr) return false;
     if (width <= 0 || height <= 0 || (width & 3) || (height & 3)) return false;
     const int cw = chroma444 ? width : width / 2;
@@ -112,12 +127,26 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     const std::size_t cellCount = static_cast<std::size_t>(miCols) * miRows;
     std::vector<int> bsize;
     keyframeTreeMiBsize(width, height, bsize);
+    // P3-9b: per-MI chosen luma tx depth from the keyframe walk's per-leaf
+    // depths (keyframeGridLeafCount entries in tree order).
+    std::vector<int> miTxDepth;
+    if (leafTxDepth != nullptr) {
+        if (leafTxCount <= 0) return false;
+        miTxDepth.assign(cellCount, 0);
+        int counter = 0;
+        const int sbCols = (width + 63) / 64, sbRows = (height + 63) / 64;
+        for (int r = 0; r < sbRows; ++r)
+            for (int c = 0; c < sbCols; ++c)
+                keyframeTreeWalk(width, height, miCols, miRows, bsize, c * 64, r * 64, 64,
+                                 leafTxDepth, leafTxCount, &counter, &miTxDepth);
+        if (counter != leafTxCount) return false;
+    }
     std::vector<l10_filters::deblock::DeblockMi> cells(cellCount);
     for (std::size_t i = 0; i < cellCount; ++i) {
         cells[i].bsize = bsize[i];
         cells[i].mode = 0;  // DC_PRED
         cells[i].refFrame0 = 0;
-        cells[i].txDepth = 0;
+        cells[i].txDepth = miTxDepth.empty() ? 0 : miTxDepth[i];
         cells[i].segmentId = 0;
         cells[i].skip = false;
     }

@@ -51,6 +51,8 @@ struct WalkOut {
     std::uint32_t tileSize = 0;
     std::vector<std::int32_t> coeffsY, coeffsU, coeffsV;
     std::vector<std::uint16_t> eobsY, eobsU, eobsV;
+    // P3-9b: optional per-TU luma eobs (16 slots per leaf; leafCount * 16).
+    std::vector<std::uint16_t> tuEobsY;
     std::vector<std::uint8_t> reconY, reconU, reconV;
     entropy::EcFrameContext fc{};
 };
@@ -60,7 +62,7 @@ WalkOut runWalk(int W, int H, bool monochrome,
                 const std::vector<std::uint8_t>* uOverride = nullptr,
                 const std::vector<std::uint8_t>* vOverride = nullptr,
                 bool chroma444 = false, bool chroma422 = false,
-                bool txModeSelect = false) {
+                bool txModeSelect = false, bool txDepthSearch = false) {
     WalkOut o;
     o.W = W;
     o.H = H;
@@ -83,7 +85,11 @@ WalkOut runWalk(int W, int H, bool monochrome,
                 sV.at(x, y) = vOverride ? (*vOverride)[i] : srcV(x, y);
             }
     }
-    o.coeffsY.assign((std::size_t)leafCount * 1024, 0);
+    // P3-9b: luma coefficient storage is 4096 int32 per leaf (one compacted
+    // 1024-slot TX_64X64, or 4 x 1024 TX_32X32, or 16 x 256 TX_16X16 TUs in
+    // raster order at tu * (TU size squared)).
+    o.coeffsY.assign((std::size_t)leafCount * 4096, 0);
+    o.tuEobsY.assign((std::size_t)leafCount * 16, 0);
     const std::size_t chromaSlots = chroma444 ? 4u : (chroma422 ? 2u : 1u);
     o.coeffsU.assign((std::size_t)leafCount * 1024 * chromaSlots, 0);
     o.coeffsV.assign((std::size_t)leafCount * 1024 * chromaSlots, 0);
@@ -103,7 +109,8 @@ WalkOut runWalk(int W, int H, bool monochrome,
                                        o.eobsU.data(), o.eobsV.data(), kQ, &w, &fc, &naY, &naU,
                                        &naV, monochrome ? 1 : 0, 0, nullptr,
                                        chroma444 ? 1 : 0, chroma422 ? 1 : 0,
-                                       txModeSelect ? 1 : 0);
+                                       txModeSelect ? 1 : 0, txDepthSearch ? 1 : 0,
+                                       o.tuEobsY.data());
     o.tileSize = w.pos;
     o.fc = fc;
     o.tile.resize(o.tileSize);
@@ -256,12 +263,14 @@ struct ReadCtx {
         // P3-9a: TX_MODE_SELECT luma tx_size depth symbol, after the mode info
         // and before the luma coefficients. The transform context arrays store
         // the TU dimensions in pixels and start at 0xFF (unavailable).
+        int lumaTxDepth = 0;
         if (txModeSelect) {
             const int txCtx = entropy::kfTxSizeContext(
                 txfmAbove + miCol, txfmLeft + miRow, hasTop ? 1 : 0, hasLeft ? 1 : 0, bs);
             int depth = 0;
             const entropy::TxSize ts =
                 entropy::readKfTxSize(&r, &fcR, bs, txCtx, &depth);
+            lumaTxDepth = depth;
             if (yTxDepths) yTxDepths->push_back(depth);
             const int n8 = b / 4;
             entropy::setKfTxfmCtxs(ts, n8, n8, txfmAbove + miCol, txfmLeft + miRow);
@@ -271,33 +280,76 @@ struct ReadCtx {
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
                 : mode;
         // ---- luma chain ----
-        std::int32_t rl[1024] = {0};
-        entropy::TxType txRead = entropy::DCT_DCT;
-        const int leob =
-            (b == 64)
-                ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32, entropy::TX_64X64,
-                                           entropy::BLOCK_64X64, miRow, miCol, 1,
-                                           static_cast<entropy::PredictionMode>(intraDir),
-                                           entropy::COMPONENT_LUMA, kQ,
-                                           &txRead, 0, lumaMiCols, lumaMiRows)
-                : (b == 16)
-                      ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
-                                                 entropy::BLOCK_16X16, miRow, miCol, 1,
-                                                 static_cast<entropy::PredictionMode>(intraDir),
-                                                 entropy::COMPONENT_LUMA, kQ,
-                                                 &txRead, 0, lumaMiCols, lumaMiRows)
-                      : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan8, entropy::TX_8X8,
-                                                 entropy::BLOCK_8X8, miRow, miCol, 1,
-                                                 static_cast<entropy::PredictionMode>(intraDir),
-                                                 entropy::COMPONENT_LUMA, kQ,
-                                                 &txRead, 0, lumaMiCols, lumaMiRows);
-        CHECK(leob == (int)o.eobsY[idx]);
-        if (yTypes) yTypes->push_back(txRead);
-        if (leob > 0) ++anyLumaEob;
-        {
+        if (b == 64 && lumaTxDepth > 0) {
+            // P3-9b: TX_MODE_SELECT depth 1 (four TX_32X32 TUs) or depth 2
+            // (sixteen TX_16X16 TUs with intra TXT), raster order. Per-TU eobs
+            // are in tuEobsY; the leaf's eobsY entry is the last TU's eob.
+            const int T = (lumaTxDepth == 1) ? 32 : 16;
+            const int nT = 64 / T;
+            const int per = T * T;
+            const entropy::TxSize txs =
+                (lumaTxDepth == 1) ? entropy::TX_32X32 : entropy::TX_16X16;
+            const std::int16_t* scan = (lumaTxDepth == 1) ? lscan32 : lscan16;
+            int lastEob = 0;
+            int tu = 0;
+            for (int ty = 0; ty < 64; ty += T)
+                for (int tx = 0; tx < 64; tx += T, ++tu) {
+                    std::int32_t rl[1024] = {0};
+                    entropy::TxType txRead = entropy::DCT_DCT;
+                    const int leob = entropy::readBlockCoeffs(
+                        &r, &fcR, &naY, rl, scan, txs, entropy::BLOCK_64X64,
+                        miRow + ty / 4, miCol + tx / 4, 1,
+                        static_cast<entropy::PredictionMode>(intraDir),
+                        entropy::COMPONENT_LUMA, kQ, &txRead, 0, lumaMiCols,
+                        lumaMiRows);
+                    const int wantEob = (int)o.tuEobsY[(std::size_t)idx * 16 + tu];
+                    CAPTURE(ty);
+                    CAPTURE(tx);
+                    CAPTURE(tu);
+                    CHECK(leob == wantEob);
+                    if (lumaTxDepth == 1) CHECK(txRead == entropy::DCT_DCT);
+                    int bad = 0;
+                    for (int i = 0; i < per; ++i)
+                        bad += (rl[i] != o.coeffsY[(std::size_t)idx * 4096 +
+                                                   (std::size_t)tu * per + i])
+                                   ? 1
+                                   : 0;
+                    CHECK(bad == 0);
+                    if (leob > 0) ++anyLumaEob;
+                    lastEob = leob;
+                }
+            CHECK(tu == nT * nT);
+            CHECK(lastEob == (int)o.eobsY[idx]);
+        } else {
+            std::int32_t rl[1024] = {0};
+            entropy::TxType txRead = entropy::DCT_DCT;
+            const int leob =
+                (b == 64)
+                    ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32,
+                                               entropy::TX_64X64, entropy::BLOCK_64X64,
+                                               miRow, miCol, 1,
+                                               static_cast<entropy::PredictionMode>(intraDir),
+                                               entropy::COMPONENT_LUMA, kQ,
+                                               &txRead, 0, lumaMiCols, lumaMiRows)
+                    : (b == 16)
+                          ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16,
+                                                     entropy::TX_16X16, entropy::BLOCK_16X16,
+                                                     miRow, miCol, 1,
+                                                     static_cast<entropy::PredictionMode>(intraDir),
+                                                     entropy::COMPONENT_LUMA, kQ,
+                                                     &txRead, 0, lumaMiCols, lumaMiRows)
+                          : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan8,
+                                                     entropy::TX_8X8, entropy::BLOCK_8X8,
+                                                     miRow, miCol, 1,
+                                                     static_cast<entropy::PredictionMode>(intraDir),
+                                                     entropy::COMPONENT_LUMA, kQ,
+                                                     &txRead, 0, lumaMiCols, lumaMiRows);
+            CHECK(leob == (int)o.eobsY[idx]);
+            if (yTypes) yTypes->push_back(txRead);
+            if (leob > 0) ++anyLumaEob;
             int bad = 0;
             for (int i = 0; i < 1024; ++i)
-                bad += (rl[i] != o.coeffsY[(std::size_t)idx * 1024 + i]) ? 1 : 0;
+                bad += (rl[i] != o.coeffsY[(std::size_t)idx * 4096 + i]) ? 1 : 0;
             CHECK(bad == 0);
         }
         if (monochrome) return;
@@ -519,7 +571,7 @@ void readBack(const WalkOut& o, bool monochrome,
               std::vector<int>* yCflSigns = nullptr,
               std::vector<int>* yCflIdx = nullptr, bool chroma444 = false,
               bool chroma422 = false, bool txModeSelect = false,
-              std::vector<int>* yTxDepths = nullptr) {
+              std::vector<int>* yTxDepths = nullptr, bool requireLumaEnergy = true) {
     const int W = o.W, H = o.H;
     ReadCtx c(o, monochrome, yTypes, yModes, yAngles, yFi, yUvModes, yUvAngles,
               yCflSigns, yCflIdx, chroma444, chroma422, txModeSelect, yTxDepths);
@@ -550,7 +602,7 @@ void readBack(const WalkOut& o, bool monochrome,
     // symbol-order or context mismatch anywhere in the tile.
     CHECK(entropy::ecFrameCdfsEqual(&o.fc, &c.fcR) == 1);
     // A real residual was coded (not an all-skip/zero stream).
-    CHECK(c.anyLumaEob > 0);
+    if (requireLumaEnergy) CHECK(c.anyLumaEob > 0);
     if (!monochrome && requireChromaEnergy) CHECK(c.chromaEnergy > 0);
     // The read consumed the whole tile (only the arithmetic coder's flush
     // padding may remain: odEcEncDone flushes up to ~40 tail bits).
@@ -3981,5 +4033,151 @@ TEST_CASE("P3-9a: keyframe grid TX_MODE_SELECT depth-0 on mono, 4:4:4 and 4:2:2 
         CHECK(txDepths[1] == 0);
         readBack(base, mono, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true,
                  nullptr, nullptr, c444, c422);
+    }
+}
+
+namespace {
+
+// P3-9b fixture: cell x cell flat luma blocks alternating between a and b.
+std::vector<std::uint8_t> blockCheckerY(int W, int H, int cell, std::uint8_t a = 36,
+                                        std::uint8_t b = 220) {
+    std::vector<std::uint8_t> y((std::size_t)W * H);
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c) {
+            const int bx = c / cell, by = r / cell;
+            y[(std::size_t)r * W + c] = ((bx + by) & 1) ? b : a;
+        }
+    return y;
+}
+
+std::vector<std::uint8_t> flatPlane(int n, std::uint8_t v) {
+    return std::vector<std::uint8_t>((std::size_t)n, v);
+}
+
+}  // namespace
+
+// P3-9b: 64x64 leaf luma transform-depth search. Depth 0 is the whole-block
+// TX_64X64 DCT_DCT; depth 1 splits the luma into 4 raster-order TX_32X32
+// DCT_DCT TUs; depth 2 splits into 16 TX_16X16 TUs with the P3-7a intra TXT
+// search (DTT4_IDTX) per TU. Per-TU intra prediction uses the reconstructed
+// samples of earlier TUs, and each depth pays the tx_size symbol estimate
+// (me.txSizeFacBits[3][ctx][depth]) in its RD cost. The reference's
+// prev_depth_coeff_exit_th = 1 skips deeper depths when the best depth so far
+// has no coefficients, and get_start_end_tx_depth keeps partial edge blocks
+// at depth 0.
+TEST_CASE("P3-9b: keyframe 64x64 leaf TX-depth search selects depth 1 for a 32x32 block checker") {
+    const int W = 128, H = 128;
+    const std::vector<std::uint8_t> y = blockCheckerY(W, H, 32);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    CHECK(o.tile != base.tile);
+    CHECK(o.reconY != base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 4);
+    CAPTURE(depths);
+    int n0 = 0, n1 = 0, n2 = 0;
+    for (int d : depths) {
+        CHECK((d >= 0 && d <= 2));
+        n0 += (d == 0);
+        n1 += (d == 1);
+        n2 += (d == 2);
+    }
+    CHECK(n1 > 0);
+    CHECK(n2 == 0);
+    CHECK(n0 == 0);
+    CHECK(n1 == 4);
+    // The depth-0-only walk (P3-9a emission) reads back with the legacy tree.
+    readBack(base, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true);
+}
+
+TEST_CASE("P3-9b: keyframe 64x64 leaf TX-depth search selects depth 2 for a 16x16 block checker") {
+    const int W = 128, H = 128;
+    const std::vector<std::uint8_t> y = blockCheckerY(W, H, 16);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 4);
+    CAPTURE(depths);
+    int n2 = 0;
+    for (int d : depths) {
+        CHECK((d >= 0 && d <= 2));
+        n2 += (d == 2);
+    }
+    CHECK(n2 > 0);
+    CHECK(n2 == 4);
+}
+
+TEST_CASE("P3-9b: keyframe 64x64 leaf TX-depth search keeps depth 0 on a flat leaf and skips deeper depths") {
+    const int W = 128, H = 64;
+    const std::vector<std::uint8_t> y = flatPlane(W * H, 128);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize == base.tileSize);
+    CHECK(o.tile == base.tile);
+    CHECK(o.reconY == base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths, false);
+    REQUIRE(depths.size() == 2);
+    CHECK(depths[0] == 0);
+    CHECK(depths[1] == 0);
+    for (std::uint16_t e : o.tuEobsY) CHECK(e == 0);
+}
+
+TEST_CASE("P3-9b: partial edge 64x64 leaves keep depth 0 (get_start_end_tx_depth end=0)") {
+    // 176x168: 3x3 SBs. Leaves 0,1,3,4 are full 64x64 blocks; leaves
+    // 2,5,6,7,8 are partial edge blocks (48 or 40 visible pixels), so the
+    // reference restricts them to tx_depth 0 even when depth search is on.
+    const int W = 176, H = 168;
+    WalkOut o = runWalk(W, H, false, nullptr, nullptr, nullptr, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 9);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 9);
+    CAPTURE(depths);
+    for (int i : {2, 5, 6, 7, 8}) CHECK(depths[(std::size_t)i] == 0);
+    for (int i : {0, 1, 3, 4}) CHECK((depths[(std::size_t)i] >= 0 && depths[(std::size_t)i] <= 2));
+}
+
+TEST_CASE("P3-9b: keyframe 64x64 leaf TX-depth search on mono, 4:4:4 and 4:2:2 grids") {
+    struct TxDepthCase {
+        bool mono;
+        bool c444;
+        bool c422;
+    };
+    const TxDepthCase cases[3] = {{true, false, false}, {false, true, false}, {false, false, true}};
+    for (int i = 0; i < 3; ++i) {
+        const bool mono = cases[i].mono, c444 = cases[i].c444, c422 = cases[i].c422;
+        CAPTURE(mono);
+        CAPTURE(c444);
+        CAPTURE(c422);
+        const int W = 128, H = 64;
+        const std::vector<std::uint8_t> y = blockCheckerY(W, H, 16);
+        const int cw = c444 ? W : W / 2;
+        const int ch = (c444 || c422) ? H : H / 2;
+        const std::vector<std::uint8_t> u = flatPlane(cw * ch, 128);
+        WalkOut o = runWalk(W, H, mono, &y, &u, &u, c444, c422, true, true);
+        CHECK(o.tileSize > 0);
+        CHECK(o.leafCount == 2);
+        std::vector<int> depths;
+        readBack(o, mono, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+                 nullptr, nullptr, c444, c422, true, &depths);
+        REQUIRE(depths.size() == 2);
+        CAPTURE(depths);
+        CHECK(depths[0] == 2);
+        CHECK(depths[1] == 2);
     }
 }

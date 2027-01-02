@@ -473,7 +473,11 @@ enc->cfg.max_height : enc->cfg.height, enc->cfg.level);
 // frame) and copy the filtered frame region back into enc->reconY/U/V. The
 // picked {Y0, Y1, U, V} levels are recorded for the assemblers to route to
 // the frame header. Called by the pinned 64x64 and the generic grid walks.
-static bool deblockEncRecon(Av1GpuEnc* enc) {
+// P3-9b: leafTxDepth/leafTxCount carry the keyframe grid walk's chosen luma
+// tx depth per leaf so the deblock walk sees the selected transform depth
+// (nullptr for the pinned 64x64 path and other fixed-depth callers).
+static bool deblockEncRecon(Av1GpuEnc* enc, const int* leafTxDepth = nullptr,
+                            int leafTxCount = 0) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const bool chroma444 = enc->cfg.chroma == AV1_GPU_CHROMA_444;
     const bool chroma422 = enc->cfg.chroma == AV1_GPU_CHROMA_422;
@@ -505,7 +509,7 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
             sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
             sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS, cStrideS,
         enc->cfg.qp, levels, nullptr, nullptr, 0, 0, chroma444 ? 1 : 0,
-        chroma422 ? 1 : 0))
+        chroma422 ? 1 : 0, leafTxDepth, leafTxCount))
         return false;
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -652,12 +656,16 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 srcV.at(col, row) = v[row * vs + col];
             }
     }
-    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
+    // P3-9b: luma coeff storage is 4096 int32 per leaf (depth 0 compacted 1024;
+    // depth 1 four 1024-slot TX_32X32 TUs; depth 2 sixteen 256-slot TX_16X16 TUs).
+    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 4096, 0);
     const std::size_t chromaCoeffs =
         (std::size_t)leafCount * 1024 * (chroma444 ? 4u : (chroma422 ? 2u : 1u));
     std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
     std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
+    // P3-9b: per-leaf chosen luma tx depth (leaf order) for the deblock walk.
+    std::vector<int> leafTxDepth(leafCount, 0);
     // Generous tile buffer (the walk is residual-coded at qindex; W*H*8 + 64K
     // covers the worst measured cell by a wide margin; odEcStopEncode + w.pos
     // bounds the real size).
@@ -691,7 +699,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                                coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                                eobsV.data(), enc->effQ, &w1, &fc, &naY, &naU, &naV,
                                                monochrome, lossless, nullptr, chroma444 ? 1 : 0,
-                                               chroma422 ? 1 : 0, 1);
+                                               chroma422 ? 1 : 0, 1, 1, nullptr, leafTxDepth.data());
         }
         // The recon into the session buffers, then deblock + CDEF (reference
         // order), exactly as the baseline path does.
@@ -706,7 +714,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
                 enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
             }
-        if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+        if (enc->cfg.deblock && !deblockEncRecon(enc, leafTxDepth.data(), leafCount)) return false;
         // Snapshot the deblocked recon (before CDEF) so the restoration drive
         // can save internal boundaries from the deblocked context, matching
         // the reference (dlf_process.c:134 saves BEFORE cdef_process.c runs).
@@ -815,7 +823,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                            coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                            eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                            monochrome, lossless, &rst, chroma444 ? 1 : 0,
-                                           chroma422 ? 1 : 0, 1);
+                                           chroma422 ? 1 : 0, 1, 1, nullptr, leafTxDepth.data());
         if (w.pos == 0 || w.pos > tile.size()) return false;
         tile.resize((std::size_t)w.pos);
         *tileOut = std::move(tile);
@@ -841,7 +849,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                        monochrome, lossless, nullptr,
-                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
+                                       chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1, 1, nullptr, leafTxDepth.data());
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -860,7 +868,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     }
     // P5-3b: deblock the generic-grid recon when requested (the uniform
     // 64x64 NONE-leaf grid holds for every multiple-of-64 geometry).
-    if (!lossless && enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+    if (!lossless && enc->cfg.deblock && !deblockEncRecon(enc, leafTxDepth.data(), leafCount)) return false;
     if (!lossless && enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
     return true;
 }
@@ -1343,12 +1351,16 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
                 srcV.at(col, row) = v[row * vs + col];
             }
     }
-    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
+    // P3-9b: luma coeff storage is 4096 int32 per leaf (depth 0 compacted 1024;
+    // depth 1 four 1024-slot TX_32X32 TUs; depth 2 sixteen 256-slot TX_16X16 TUs).
+    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 4096, 0);
     const std::size_t chromaCoeffs =
         (std::size_t)leafCount * 1024 * (chroma444 ? 4u : (chroma422 ? 2u : 1u));
     std::vector<std::int32_t> coeffsU(chromaCoeffs, 0);
     std::vector<std::int32_t> coeffsV(chromaCoeffs, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
+    // P3-9b: per-leaf chosen luma tx depth (leaf order) for the deblock walk.
+    std::vector<int> leafTxDepth(leafCount, 0);
     // Per-tile arithmetic-coder buffers: worst case 4 bytes/pixel for the
     // tile plus slack (tile pixels <= W*H/4 for >=4 tiles; a 2-tile split has
     // at most W*H/2, so W*H*8 + 64K per tile is a generous bound measured on
@@ -1373,7 +1385,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
         eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2,
-        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
+        losslessFlag, nullptr, nullptr, chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1, 1, nullptr, leafTxDepth.data());
     if (leaves != leafCount) return false;
     const bool preRestorationFilters =
         !losslessFlag && (enc->cfg.deblock != 0 || enc->cfg.cdef != 0);
@@ -1390,7 +1402,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
                 enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
                 enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
             }
-        if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+        if (enc->cfg.deblock && !deblockEncRecon(enc, leafTxDepth.data(), leafCount)) return false;
         if (enc->cfg.cdef) {
             preFilteredY = enc->reconY;
             preFilteredU = enc->reconU;
@@ -1492,7 +1504,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             coeffsV.data(), eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ,
             writers.data(), cdfs.data(), &naY, &naU, &naV, monochrome,
             enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2, losslessFlag, &rstBase,
-            refsPerTile.data(), chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1);
+            refsPerTile.data(), chroma444 ? 1 : 0, chroma422 ? 1 : 0, 1, 1, nullptr, leafTxDepth.data());
         if (leaves != leafCount) return false;
         for (int row = 0; row < H; ++row)
             for (int col = 0; col < W; ++col)
@@ -2191,9 +2203,10 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         return AV1_GPU_ENC_ERR_UNSUPPORTED;
     }
     const int monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0;
-    // P3-9a: the 8-bit generic keyframe grid codes TX_MODE_SELECT (per-leaf
-    // tx_size depth symbols); the pinned 64x64 legacy walk and the HBD grid
-    // keep TX_MODE_LARGEST (byte-identical, no tx_size symbols).
+    // P3-9a/P3-9b: the 8-bit generic keyframe grid codes TX_MODE_SELECT with
+    // the full 64x64-leaf luma transform-depth search (depth 0..2); the pinned
+    // 64x64 legacy walk and the HBD grid keep TX_MODE_LARGEST (byte-identical,
+    // no tx_size symbols).
     const int kfTxSelect = (!hbd10 && !pinned) ? 1 : 0;
     if (allIntraMulti) {
         if (!emitAllIntraFrame(enc, monochrome, tiles, pts, kfTxSelect)) {

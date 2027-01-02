@@ -39,7 +39,8 @@ TEST_CASE("encodeFrameKeyframeGridQ emits loop restoration when the state is act
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) sY.at(x, y) = static_cast<std::uint8_t>((x * 7 + y * 3) & 0xFF);
 
-    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
+    // P3-9b: luma coefficient storage is 4096 int32 per leaf.
+    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 4096, 0);
     std::vector<std::int32_t> coeffsU((std::size_t)leafCount * 1024, 0);
     std::vector<std::int32_t> coeffsV((std::size_t)leafCount * 1024, 0);
     std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);

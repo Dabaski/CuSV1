@@ -2820,6 +2820,14 @@ struct KeyframeGridCtx {
     int txModeSelect = 0;
     std::uint8_t txfmAbove[1024];
     std::uint8_t txfmLeft[1024];
+    // P3-9b: 1 = run the 64x64-leaf luma transform-depth search (requires
+    // txModeSelect; partial edge leaves stay at depth 0). Optional per-TU luma
+    // eob diagnostics: leafCount * 16 entries in leaf order.
+    int txDepthSearch = 0;
+    std::uint16_t* tuEobsY = nullptr;
+    // P3-9b: optional per-leaf chosen luma tx depth (leafCount entries): the
+    // 64x64 leaf search result (0/1/2); 16x16/8x8 leaves stay 0.
+    int* txDepthOut = nullptr;
 };
 
 // P3-9a: emit one keyframe leaf's luma tx_size depth symbol (TX_MODE_SELECT)
@@ -3975,6 +3983,10 @@ struct IntraModeChoice64 {
     std::int32_t qc[1024] = {0};
     std::int32_t dq[1024] = {0};
     std::uint16_t eob = 0;
+    // P3-9b: the chosen candidate's coefficient/tx-type bits and reconstruction
+    // SSE (TX_64X64 DCT_DCT), reused as the depth-0 arm of the tx-depth search.
+    std::uint64_t coeffBits = 0;
+    std::uint64_t sse = 0;
     std::uint8_t pred[4096] = {0};
 };
 
@@ -4112,10 +4124,261 @@ void chooseIntraLumaMode64(const KeyframeGridCtx& g, int px, int py, bool hasTop
                 best.mode = mode;
                 best.angle = delta;
                 best.eob = eob;
+                best.coeffBits = static_cast<std::uint64_t>(tout.y);
+                best.sse = sse;
                 std::memcpy(best.qc, qc, sizeof(best.qc));
                 std::memcpy(best.dq, dq, sizeof(best.dq));
                 std::memcpy(best.pred, pred, sizeof(best.pred));
             }
+        }
+    }
+    *out = best;
+}
+
+// P3-9b: 64x64 leaf luma transform-depth search (TX_MODE_SELECT).
+// Reference shape: perform_tx_partitioning (product_coding_loop.c:5222-5371)
+// for a full 64x64 intra block, start depth 0, end depth 2
+// (get_start_end_tx_depth: partial edge blocks stay at depth 0); depth tables
+// TX_64X64 / four TX_32X32 / sixteen TX_16X16 in raster order (tx_org intra),
+// per-TU intra prediction for depth > 0 (av1_intra_luma_prediction predicts
+// each TU from the reconstructed samples of earlier TUs), per-TU
+// tx_type_search (TX_64X64 and TX_32X32 are DCTONLY under reduced_tx_set = 1,
+// so DCT_DCT only; TX_16X16 uses the P3-7a DTT4_IDTX intra TXT search),
+// spatial SSE << 4 distortion, and the tx_size symbol estimate
+// me.txSizeFacBits[3][ctx][depth] added to the luma coefficient bits before
+// RDCOST. prev_depth_coeff_exit_th = 1 skips deeper depths when the best depth
+// so far has no coefficients. The luma mode/angle is fixed by the caller's
+// depth-0 mode search; strict < keeps the lower depth on ties.
+struct LumaTxChoice64 {
+    int txDepth = 0;  // 0 TX_64X64, 1 four TX_32X32, 2 sixteen TX_16X16
+    int tuCount = 1;
+    int tuSize = 64;
+    transforms::TxType txType[16] = {};
+    // qc: depth 0 = the compacted 1024-slot TX_64X64 token domain; depth 1/2 =
+    // per-TU coefficient arrays in raster order, T*T entries per TU.
+    std::int32_t qc[4096] = {0};
+    // dq: depth 0 = expanded 64x64 dequantized coefficients; depth 1/2 =
+    // per-TU compact arrays in the same layout as qc.
+    std::int32_t dq[4096] = {0};
+    std::uint16_t eob[16] = {0};
+    std::uint8_t recon[4096] = {0};  // full 64x64 reconstructed luma
+};
+
+void buildLumaTxDepth0_64(const IntraModeChoice64& c, LumaTxChoice64* out) {
+    LumaTxChoice64 r;
+    r.txDepth = 0;
+    r.tuCount = 1;
+    r.tuSize = 64;
+    r.txType[0] = transforms::TxType::DCT_DCT;
+    r.eob[0] = c.eob;
+    std::memcpy(r.qc, c.qc, sizeof(c.qc));
+    std::int32_t dq64[4096] = {0};
+    for (int r32 = 0; r32 < 32; ++r32)
+        for (int c32 = 0; c32 < 32; ++c32)
+            dq64[r32 * 64 + c32] = c.dq[r32 * 32 + c32];
+    std::memcpy(r.dq, dq64, sizeof(dq64));
+    std::uint8_t blk[4096] = {0};
+    for (int i = 0; i < 4096; ++i) blk[i] = c.pred[i];
+    if (c.eob > 0) transforms::invTxfm2dAdd64x64(dq64, blk, 64, transforms::TxType::DCT_DCT);
+    std::memcpy(r.recon, blk, sizeof(blk));
+    *out = r;
+}
+
+void keyframeLumaTxSearch64(const KeyframeGridCtx& g, int px, int py, int W, int H,
+                            bool hasTop, bool hasLeft, int aboveMode, int leftMode,
+                            int txCtx, const IntraModeChoice64& luma,
+                            LumaTxChoice64* out) {
+    (void)W;
+    (void)H;
+    const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
+    const std::uint32_t lambda = g.txtLambda;
+    const int mode = luma.mode;
+    const int angle = luma.angle;
+    LumaTxChoice64 best;
+    buildLumaTxDepth0_64(luma, &best);
+    const std::uint64_t txBits0 = static_cast<std::uint64_t>(me.txSizeFacBits[3][txCtx][0]);
+    std::uint64_t bestCost = static_cast<std::uint64_t>(RDCOST(
+        static_cast<std::int64_t>(lambda),
+        static_cast<std::int64_t>(luma.coeffBits + txBits0),
+        static_cast<std::int64_t>(luma.sse << 4)));
+    int bestCoeffCount = static_cast<int>(best.eob[0]);
+    auto coeffBitsEstimate = [&](const std::int32_t* qcPtr, std::uint16_t yEob,
+                                 entropy::TxSize txSize, int txType) -> std::uint64_t {
+        std::uint8_t levels[TX_PAD_2D];
+        std::int8_t coeffCtx[l16_rdo::kMaxTxSquare];
+        std::memset(levels, 0, sizeof(levels));
+        std::memset(coeffCtx, 0, sizeof(coeffCtx));
+        l16_rdo::TxbEstimateCtx tc{};
+        tc.me = &me;
+        tc.mdsSubresStep = 0;
+        tc.mdsFastCoeffEstLevel = 1;
+        tc.levelsBuf = levels;
+        tc.coeffContexts = coeffCtx;
+        tc.lumaMode = static_cast<std::int32_t>(mode);
+        tc.filterIntraMode = 5;
+        tc.isInter = false;
+        tc.reducedTxSet = true;
+        tc.lumaTxbSkipCtx = 0;
+        tc.cbTxbSkipCtx = 0;
+        tc.crTxbSkipCtx = 0;
+        tc.lumaDcSignCtx = 0;
+        tc.cbDcSignCtx = 0;
+        tc.crDcSignCtx = 0;
+        tc.allowUpdateCdf = 0;
+        tc.fc = nullptr;
+        tc.fcSyntax = nullptr;
+        l16_rdo::TxbCoeffBufs bufs{
+            reinterpret_cast<const std::uint8_t*>(qcPtr), nullptr, nullptr};
+        l16_rdo::TxbEstimateIn tin{};
+        tin.ctx = &tc;
+        tin.bufs = &bufs;
+        tin.yOrigin = 0;
+        tin.cbOrigin = 0;
+        tin.yEob = yEob;
+        tin.cbEob = 0;
+        tin.crEob = 0;
+        tin.txSize = static_cast<std::int32_t>(txSize);
+        tin.txSizeUv = 0;
+        tin.txType = txType;
+        tin.txTypeUv = 0;
+        tin.componentType = l16_rdo::kComponentLuma;
+        l16_rdo::TxbEstimateOut tout{};
+        l16_rdo::txbEstimateCoeffBits(tin, &tout);
+        return static_cast<std::uint64_t>(tout.y);
+    };
+    for (int depth = 1; depth <= 2; ++depth) {
+        if (bestCoeffCount < 1) continue;  // prev_depth_coeff_exit_th = 1
+        const int T = (depth == 1) ? 32 : 16;
+        const int per = T * T;
+        const int nT = 64 / T;
+        const int tuCount = nT * nT;
+        std::int32_t qc[4096] = {0};
+        std::int32_t dq[4096] = {0};
+        std::uint8_t recon[4096] = {0};
+        std::uint16_t eob[16] = {0};
+        transforms::TxType tts[16] = {};
+        std::uint64_t coeffBitsTotal = 0;
+        std::uint64_t sseTotal = 0;
+        int tu = 0;
+        for (int ty = 0; ty < 64; ty += T) {
+            for (int tx = 0; tx < 64; tx += T, ++tu) {
+                const int x0 = px + tx;
+                const int y0 = py + ty;
+                // Availability for a full leaf inside the frame and tile: the
+                // above row exists for ty > 0 (inside the leaf) or when the
+                // leaf has a top neighbour; the left column exists for tx > 0
+                // or when the leaf has a left neighbour. For ty > 0 the
+                // top-right row is the previous (fully reconstructed) TU row
+                // inside the leaf; bottom-left pixels exist only at the leaf's
+                // left edge, within the leaf rows.
+                const bool up = (ty > 0) || hasTop;
+                const bool lf = (tx > 0) || hasLeft;
+                const int nTop = up ? T : 0;
+                const int nLeft = lf ? T : 0;
+                int nTopRight = 0;
+                if (up) {
+                    if (ty == 0) {
+                        const int rem = g.tileX1 - (x0 + T);
+                        nTopRight = rem > 0 ? (rem < T ? rem : T) : 0;
+                    } else {
+                        nTopRight = (tx + T < 64) ? T : 0;
+                    }
+                }
+                int nBottomLeft = 0;
+                if (tx == 0 && hasLeft) {
+                    const int rem = 64 - (ty + T);
+                    if (rem > 0) nBottomLeft = rem < T ? rem : T;
+                }
+                std::uint8_t aboveT[64] = {0};
+                std::uint8_t leftT[64] = {0};
+                auto pixAt = [&](int X, int Y) -> std::uint8_t {
+                    if (X >= px && X < px + 64 && Y >= py && Y < py + 64)
+                        return recon[static_cast<std::size_t>(Y - py) * 64 + (X - px)];
+                    return g.reconY->at(X, Y);
+                };
+                for (int i = 0; i < nTop; ++i) aboveT[i] = pixAt(x0 + i, y0 - 1);
+                for (int i = 0; i < nTopRight; ++i)
+                    aboveT[T + i] = pixAt(x0 + T + i, y0 - 1);
+                for (int i = 0; i < nLeft; ++i) leftT[i] = pixAt(x0 - 1, y0 + i);
+                for (int i = 0; i < nBottomLeft; ++i)
+                    leftT[T + i] = pixAt(x0 - 1, y0 + T + i);
+                const std::uint8_t al = (nTop > 0 && nLeft > 0) ? pixAt(x0 - 1, y0 - 1) : 0;
+                // The intra edge-filter type uses the block-level above/left
+                // neighbour modes (xd->above_mbmi / left_mbmi, fixed for the
+                // whole 64x64 block), not the current block's own mode, so the
+                // same leaf-neighbour modes apply to every TU.
+                intra::NeighborContext nctx;
+                nctx.aboveMode = static_cast<intra::PredictionMode>(aboveMode);
+                nctx.leftMode = static_cast<intra::PredictionMode>(leftMode);
+                std::uint8_t predT[1024] = {0};
+                intra::buildIntraPredictors(predT, T, mode, angle, T, T, al, aboveT, nTop,
+                                            nTopRight, leftT, nLeft, nBottomLeft, nctx);
+                std::int16_t resT[1024] = {0};
+                for (int yy = 0; yy < T; ++yy)
+                    for (int xx = 0; xx < T; ++xx)
+                        resT[yy * T + xx] = static_cast<std::int16_t>(
+                            static_cast<int>(g.srcY->at(x0 + xx, y0 + yy)) -
+                            static_cast<int>(predT[yy * T + xx]));
+                std::int32_t tqc[1024] = {0};
+                std::int32_t tdq[1024] = {0};
+                std::uint16_t teob = 0;
+                transforms::TxType ttype = transforms::TxType::DCT_DCT;
+                std::uint64_t cbits = 0, tsse = 0;
+                std::uint8_t blk[1024] = {0};
+                if (depth == 1) {
+                    std::int32_t cb[1024] = {0};
+                    transforms::fwdTxfm2d32x32(resT, cb, 32, transforms::TxType::DCT_DCT);
+                    transforms::quantizeFp32x32(cb, g.qt, g.lscan32, tqc, tdq, &teob);
+                    for (int i = 0; i < 1024; ++i) blk[i] = predT[i];
+                    if (teob > 0)
+                        transforms::invTxfm2dAdd32x32(tdq, blk, 32, transforms::TxType::DCT_DCT);
+                    for (int yy = 0; yy < 32; ++yy)
+                        for (int xx = 0; xx < 32; ++xx) {
+                            const int d = static_cast<int>(blk[yy * 32 + xx]) -
+                                          static_cast<int>(g.srcY->at(x0 + xx, y0 + yy));
+                            tsse += static_cast<std::uint64_t>(d * d);
+                        }
+                    cbits = coeffBitsEstimate(tqc, teob, entropy::TX_32X32, 0);
+                } else {
+                    ttype = chooseIntraLumaTxt<16>(g, x0, y0, resT, predT, tqc, tdq, &teob, mode,
+                                                   5, &cbits, &tsse);
+                    for (int i = 0; i < 256; ++i) blk[i] = predT[i];
+                    if (teob > 0) transforms::invTxfm2dAdd16x16(tdq, blk, 16, ttype);
+                }
+                for (int i = 0; i < per; ++i) {
+                    qc[static_cast<std::size_t>(tu) * per + i] = tqc[i];
+                    dq[static_cast<std::size_t>(tu) * per + i] = tdq[i];
+                }
+                for (int yy = 0; yy < T; ++yy)
+                    std::memcpy(&recon[static_cast<std::size_t>(ty + yy) * 64 + tx],
+                                &blk[yy * T], static_cast<std::size_t>(T));
+                eob[tu] = teob;
+                tts[tu] = ttype;
+                coeffBitsTotal += cbits;
+                sseTotal += tsse;
+            }
+        }
+        const std::uint64_t txBits =
+            static_cast<std::uint64_t>(me.txSizeFacBits[3][txCtx][depth]);
+        const std::uint64_t cost = static_cast<std::uint64_t>(RDCOST(
+            static_cast<std::int64_t>(lambda),
+            static_cast<std::int64_t>(coeffBitsTotal + txBits),
+            static_cast<std::int64_t>(sseTotal << 4)));
+        if (cost < bestCost) {
+            bestCost = cost;
+            LumaTxChoice64 cand;
+            cand.txDepth = depth;
+            cand.tuCount = tuCount;
+            cand.tuSize = T;
+            for (int t = 0; t < tuCount; ++t) cand.txType[t] = tts[t];
+            std::memcpy(cand.qc, qc, sizeof(qc));
+            std::memcpy(cand.dq, dq, sizeof(dq));
+            std::memcpy(cand.eob, eob, sizeof(eob));
+            std::memcpy(cand.recon, recon, sizeof(recon));
+            best = cand;
+            bestCoeffCount = 0;
+            for (int t = 0; t < tuCount; ++t)
+                bestCoeffCount += static_cast<int>(eob[t]);
         }
     }
     *out = best;
@@ -5364,14 +5627,48 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
                 g.uvModeLeft[uvmiRowC + rr] = static_cast<std::uint8_t>(chroma.uvMode);
             }
     }
+    // P3-9b: luma transform-depth search (TX_MODE_SELECT). Full 64x64 leaves
+    // inside the frame/tile search depths 0..2; partial edge blocks stay at
+    // depth 0 (get_start_end_tx_depth end = 0). The luma mode/angle is the
+    // depth-0 mode search winner; chroma is independent of the luma depth.
+    LumaTxChoice64 ltx;
+    buildLumaTxDepth0_64(choice, &ltx);
+    {
+        const bool lumaFullLeaf = (px + 64 <= W) && (py + 64 <= H);
+        if (lumaFullLeaf && g.txDepthSearch && g.txModeSelect && !g.lossless &&
+            g.qindex > 0 && g.txtTables != nullptr) {
+            const int txCtx = entropy::kfTxSizeContext(
+                g.txfmAbove + miCol, g.txfmLeft + miRow, hasTop ? 1 : 0, hasLeft ? 1 : 0,
+                entropy::BLOCK_64X64);
+            keyframeLumaTxSearch64(g, px, py, W, H, hasTop, hasLeft, aboveMode, leftMode,
+                                   txCtx, choice, &ltx);
+        }
+    }
     for (int rr = 0; rr < 16; ++rr)
         for (int cc = 0; cc < 16; ++cc) {
             g.modeAbove[miCol + cc] = static_cast<std::uint8_t>(choice.mode);
             g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(choice.mode);
         }
-    if (g.coeffsY)
-        for (int i = 0; i < 1024; ++i) g.coeffsY[idx * 1024 + i] = choice.qc[i];
-    if (g.eobsY) g.eobsY[idx] = choice.eob;
+    {
+        // P3-9b: luma coefficient storage is 4096 int32 per leaf: depth 0
+        // writes the compacted 1024-slot TX_64X64 token domain at offset 0;
+        // depth 1 writes four 1024-slot TX_32X32 TUs; depth 2 writes sixteen
+        // 256-slot TX_16X16 TUs, both in raster order at tu * T * T.
+        const int coeffN =
+            (ltx.txDepth == 0) ? 1024 : (ltx.tuSize * ltx.tuSize);
+        if (g.coeffsY)
+            for (int t = 0; t < ltx.tuCount; ++t)
+                for (int i = 0; i < coeffN; ++i)
+                    g.coeffsY[(std::size_t)idx * 4096 + (std::size_t)t * coeffN + i] =
+                        ltx.qc[(std::size_t)t * coeffN + i];
+        if (g.eobsY) g.eobsY[idx] = ltx.eob[ltx.tuCount - 1];
+        if (g.tuEobsY) {
+            for (int t = 0; t < 16; ++t)
+                g.tuEobsY[(std::size_t)idx * 16 + (std::size_t)t] =
+                    (t < ltx.tuCount) ? ltx.eob[t] : static_cast<std::uint16_t>(0);
+        }
+        if (g.txDepthOut) g.txDepthOut[idx] = ltx.txDepth;
+    }
     if (g.emit) {
         int topCtx = 0, leftCtx = 0;
         entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
@@ -5392,27 +5689,49 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
                     static_cast<entropy::UvPredictionMode>(chroma.uvMode), chroma.angle);
             }
         }
-        // P3-9a: TX_MODE_SELECT luma tx_size depth symbol (depth 0 =
-        // TX_64X64), after the mode info and before the luma coefficients.
-        if (g.txModeSelect && !g.lossless)
-            emitKeyframeTxSize(g, miRow, miCol, 64, entropy::TX_64X64,
-                               entropy::BLOCK_64X64, hasTop, hasLeft);
-        entropy::writeBlockCoeffs(g.w, g.fc, g.naY, choice.qc, g.lscan32, entropy::TX_64X64,
-                                  entropy::BLOCK_64X64, choice.eob, miRow, miCol, 1,
-                                  static_cast<entropy::PredictionMode>(choice.mode),
-                                  entropy::COMPONENT_LUMA, entropy::DCT_DCT, g.qindex, 0,
-                                  g.lumaMiCols, g.lumaMiRows);
+        // P3-9a/P3-9b: TX_MODE_SELECT luma tx_size depth symbol after the mode
+        // info and before the luma coefficients.
+        if (g.txModeSelect && !g.lossless) {
+            const entropy::TxSize lumaTx = (ltx.txDepth == 0)
+                                               ? entropy::TX_64X64
+                                               : (ltx.txDepth == 1 ? entropy::TX_32X32
+                                                                   : entropy::TX_16X16);
+            emitKeyframeTxSize(g, miRow, miCol, 64, lumaTx, entropy::BLOCK_64X64, hasTop,
+                               hasLeft);
+        }
+        const entropy::PredictionMode lumaDir =
+            static_cast<entropy::PredictionMode>(choice.mode);
+        if (ltx.txDepth == 0) {
+            entropy::writeBlockCoeffs(g.w, g.fc, g.naY, ltx.qc, g.lscan32,
+                                      entropy::TX_64X64, entropy::BLOCK_64X64, ltx.eob[0],
+                                      miRow, miCol, 1, lumaDir, entropy::COMPONENT_LUMA,
+                                      entropy::DCT_DCT, g.qindex, 0, g.lumaMiCols,
+                                      g.lumaMiRows);
+        } else if (ltx.txDepth == 1) {
+            int t = 0;
+            for (int ty = 0; ty < 64; ty += 32)
+                for (int tx = 0; tx < 64; tx += 32, ++t)
+                    entropy::writeBlockCoeffs(
+                        g.w, g.fc, g.naY, ltx.qc + (std::size_t)t * 1024, g.lscan32,
+                        entropy::TX_32X32, entropy::BLOCK_64X64, ltx.eob[t], miRow + ty / 4,
+                        miCol + tx / 4, 1, lumaDir, entropy::COMPONENT_LUMA,
+                        entropy::DCT_DCT, g.qindex, 0, g.lumaMiCols, g.lumaMiRows);
+        } else {
+            int t = 0;
+            for (int ty = 0; ty < 64; ty += 16)
+                for (int tx = 0; tx < 64; tx += 16, ++t)
+                    entropy::writeBlockCoeffs(
+                        g.w, g.fc, g.naY, ltx.qc + (std::size_t)t * 256, g.lscan16,
+                        entropy::TX_16X16, entropy::BLOCK_64X64, ltx.eob[t], miRow + ty / 4,
+                        miCol + tx / 4, 1, lumaDir, entropy::COMPONENT_LUMA,
+                        static_cast<entropy::TxType>(static_cast<int>(ltx.txType[t])),
+                        g.qindex, 0, g.lumaMiCols, g.lumaMiRows);
+        }
     }
     {
-        std::int32_t dq64[4096] = {0};
-        for (int r32 = 0; r32 < 32; ++r32)
-            for (int c32 = 0; c32 < 32; ++c32)
-                dq64[r32 * 64 + c32] = choice.dq[r32 * 32 + c32];
-        std::uint8_t blk[4096] = {0};
-        for (int i = 0; i < 4096; ++i) blk[i] = choice.pred[i];
-        transforms::invTxfm2dAdd64x64(dq64, blk, 64, transforms::TxType::DCT_DCT);
         for (int y = 0; y < vh; ++y)
-            for (int x = 0; x < vw; ++x) g.reconY->at(px + x, py + y) = blk[y * 64 + x];
+            for (int x = 0; x < vw; ++x)
+                g.reconY->at(px + x, py + y) = ltx.recon[y * 64 + x];
     }
     if (g.monochrome) {
         if (g.eobsU) g.eobsU[idx] = 0xFFFF;
@@ -5818,8 +6137,9 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
             g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(choice.mode);
         }
     if (g.coeffsY)
-        for (int i = 0; i < 256; ++i) g.coeffsY[idx * 1024 + i] = choice.qc[i];
+        for (int i = 0; i < 256; ++i) g.coeffsY[(std::size_t)idx * 4096 + i] = choice.qc[i];
     if (g.eobsY) g.eobsY[idx] = choice.eob;
+    if (g.txDepthOut) g.txDepthOut[idx] = 0;
     if (g.emit) {
         int topCtx = 0, leftCtx = 0;
         entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode,
@@ -6348,8 +6668,9 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
             g.modeLeft[miRow + rr] = static_cast<std::uint8_t>(choice.mode);
         }
     if (g.coeffsY)
-        for (int i = 0; i < 64; ++i) g.coeffsY[idx * 1024 + i] = choice.qc[i];
+        for (int i = 0; i < 64; ++i) g.coeffsY[(std::size_t)idx * 4096 + i] = choice.qc[i];
     if (g.eobsY) g.eobsY[idx] = choice.eob;
+    if (g.txDepthOut) g.txDepthOut[idx] = 0;
     if (g.emit) {
         int topCtx = 0, leftCtx = 0;
         entropy::getKfYModeCtx(hasLeft ? 1 : 0, leftMode, hasTop ? 1 : 0, aboveMode, &topCtx,
@@ -9894,7 +10215,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
                               int lossless, const KeyframeRestorationState* rst,
-    int chroma444, int chroma422, int txModeSelect) {
+    int chroma444, int chroma422, int txModeSelect, int txDepthSearch,
+    std::uint16_t* leafTUEobsOut, int* leafTxDepthOut) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
@@ -9928,6 +10250,9 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.qindex = qindex;
     g.lossless = lossless ? 1 : 0;
     g.txModeSelect = txModeSelect ? 1 : 0;
+    g.txDepthSearch = txDepthSearch ? 1 : 0;
+    g.tuEobsY = leafTUEobsOut;
+    g.txDepthOut = leafTxDepthOut;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
@@ -9983,7 +10308,8 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               int tileColsLog2, int tileRowsLog2, int lossless,
     const KeyframeRestorationState* rstBase,
     entropy::RestorationRunningRefs* const* rstRefs,
-    int chroma444, int chroma422, int txModeSelect) {
+    int chroma444, int chroma422, int txModeSelect, int txDepthSearch,
+    std::uint16_t* leafTUEobsOut, int* leafTxDepthOut) {
     if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
         naV == nullptr)
         return 0;
@@ -10041,6 +10367,9 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.qindex = qindex;
     g.lossless = lossless ? 1 : 0;
     g.txModeSelect = txModeSelect ? 1 : 0;
+    g.txDepthSearch = txDepthSearch ? 1 : 0;
+    g.tuEobsY = leafTUEobsOut;
+    g.txDepthOut = leafTxDepthOut;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;

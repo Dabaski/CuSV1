@@ -55,12 +55,17 @@ void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 // (trailing chroma422 = 1: half-width/full-height U/V planes, subsampling
 // 1/0) or monochrome (dummy chroma scratch may be supplied for monochrome,
 // whose output is ignored).
+// P3-9b: optional per-leaf chosen luma tx depth (keyframeGridLeafCount entries
+// in leaf raster/DFS order) fills each leaf's MI cells' txDepth for the
+// keyframe tree; nullptr keeps every cell at txDepth 0. When blocks is
+// non-null the per-64x64-tile low-delay P override still wins.
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4],
                           const l10_filters::deblock::DlfWalls* meSkipWalls = nullptr,
                           const DeblockBlockInfo* blocks = nullptr, int blockCols = 0,
-                          int blockRows = 0, int chroma444 = 0, int chroma422 = 0);
+                          int blockRows = 0, int chroma444 = 0, int chroma422 = 0,
+                          const int* leafTxDepth = nullptr, int leafTxCount = 0);
 
 // 10-bit twin of applyDeblockToRecon8 (uint16_t planes, strides in samples).
 // The optional per-64x64-tile DeblockBlockInfo override supplies the decided

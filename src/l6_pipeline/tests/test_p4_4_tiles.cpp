@@ -70,7 +70,8 @@ TileEncode encodeStandalone(const Level420& src, int x0, int y0, int w, int h, i
     }
     const int leafCount = pipeline::keyframeGridLeafCount(w, h);
     REQUIRE(leafCount > 0);
-    std::vector<std::int32_t> cY((std::size_t)leafCount * 1024, 0);
+    // P3-9b: luma coefficient storage is 4096 int32 per leaf.
+    std::vector<std::int32_t> cY((std::size_t)leafCount * 4096, 0);
     std::vector<std::int32_t> cU((std::size_t)leafCount * 1024, 0);
     std::vector<std::int32_t> cV((std::size_t)leafCount * 1024, 0);
     std::vector<std::uint16_t> eY(leafCount, 0), eU(leafCount, 0), eV(leafCount, 0);
@@ -248,7 +249,8 @@ TEST_CASE("P4-4: each multi-tile stream tile equals a standalone keyframe of the
             }
         const int frameLeaves = pipeline::keyframeGridLeafCount(k.w, k.h);
         REQUIRE(frameLeaves > 0);
-        std::vector<std::int32_t> cY((std::size_t)frameLeaves * 1024, 0);
+        // P3-9b: luma coefficient storage is 4096 int32 per leaf.
+        std::vector<std::int32_t> cY((std::size_t)frameLeaves * 4096, 0);
         std::vector<std::int32_t> cU((std::size_t)frameLeaves * 1024, 0);
         std::vector<std::int32_t> cV((std::size_t)frameLeaves * 1024, 0);
         std::vector<std::uint16_t> eY(frameLeaves, 0), eU(frameLeaves, 0), eV(frameLeaves, 0);
