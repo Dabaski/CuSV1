@@ -280,25 +280,37 @@ struct ReadCtx {
                 ? static_cast<int>(l16_rdo::fimodeToIntradir[fiMode])
                 : mode;
         // ---- luma chain ----
-        if (b == 64 && lumaTxDepth > 0) {
-            // P3-9b: TX_MODE_SELECT depth 1 (four TX_32X32 TUs) or depth 2
-            // (sixteen TX_16X16 TUs with intra TXT), raster order. Per-TU eobs
-            // are in tuEobsY; the leaf's eobsY entry is the last TU's eob.
-            const int T = (lumaTxDepth == 1) ? 32 : 16;
-            const int nT = 64 / T;
+        if (lumaTxDepth > 0 && (b == 64 || b == 16 || b == 8)) {
+            // P3-9b/P3-9c: TX_MODE_SELECT depth 1/2 multi-TU luma, raster
+            // order: 64x64 -> 4x TX_32X32 (depth 1) / 16x TX_16X16 (depth 2);
+            // 16x16 -> 4x TX_8X8 (depth 1) / 16x TX_4X4 (depth 2);
+            // 8x8 -> 4x TX_4X4 (depth 1). Per-TU eobs are in tuEobsY; the
+            // leaf's eobsY entry is the last TU's eob.
+            const int T = (b == 64) ? ((lumaTxDepth == 1) ? 32 : 16)
+                          : (b == 16) ? ((lumaTxDepth == 1) ? 8 : 4)
+                                      : 4;
+            const int nT = b / T;
             const int per = T * T;
-            const entropy::TxSize txs =
-                (lumaTxDepth == 1) ? entropy::TX_32X32 : entropy::TX_16X16;
-            const std::int16_t* scan = (lumaTxDepth == 1) ? lscan32 : lscan16;
+            const entropy::TxSize txs = (T == 32)   ? entropy::TX_32X32
+                                        : (T == 16) ? entropy::TX_16X16
+                                        : (T == 8)  ? entropy::TX_8X8
+                                                    : entropy::TX_4X4;
+            const entropy::BlockSize rbs = (b == 64)   ? entropy::BLOCK_64X64
+                                           : (b == 16) ? entropy::BLOCK_16X16
+                                                       : entropy::BLOCK_8X8;
+            const std::int16_t* scan = (T == 32)   ? lscan32
+                                       : (T == 16) ? lscan16
+                                       : (T == 8)  ? uscan8
+                                                   : lscan4;
             int lastEob = 0;
             int tu = 0;
-            for (int ty = 0; ty < 64; ty += T)
-                for (int tx = 0; tx < 64; tx += T, ++tu) {
+            for (int ty = 0; ty < b; ty += T)
+                for (int tx = 0; tx < b; tx += T, ++tu) {
                     std::int32_t rl[1024] = {0};
                     entropy::TxType txRead = entropy::DCT_DCT;
                     const int leob = entropy::readBlockCoeffs(
-                        &r, &fcR, &naY, rl, scan, txs, entropy::BLOCK_64X64,
-                        miRow + ty / 4, miCol + tx / 4, 1,
+                        &r, &fcR, &naY, rl, scan, txs, rbs, miRow + ty / 4,
+                        miCol + tx / 4, 1,
                         static_cast<entropy::PredictionMode>(intraDir),
                         entropy::COMPONENT_LUMA, kQ, &txRead, 0, lumaMiCols,
                         lumaMiRows);
@@ -307,7 +319,15 @@ struct ReadCtx {
                     CAPTURE(tx);
                     CAPTURE(tu);
                     CHECK(leob == wantEob);
-                    if (lumaTxDepth == 1) CHECK(txRead == entropy::DCT_DCT);
+                    if (txs == entropy::TX_32X32) CHECK(txRead == entropy::DCT_DCT);
+                    if (txs == entropy::TX_4X4 || txs == entropy::TX_8X8 ||
+                        txs == entropy::TX_16X16) {
+                        CHECK((txRead == entropy::DCT_DCT ||
+                               txRead == entropy::ADST_DCT ||
+                               txRead == entropy::DCT_ADST ||
+                               txRead == entropy::ADST_ADST ||
+                               txRead == entropy::IDTX));
+                    }
                     int bad = 0;
                     for (int i = 0; i < per; ++i)
                         bad += (rl[i] != o.coeffsY[(std::size_t)idx * 4096 +
@@ -4180,4 +4200,98 @@ TEST_CASE("P3-9b: keyframe 64x64 leaf TX-depth search on mono, 4:4:4 and 4:2:2 g
         CHECK(depths[0] == 2);
         CHECK(depths[1] == 2);
     }
+}
+
+// P3-9c: 16x16 and 8x8 keyframe leaf luma transform-depth search. A 16x16 leaf
+// codes depth 0 (one TX_16X16), depth 1 (four raster-order TX_8X8 TUs with the
+// P3-7a intra TXT search) or depth 2 (sixteen TX_4X4 TUs with intra TXT); an
+// 8x8 leaf codes depth 0 (one TX_8X8) or depth 1 (four TX_4X4 TUs). Every
+// 16x16/8x8 leaf is fully inside the frame and tile by the keyframe geometry
+// rule, so the search runs on all of them; partial edge blocks exist only at
+// 64x64 and stay at depth 0 (P3-9b).
+TEST_CASE("P3-9c: 16x16 leaf TX-depth search selects depth 1 for an 8x8 block checker") {
+    const int W = 32, H = 32;
+    const std::vector<std::uint8_t> y = blockCheckerY(W, H, 8);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    CHECK(o.tile != base.tile);
+    CHECK(o.reconY != base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 4);
+    CAPTURE(depths);
+    for (int d : depths) CHECK(d == 1);
+    readBack(base, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true);
+}
+
+TEST_CASE("P3-9c: 16x16 leaf TX-depth search selects depth 2 for a 4x4 block checker") {
+    const int W = 32, H = 32;
+    const std::vector<std::uint8_t> y = blockCheckerY(W, H, 4);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 4);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 4);
+    CAPTURE(depths);
+    for (int d : depths) CHECK(d == 2);
+}
+
+TEST_CASE("P3-9c: 16x16 leaf TX-depth search keeps depth 0 on a flat grid and skips deeper depths") {
+    const int W = 32, H = 32;
+    const std::vector<std::uint8_t> y = flatPlane(W * H, 128);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize == base.tileSize);
+    CHECK(o.tile == base.tile);
+    CHECK(o.reconY == base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths, false);
+    REQUIRE(depths.size() == 4);
+    for (int d : depths) CHECK(d == 0);
+    for (std::uint16_t e : o.tuEobsY) CHECK(e == 0);
+}
+
+TEST_CASE("P3-9c: 8x8 leaf TX-depth search selects depth 1 for a 4x4 block checker") {
+    const int W = 24, H = 8;
+    const std::vector<std::uint8_t> y = blockCheckerY(W, H, 4);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 3);
+    CHECK(o.tile != base.tile);
+    CHECK(o.reconY != base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths);
+    REQUIRE(depths.size() == 3);
+    CAPTURE(depths);
+    for (int d : depths) CHECK(d == 1);
+    readBack(base, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true);
+}
+
+TEST_CASE("P3-9c: 8x8 leaf TX-depth search keeps depth 0 on a flat grid") {
+    const int W = 24, H = 8;
+    const std::vector<std::uint8_t> y = flatPlane(W * H, 128);
+    const std::vector<std::uint8_t> u = flatPlane((W / 2) * (H / 2), 128);
+    WalkOut base = runWalk(W, H, false, &y, &u, &u, false, false, true, false);
+    WalkOut o = runWalk(W, H, false, &y, &u, &u, false, false, true, true);
+    CHECK(o.tile == base.tile);
+    CHECK(o.reconY == base.reconY);
+    std::vector<int> depths;
+    readBack(o, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+             nullptr, nullptr, false, false, true, &depths, false);
+    REQUIRE(depths.size() == 3);
+    for (int d : depths) CHECK(d == 0);
 }
