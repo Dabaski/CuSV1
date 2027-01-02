@@ -65,6 +65,13 @@ void cflLumaSubsampling420Hbd(const std::uint16_t* input, std::int32_t input_str
 void cflLuma444Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
                    std::int32_t width, std::int32_t height);
 
+// P3-8w: HBD twin of the mapped 4:4:4 AC input. The uint16 luma sample enters
+// the AC buffer at Q3 (luma << 3, no subsampling; 4095 << 3 = 32760 fits
+// int16); subtractAverage then removes the block average with the same
+// num_pel_log2 = 2 * log2(db) as the 4:2:0 path.
+void cflLuma444Hbd(const std::uint16_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                   std::int32_t width, std::int32_t height);
+
 // svt_subtract_average_c (intra_prediction.c:451-477).
 void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
                      std::int32_t round_offset, std::int32_t num_pel_log2);

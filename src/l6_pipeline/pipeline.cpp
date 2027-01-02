@@ -6123,7 +6123,8 @@ bool keyframeHbdGeometryValid(int w, int h) {
 // cb/cr coefficient bits from txbEstimateCoeffBits plus
 // get_intra_uv_fast_rate under the leaf's luma mode, RDCOST with the HBD
 // keyframe lambda and chroma SSE << 4. Strict '<' keeps the earliest winner.
-// CFL stays a named deviation for the HBD path (no HBD CFL kernels yet).
+// P3-8v adds the CFL candidate (shared cflSearchHbd<DB>) after the loop within
+// the same function; P3-8w extends that candidate to the 4:4:4 leaves.
 // P3-8r/P3-8t: DB = 8 (8x8 chroma, 8x8 4:4:4 leaf) or DB = 16 (16x16 chroma,
 // 16x16 4:4:4 leaf); the arrays hold the largest supported block.
 struct KeyframeChromaChoiceHb {
@@ -6137,9 +6138,10 @@ struct KeyframeChromaChoiceHb {
     std::uint16_t predU[256] = {}, predV[256] = {};
 };
 
-// P3-8v: shared HBD 4:2:0 CFL search for the HBD keyframe 16x16 (DB = 8,
-// TX_8X8) and 8x8 (DB = 4, TX_4X4) lossy leaves. Mirrors the reference HBD
-// path: compute_cfl_ac_components uses svt_cfl_luma_subsampling_420_hbd
+// P3-8v/P3-8w: shared HBD CFL search for the HBD keyframe lossy leaves. On the
+// 4:2:0 path (chroma444 = false) it covers the 16x16 (DB = 8, TX_8X8) and 8x8
+// (DB = 4, TX_4X4) leaves. Mirrors the reference HBD path:
+// compute_cfl_ac_components uses svt_cfl_luma_subsampling_420_hbd
 // (product_coding_loop.c:3656-3661) + svt_subtract_average, av1_cost_calc_cfl
 // takes the SVT_EFFECTIVE_HBD_MD arm with svt_cfl_predict_hbd (:3375-3385,
 // :3449-3459), md_cfl_rd_pick_alpha (:3500-3631) runs the same alphabet
@@ -6147,7 +6149,11 @@ struct KeyframeChromaChoiceHb {
 // 3958) compares CFL with the independent winner (ties select CFL). The
 // 8-bit P3-8l block in chooseKeyframeChroma420 is the structural twin; the
 // HBD TX_4X4 forward uses the N2 core (fwdTxfm2d4x4N2) like the HBD 8x8
-// independent search.
+// independent search. P3-8w adds the mapped 4:4:4 path (chroma444 = true,
+// DB = 16 TX_16X16 for the 16x16 leaf and DB = 8 TX_8X8 for the 8x8 leaf):
+// the pinned reference hardcodes 4:2:0 luma subsampling, so the AC input is
+// the full-resolution uint16 luma reconstruction at Q3 (cflLuma444Hbd, the
+// HBD twin of the P3-8u mapped 8-bit input) with the same average subtraction.
 struct CflHbdResult {
     int alphaIdx = 0;
     int alphaSigns = 0;
@@ -6155,25 +6161,32 @@ struct CflHbdResult {
     std::uint64_t bitsU = 0, bitsV = 0;
     std::uint64_t sseU = 0, sseV = 0;
     std::uint64_t cost = ~0ULL;
-    std::int32_t qcU[64] = {}, dqU[64] = {}, qcV[64] = {}, dqV[64] = {};
-    std::uint16_t predU[64] = {}, predV[64] = {};
+    // 256 entries: DB = 16 (16x16 4:4:4 chroma block, P3-8w) needs 256
+    // coefficients/pixels per plane; DB = 8 (64) and DB = 4 (16) use a prefix.
+    std::int32_t qcU[256] = {}, dqU[256] = {}, qcV[256] = {}, dqV[256] = {};
+    std::uint16_t predU[256] = {}, predV[256] = {};
 };
 
 template <int DB>
-void cflSearchHbd420(const l16_rdo::MdRateEstimationContext& me, std::uint32_t lambda,
-                     const transforms::QuantTables& qt, const std::int16_t* scan,
-                     const std::uint16_t* srcBufU, const std::uint16_t* srcBufV,
-                     const std::uint16_t* dcPredU, const std::uint16_t* dcPredV,
-                     const std::uint16_t* lumaRecon, int lumaStride, int lumaB, int bd,
-                     int px, int py, int lumaRow, std::int32_t uvRateBs, int uvRatePx,
-                     CflHbdResult* res) {
+void cflSearchHbd(const l16_rdo::MdRateEstimationContext& me, std::uint32_t lambda,
+                  const transforms::QuantTables& qt, const std::int16_t* scan,
+                  const std::uint16_t* srcBufU, const std::uint16_t* srcBufV,
+                  const std::uint16_t* dcPredU, const std::uint16_t* dcPredV,
+                  const std::uint16_t* lumaRecon, int lumaStride, int lumaB, int bd,
+                  int px, int py, int lumaRow, std::int32_t uvRateBs, int uvRatePx,
+                  bool chroma444, CflHbdResult* res) {
     constexpr int kN = DB * DB;
     std::int16_t acQ3[mdc::kCflBufSquare] = {0};
-    mdc::cflLumaSubsampling420Hbd(lumaRecon, lumaStride, acQ3, lumaB, lumaB);
-    constexpr int log2db = (DB == 4) ? 2 : 3;
+    if (chroma444) {
+        mdc::cflLuma444Hbd(lumaRecon, lumaStride, acQ3, DB, DB);
+    } else {
+        mdc::cflLumaSubsampling420Hbd(lumaRecon, lumaStride, acQ3, lumaB, lumaB);
+    }
+    constexpr int log2db = (DB == 4) ? 2 : ((DB == 8) ? 3 : 4);
     mdc::subtractAverage(acQ3, DB, DB, (DB * DB) >> 1, 2 * log2db);
-    constexpr int txSizeInt =
-        (DB == 4) ? static_cast<int>(entropy::TX_4X4) : static_cast<int>(entropy::TX_8X8);
+    constexpr int txSizeInt = (DB == 4)   ? static_cast<int>(entropy::TX_4X4)
+                              : (DB == 8) ? static_cast<int>(entropy::TX_8X8)
+                                          : static_cast<int>(entropy::TX_16X16);
     struct CflPlane {
         std::uint16_t eob = 0;
         std::uint64_t sse = 0;
@@ -6205,8 +6218,8 @@ void cflSearchHbd420(const l16_rdo::MdRateEstimationContext& me, std::uint32_t l
     cflTc.fcSyntax = nullptr;
     // One plane of av1_cost_calc_cfl / the final CFL full loop: predict with
     // the candidate alpha over the DC base, transform/quantize/inverse with
-    // DCT_DCT at TX_4X4 or TX_8X8, and estimate the plane's coefficient bits
-    // with the same context settings as the independent loop.
+    // DCT_DCT at TX_4X4, TX_8X8 or TX_16X16, and estimate the plane's
+    // coefficient bits with the same context settings as the independent loop.
     auto evalCflPlane = [&](int comp, std::int32_t alphaQ3, CflPlane* ev) {
         std::uint16_t base[kN];
         std::memcpy(base, comp == 0 ? dcPredU : dcPredV, sizeof(base));
@@ -6223,7 +6236,9 @@ void cflSearchHbd420(const l16_rdo::MdRateEstimationContext& me, std::uint32_t l
         std::memcpy(blk, cflPred, sizeof(blk));
         transforms::TxfmParamHb tp{};
         tp.txType = tt;
-        tp.txSize = (DB == 4) ? transforms::TxSize::TX_4X4 : transforms::TxSize::TX_8X8;
+        tp.txSize = (DB == 4)   ? transforms::TxSize::TX_4X4
+                    : (DB == 8) ? transforms::TxSize::TX_8X8
+                                : transforms::TxSize::TX_16X16;
         tp.lossless = 0;
         tp.bd = bd;
         tp.isHbd = 1;
@@ -6400,9 +6415,11 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
     // TX_8X8 (DB = 8, P3-8r), and a 16x16 luma leaf has a 16x16 chroma block at
     // luma coordinates, TX_16X16 (DB = 16, P3-8t); the reference availability
     // is the matching luma 8x8/16x16 table with the same frame-edge clamp on
-    // nTR/nBL (cw/ch are W/H for 4:4:4). CFL is not searched on the HBD path
-    // (no HBD CFL kernels). getIntraUvFastRate's hardcoded ss_x/ss_y only
-    // feeds its palette branch, which is disabled at this call site.
+    // nTR/nBL (cw/ch are W/H for 4:4:4). P3-8v added the HBD 4:2:0 CFL
+    // candidate and P3-8w the mapped HBD 4:4:4 CFL candidate (mapped
+    // full-resolution luma AC at Q3, the HBD twin of P3-8u).
+    // getIntraUvFastRate's hardcoded ss_x/ss_y only feeds its palette branch,
+    // which is disabled at this call site.
     const int uvX = chroma444 ? px : px / 2, uvY = chroma444 ? py : py / 2;
     const bool hasTop = uvY > 0;
     const bool hasLeft = uvX > 0;
@@ -6615,19 +6632,24 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
         }
     }
     // P3-8v: CFL candidate on the HBD 4:2:0 16x16 leaf (DB = 8, 8x8 chroma
-    // block at uvX = px/2, uvY = py/2, TX_8X8, cfl_allowed = 1). Runs only
-    // when the caller passes the leaf's luma reconstruction; the 4:4:4
-    // leaves (chroma444) stay independent-only (no mapped HBD 4:4:4 CFL this
-    // slice).
-    if constexpr (DB == 8) {
-        if (lumaRecon != nullptr && !chroma444) {
+    // block at uvX = px/2, uvY = py/2, TX_8X8, cfl_allowed = 1) and P3-8w: CFL
+    // candidate on the HBD 4:4:4 16x16 leaf (DB = 16, 16x16 chroma block at
+    // luma coordinates, TX_16X16) and 8x8 leaf (DB = 8, 8x8 chroma block at
+    // luma coordinates, TX_8X8). Both cfl_allowed = 1. Runs only when the
+    // caller passes the leaf's luma reconstruction. The uv rate block size is
+    // the reference luma-leaf-derived shape: BLOCK_16X16/16 for the 16x16 leaf
+    // and the 4:4:4 16x16 chroma block, BLOCK_8X8/8 for the 4:4:4 8x8 leaf.
+    if constexpr (DB == 8 || DB == 16) {
+        if (lumaRecon != nullptr) {
             std::uint16_t dcPred[2][256] = {};
             predict(cands[0], dcPred);
             CflHbdResult cfl;
-            cflSearchHbd420<DB>(me, lambda, qt, scan, srcBuf[0], srcBuf[1], dcPred[0],
-                                dcPred[1], lumaRecon, lumaStride,
-                                lumaB, bd, px, py, lumaRow,
-                                static_cast<std::int32_t>(entropy::BLOCK_16X16), 16, &cfl);
+            const bool rateAs16 = (DB == 16) || !chroma444;
+            cflSearchHbd<DB>(me, lambda, qt, scan, srcBuf[0], srcBuf[1], dcPred[0],
+                             dcPred[1], lumaRecon, lumaStride, lumaB, bd, px, py, lumaRow,
+                             static_cast<std::int32_t>(rateAs16 ? entropy::BLOCK_16X16
+                                                                : entropy::BLOCK_8X8),
+                             rateAs16 ? 16 : 8, chroma444, &cfl);
             if (!haveBest || cfl.cost <= bestCost) {
                 out->uvMode = static_cast<int>(intra::UV_CFL_PRED);
                 out->angle = 0;
@@ -6659,8 +6681,9 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
 // UV_DC_PRED when absent, then the reference full loop (product_coding_loop.c:
 // 7617-7731) with TX_4X4 (getIntraUvTxType), HBD forward/quantizeFpHb/inverse,
 // txbEstimateCoeffBits and get_intra_uv_fast_rate at BLOCK_8X8 under the leaf
-// luma row. Chroma SSE << 4, HBD keyframe lambda, strict '<'. CFL stays a
-// named deviation for the HBD path (no HBD CFL kernels yet).
+// luma row. Chroma SSE << 4, HBD keyframe lambda, strict '<'. P3-8v adds the
+// CFL candidate (cflSearchHbd<4>) after the loop, mirroring
+// chooseKeyframeChroma420Hb.
 struct KeyframeChromaChoiceHb4 {
     int uvMode = static_cast<int>(intra::UV_DC_PRED);
     int angle = 0;
@@ -6877,10 +6900,9 @@ void chooseKeyframeChroma420Hb4(const l16_rdo::MdRateEstimationContext& me,
         std::uint16_t dcPred[2][16] = {};
         predict(cands[0], dcPred);
         CflHbdResult cfl;
-        cflSearchHbd420<4>(me, lambda, qt, scan4, srcBuf[0], srcBuf[1], dcPred[0], dcPred[1],
-                           lumaRecon, lumaStride,
-                           lumaB, bd, px, py, lumaRow,
-                           static_cast<std::int32_t>(entropy::BLOCK_8X8), 8, &cfl);
+        cflSearchHbd<4>(me, lambda, qt, scan4, srcBuf[0], srcBuf[1], dcPred[0], dcPred[1],
+                        lumaRecon, lumaStride, lumaB, bd, px, py, lumaRow,
+                        static_cast<std::int32_t>(entropy::BLOCK_8X8), 8, false, &cfl);
         if (!haveBest || cfl.cost <= bestCost) {
             out->uvMode = static_cast<int>(intra::UV_CFL_PRED);
             out->angle = 0;
@@ -7784,9 +7806,9 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
         KeyframeChromaChoiceHb chroma;
         bool chromaChosen = false;
         // P3-8t: independent chroma UV mode search on the 16x16 HBD 4:4:4 lossy
-        // leaf (16x16 chroma block at luma coordinates, TX_16X16). P3-8v adds
-        // the CFL candidate on the 4:2:0 leaf only (mapped HBD 4:4:4 CFL
-        // stays open).
+        // leaf (16x16 chroma block at luma coordinates, TX_16X16). P3-8v added
+        // the CFL candidate on the 4:2:0 leaf; P3-8w adds it on this 4:4:4
+        // leaf too (mapped full-resolution luma AC, TX_16X16).
         KeyframeChromaChoiceHb chroma444Choice;
         bool chroma444Chosen = false;
         if (!monochrome && chroma444 && txtTables) {
@@ -7801,7 +7823,8 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                     : choice.mode;
             chooseKeyframeChroma420Hb<16>(txtTables->me, txtLambda, qt, scan16, srcU, srcV,
                                           reconU, reconV, cw, ch, width, height, px, py,
-                                          uvRow, bd, aboveUv, leftUv, &chroma444Choice, true);
+                                          uvRow, bd, aboveUv, leftUv, &chroma444Choice, true,
+                                          lumaRec, 16);
             chroma444Chosen = true;
         }
         if (!monochrome && !chroma444 && !chroma422 && txtTables) {
@@ -8223,9 +8246,9 @@ const int uvX = px / 2, uvY = py / 2;
         KeyframeChromaChoiceHb4 chroma;
         bool chromaChosen = false;
         // P3-8r: independent chroma UV mode search on the 8x8 HBD 4:4:4 lossy
-        // leaf (8x8 chroma block at luma coordinates, TX_8X8). P3-8v adds the
-        // CFL candidate on the 4:2:0 leaf only (mapped HBD 4:4:4 CFL stays
-        // open).
+        // leaf (8x8 chroma block at luma coordinates, TX_8X8). P3-8v added the
+        // CFL candidate on the 4:2:0 leaf; P3-8w adds it on this 4:4:4 leaf
+        // too (mapped full-resolution luma AC, TX_8X8).
         KeyframeChromaChoiceHb chroma444Choice;
         bool chroma444Chosen = false;
         if (!monochrome && chroma444 && txtTables) {
@@ -8240,7 +8263,8 @@ const int uvX = px / 2, uvY = py / 2;
                     : choice.mode;
             chooseKeyframeChroma420Hb<8>(txtTables->me, txtLambda, qt, scan8, srcU, srcV,
                                          reconU, reconV, cw, ch, width, height, px, py,
-                                         uvRow, bd, aboveUv, leftUv, &chroma444Choice, true);
+                                         uvRow, bd, aboveUv, leftUv, &chroma444Choice, true,
+                                         lumaRec, 8);
             chroma444Chosen = true;
         }
         if (!monochrome && !chroma444 && !chroma422 && txtTables) {

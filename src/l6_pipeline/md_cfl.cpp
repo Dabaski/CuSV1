@@ -134,6 +134,21 @@ void cflLuma444Lbd(const std::uint8_t* input, std::int32_t input_stride, std::in
     }
 }
 
+// P3-8w: HBD twin of the mapped 4:4:4 AC input (the reference only carries the
+// 4:2:0 luma subsampling). Every uint16 luma sample enters at Q3 (luma << 3;
+// 4095 << 3 = 32760 fits int16), then subtractAverage removes the block
+// average. This is the mapped extension P3-8u documented for 8-bit.
+void cflLuma444Hbd(const std::uint16_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                   std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            output_q3[i] = static_cast<std::int16_t>(input[i] << 3);
+        }
+        input += input_stride;
+        output_q3 += kCflBufLine;
+    }
+}
+
 void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
                      std::int32_t round_offset, std::int32_t num_pel_log2) {
     std::int32_t sum_q3 = 0;

@@ -1210,6 +1210,89 @@ CflTarget420Hbd cflTarget420Hbd(int W, int H, int px, int py, int alphaU, int al
     return t;
 }
 
+// P3-8w: CFL target builder for the HBD (10/12-bit) 4:4:4 keyframe 8x8 and
+// 16x16 lossy leaves, the HBD analog of the 8-bit P3-8u builder and the 4:4:4
+// twin of CflTarget420Hbd. The pinned SVT reference hardcodes 4:2:0 luma
+// subsampling (intra_prediction.c:421-431 LBD, :437-445 HBD), so the mapped
+// 4:4:4 AC input (full-resolution uint16 luma at Q3, same average subtraction)
+// is the port extension P3-8u documented for 8-bit. The chroma base planes
+// are flat mid-grey (DC predictor 1 << (bd - 1)). A first walk with
+// hbdLumaTileBump establishes the target leaf's luma reconstruction. Every
+// luma sample enters the AC buffer at Q3 (luma << 3, fits int16 for 12-bit:
+// 4095 << 3 = 32760), then subtractAverage removes the block average with
+// num_pel_log2 = 2 * log2(db) (db 8 -> 6, 16 -> 8, 64 -> 12). The target
+// chroma is the exact CFL prediction at (alphaU, alphaV) clipped to the bit
+// depth (svt_cfl_predict_hbd_c, cfl_c.c:45-58):
+// clip(mid + round_pow2_signed(alpha_q3 * ac_q3, 6)). cornerDelta (10-bit
+// units, shifted by bd - 10) perturbs a top-left patch so the CFL winner
+// codes a residual.
+struct CflTarget444Hbd {
+    std::vector<std::uint16_t> u, v;
+    int signs = 0;
+    int idx = 0;
+};
+
+CflTarget444Hbd cflTarget444Hbd(int W, int H, int px, int py, int alphaU, int alphaV,
+                                int bd, int cornerDelta = 0, int patchW = 1, int patchH = 1) {
+    const int cw = W, ch = H;
+    const int uvX = px, uvY = py;
+    int lumaB = 0;
+    REQUIRE(hbdLeafIndexAt420(W, H, px, py, &lumaB) >= 0);
+    REQUIRE((lumaB == 8 || lumaB == 16 || lumaB == 64));
+    const int db = lumaB;
+    const int maxv = (1 << bd) - 1;
+    const int mid = 1 << (bd - 1);
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, lumaB);
+    std::vector<std::uint16_t> baseU((std::size_t)cw * ch, static_cast<std::uint16_t>(mid));
+    std::vector<std::uint16_t> baseV((std::size_t)cw * ch, static_cast<std::uint16_t>(mid));
+    TxtRun o0 = runTxt(W, H, false, y, baseU, baseV, 100, bd, 1);
+    std::uint16_t luma[4096] = {0};
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c)
+            luma[r * db + c] = o0.recY[(std::size_t)(py + r) * W + px + c];
+    std::int16_t ac[4096] = {0};
+    int sum = 0;
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            const int q = static_cast<int>(luma[r * db + c]) << 3;
+            ac[r * db + c] = static_cast<std::int16_t>(q);
+            sum += q;
+        }
+    const int log2db = (db == 8) ? 3 : ((db == 16) ? 4 : 6);
+    const int avg = (sum + ((db * db) >> 1)) >> (2 * log2db);
+    for (int i = 0; i < db * db; ++i) ac[i] = static_cast<std::int16_t>(ac[i] - avg);
+    CflTarget444Hbd t;
+    t.u.assign((std::size_t)cw * ch, static_cast<std::uint16_t>(mid));
+    t.v.assign((std::size_t)cw * ch, static_cast<std::uint16_t>(mid));
+    auto signOf = [](int a) { return a > 0 ? 2 : (a < 0 ? 1 : 0); };
+    const int magU = alphaU > 0 ? alphaU - 1 : (alphaU < 0 ? -alphaU - 1 : 0);
+    const int magV = alphaV > 0 ? alphaV - 1 : (alphaV < 0 ? -alphaV - 1 : 0);
+    t.signs = signOf(alphaU) * 3 + signOf(alphaV) - 1;
+    t.idx = ((magU << 4) | magV);
+    for (int r = 0; r < db; ++r)
+        for (int c = 0; c < db; ++c) {
+            const int q = ac[r * db + c];
+            const int pu = mid + cflRoundPow2Signed(alphaU * q, 6);
+            const int pv = mid + cflRoundPow2Signed(alphaV * q, 6);
+            t.u[(std::size_t)(uvY + r) * cw + uvX + c] =
+                static_cast<std::uint16_t>(pu < 0 ? 0 : (pu > maxv ? maxv : pu));
+            t.v[(std::size_t)(uvY + r) * cw + uvX + c] =
+                static_cast<std::uint16_t>(pv < 0 ? 0 : (pv > maxv ? maxv : pv));
+        }
+    if (cornerDelta != 0) {
+        const int d = cornerDelta << (bd - 10);
+        for (int r = 0; r < patchH; ++r)
+            for (int c = 0; c < patchW; ++c) {
+                const std::size_t i = (std::size_t)(uvY + r) * cw + uvX + c;
+                const int u0 = static_cast<int>(t.u[i]) + d;
+                const int v0 = static_cast<int>(t.v[i]) + d;
+                t.u[i] = static_cast<std::uint16_t>(u0 > maxv ? maxv : (u0 < 0 ? 0 : u0));
+                t.v[i] = static_cast<std::uint16_t>(v0 > maxv ? maxv : (v0 < 0 ? 0 : v0));
+            }
+    }
+    return t;
+}
+
 }  // namespace
 
 TEST_CASE("P4-10: HBD keyframe geometry gate (generic keyframe grid)") {
@@ -3163,4 +3246,185 @@ TEST_CASE("P3-8t: HBD flat 4:4:4 chroma under directional luma picks the luma-co
             diff += (r.recV[i] != 512) ? 1 : 0;
         }
     CHECK(diff == 0);
+}
+
+TEST_CASE("P3-8w: HBD 10-bit 4:4:4 keyframe 16x16 leaf chroma search selects CFL with searched alphas") {
+    const int W = 80, H = 80, px = 64, py = 64, target = 9, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 16);
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 4, -3, bd);
+    REQUIRE(t.signs == 6);   // U POS, V NEG
+    REQUIRE(t.idx == 0x32);  // U alpha +4 -> magnitude 3; V alpha -3 -> magnitude 2
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 10, true);
+    REQUIRE(m.uvModes.size() == 10);
+    REQUIRE(m.uvAngles.size() == 10);
+    REQUIRE(m.cflSigns.size() == 10);
+    REQUIRE(m.cflIdx.size() == 10);
+    REQUIRE(m.eobsU.size() == 10);
+    REQUIRE(m.eobsV.size() == 10);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.cflSigns[target] == 6);
+    CHECK(m.cflIdx[target] == 0x32);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    for (int rr = 0; rr < 16; ++rr)
+        for (int cc = 0; cc < 16; ++cc) {
+            const std::size_t i = (std::size_t)(py + rr) * W + px + cc;
+            CAPTURE(rr);
+            CAPTURE(cc);
+            CHECK(r.recU[i] == t.u[i]);
+            CHECK(r.recV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8w: HBD 4:4:4 16x16 leaf CFL with a zero-sign U plane omits the U magnitude symbol") {
+    const int W = 80, H = 80, px = 64, py = 64, target = 9, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 16);
+    // U stays flat 512 (alpha 0); V carries alpha +4 (magnitude 3): joint sign
+    // 1 = U zero / V positive, index 0x03 (U nibble unused).
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 0, 4, bd);
+    REQUIRE(t.signs == 1);
+    REQUIRE(t.idx == 0x03);
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 10, true);
+    REQUIRE(m.uvModes.size() == 10);
+    REQUIRE(m.cflSigns.size() == 10);
+    REQUIRE(m.cflIdx.size() == 10);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.cflSigns[target] == 1);
+    CHECK(m.cflIdx[target] == 0x03);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    for (int rr = 0; rr < 16; ++rr)
+        for (int cc = 0; cc < 16; ++cc) {
+            const std::size_t i = (std::size_t)(py + rr) * W + px + cc;
+            CHECK(r.recU[i] == 512);
+            CHECK(r.recV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8w: HBD 10-bit 4:4:4 keyframe 8x8 leaf chroma search selects CFL with searched alphas") {
+    const int W = 72, H = 72, px = 64, py = 64, target = 17, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 8);
+    // Both alphas positive: U +3 (magnitude 2), V +2 (magnitude 1), joint
+    // sign 7 = U pos / V pos, index 0x21.
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 3, 2, bd);
+    REQUIRE(t.signs == 7);
+    REQUIRE(t.idx == 0x21);
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 18, true);
+    REQUIRE(m.uvModes.size() == 18);
+    REQUIRE(m.cflSigns.size() == 18);
+    REQUIRE(m.cflIdx.size() == 18);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.cflSigns[target] == 7);
+    CHECK(m.cflIdx[target] == 0x21);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    for (int rr = 0; rr < 8; ++rr)
+        for (int cc = 0; cc < 8; ++cc) {
+            const std::size_t i = (std::size_t)(py + rr) * W + px + cc;
+            CAPTURE(rr);
+            CAPTURE(cc);
+            CHECK(r.recU[i] == t.u[i]);
+            CHECK(r.recV[i] == t.v[i]);
+        }
+}
+
+TEST_CASE("P3-8w: HBD 4:4:4 16x16 leaf coded residual under CFL uses DCT_DCT chroma transforms") {
+    const int W = 80, H = 80, px = 64, py = 64, target = 9, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 16);
+    // A +160 patch on the top-left 4x4 of the 16x16 chroma block keeps the CFL
+    // winner but forces coded residual in both chroma planes. The exact alpha
+    // magnitudes depend on the R-D tradeoff the patch introduces, so this
+    // case asserts the CFL winner and coded eobs while the exact-target cases
+    // above pin the selected signs/index. The CFL tx type is DCT_DCT
+    // (product_coding_loop.c:3750) and the chroma coefficient direction is
+    // uv2y(UV_CFL_PRED) = DC_PRED.
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 4, -3, bd, 160, 4, 4);
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 10, true);
+    REQUIRE(m.uvModes.size() == 10);
+    REQUIRE(m.cflSigns.size() == 10);
+    REQUIRE(m.cflIdx.size() == 10);
+    REQUIRE(m.eobsU.size() == 10);
+    REQUIRE(m.eobsV.size() == 10);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.cflSigns[target] >= 0);
+    CHECK(m.cflIdx[target] >= 0);
+    CHECK(m.eobsU[target] > 0);
+    CHECK(m.eobsV[target] > 0);
+}
+
+TEST_CASE("P3-8w: HBD flat 4:4:4 chroma with luma AC keeps the independent UV_DC_PRED winner") {
+    const int W = 80, H = 80, px = 64, py = 64, target = 9, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 16);
+    const std::vector<std::uint16_t> flat((std::size_t)W * H, 512);
+    TxtRun r = runTxt(W, H, false, y, flat, flat, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 10, true);
+    REQUIRE(m.uvModes.size() == 10);
+    REQUIRE(m.cflSigns.size() == 10);
+    REQUIRE(m.cflIdx.size() == 10);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_DC_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.cflSigns[target] == -1);
+    CHECK(m.cflIdx[target] == -1);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+}
+
+TEST_CASE("P3-8w: HBD 4:4:4 64x64 leaf never selects CFL even for a CFL-like chroma target") {
+    const int W = 128, H = 128, px = 64, py = 64, target = 3, bd = 10;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 64);
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 4, -3, bd);
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 4, true);
+    REQUIRE(m.uvModes.size() == 4);
+    REQUIRE(m.cflSigns.size() == 4);
+    REQUIRE(m.cflIdx.size() == 4);
+    CHECK(m.uvModes[target] != static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.cflSigns[target] == -1);
+    CHECK(m.cflIdx[target] == -1);
+}
+
+TEST_CASE("P3-8w: HBD 12-bit 4:4:4 keyframe 16x16 leaf chroma search selects CFL with searched alphas") {
+    const int W = 80, H = 80, px = 64, py = 64, target = 9, bd = 12;
+    const std::vector<std::uint16_t> y = hbdLumaTileBump(W, H, bd, px, py, 16);
+    // U +3 / V -3: magnitudes 3 and 3 (c = 2), inside the reach of the
+    // md_cfl_rd_pick_alpha early exit (product_coding_loop.c:3566-3568:
+    // c > itr_th (2) && progress < c). The exact alpha is therefore always
+    // evaluated. A +4 U alpha (c = 3) can be skipped when progress < 3, which
+    // is reference search behavior; the 10-bit 16x16 case above reaches c = 3.
+    const CflTarget444Hbd t = cflTarget444Hbd(W, H, px, py, 3, -3, bd);
+    REQUIRE(t.signs == 6);
+    REQUIRE(t.idx == 0x22);
+    TxtRun r = runTxt(W, H, false, y, t.u, t.v, 100, bd, 1);
+    REQUIRE(r.tile.size() > 0u);
+    const HbdChromaRead m = readHbdChromaTile(r, 10, true);
+    REQUIRE(m.uvModes.size() == 10);
+    REQUIRE(m.cflSigns.size() == 10);
+    REQUIRE(m.cflIdx.size() == 10);
+    CHECK(m.uvModes[target] == static_cast<int>(entropy::UV_CFL_PRED));
+    CHECK(m.uvAngles[target] == 0);
+    CHECK(m.cflSigns[target] == 6);
+    CHECK(m.cflIdx[target] == 0x22);
+    CHECK(m.eobsU[target] == 0);
+    CHECK(m.eobsV[target] == 0);
+    for (int rr = 0; rr < 16; ++rr)
+        for (int cc = 0; cc < 16; ++cc) {
+            const std::size_t i = (std::size_t)(py + rr) * W + px + cc;
+            CAPTURE(rr);
+            CAPTURE(cc);
+            CHECK(r.recU[i] == t.u[i]);
+            CHECK(r.recV[i] == t.v[i]);
+        }
 }
