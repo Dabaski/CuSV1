@@ -310,12 +310,17 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // monochrome != 0: luma only (srcU/srcV, reconU/reconV, coeffsU/V, eobsU/V,
 // naU/naV may be null). Outputs are indexed PER LEAF in tree (DFS) order:
 // coeffsY[leaf*1024..] = luma qcoeff (compact 32x32 token domain for a 64x64
-// leaf, 16x16 raster for a 16x16 leaf), eobsY[leaf]; coeffsU/V[leaf*1024..] +
-// eobsU/V[leaf] for 4:2:0 (each leaf slot holds up to 1024 luma + 1024 chroma
-// entries; 16x16 leaves use the low 256 / 64; 8x8 lossy leaves use the low
-// 64 / 16 / 64 / 32, and 8x8 lossless leaves write no coeffs and set
-// eobsY/U/V = 0xFFFF). Buffers must hold
-// keyframeGridLeafCount(W,H) slots. reconY holds the visible WxH frame,
+// leaf, 16x16 raster for a 16x16 leaf), eobsY[leaf]. The chroma stride per
+// leaf depends on the subsampling: 4:2:0 uses one 1024-entry slot at
+// leaf*1024 (low 256 / 64 for 16x16 / 8x8 leaves; 8x8 lossy leaves use the
+// low 16 / 64 / 32); 4:4:4 uses four slots at leaf*4096 (a 64x64 leaf writes
+// its four TX_32X32 TUs at +0/+1024/+2048/+3072; 16x16 / 8x8 leaves use the
+// low 256 / 64 of their slot); 4:2:2 uses two slots at leaf*2048 (a 64x64
+// leaf writes its two TX_32X32 TUs at +0/+1024; 16x16 / 8x8 leaves use the
+// low 128 / 32). eobsU/V[leaf] holds the leaf's last chroma TU end-of-block;
+// 8x8 lossless leaves write no coeffs and set eobsY/U/V = 0xFFFF. Buffers
+// must hold keyframeGridLeafCount(W,H) luma slots, and leaf*4 / leaf*2 chroma
+// slots for 4:4:4 / 4:2:2. reconY holds the visible WxH frame,
 // reconU/V the (W/2)x(H/2) chroma. Emits nothing when w/fc are null
 // (recon/coeffs still produced). Does not refactor encodeFrameChromaQ (the
 // pinned 64x64 decision walk stays byte-identical).

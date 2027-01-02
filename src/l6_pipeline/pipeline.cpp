@@ -4179,11 +4179,26 @@ KeyframeChromaChoiceT<DB> chooseKeyframeChroma420(const KeyframeGridCtx& g, int 
                                                   int lumaRow, int lumaB, bool hasTop,
                                                   bool hasLeft,
                                                   const std::uint8_t* lumaRecon = nullptr,
-                                                  int lumaStride = 0) {
+                                                  int lumaStride = 0,
+                                                  bool chroma444 = false) {
     KeyframeChromaChoiceT<DB> out;
     constexpr int kN = DB * DB;
     const l16_rdo::MdRateEstimationContext& me = g.txtTables->me;
-    const int uvX = px / 2, uvY = py / 2;
+    // P3-8q: the same independent UV mode search mapped to the AV1-spec 4:4:4
+    // geometry. The pinned SVT reference hardcodes 4:2:0 chroma subsampling
+    // (ss_x = ss_y = 1 in enc_intra_prediction.c:442-443 and
+    // product_coding_loop.c:7466-7734), so this is a mapped extension, not a
+    // verbatim SVT 4:4:4 path: for 4:4:4 (ss_x = ss_y = 0) the 8x8 luma leaf
+    // has an 8x8 chroma block at luma coordinates (uvX = px, uvY = py), TX_8X8,
+    // and the reference availability is the luma 8x8 table with the same
+    // frame-edge clamp on nTR/nBL (g.cw/g.ch are W/H for 4:4:4). CFL is not
+    // searched here (no 4:4:4 CFL path yet; the caller passes lumaRecon =
+    // nullptr and the CFL block is gated off), while the emitted UV mode row is
+    // cfl_allowed = 1 for an 8x8 block (rd_cost.c:483). getIntraUvFastRate's
+    // hardcoded ss_x/ss_y only feeds its palette branch, which is disabled at
+    // this call site, so its independent-mode + angle-delta rate is unchanged.
+    const int uvX = chroma444 ? px : px / 2;
+    const int uvY = chroma444 ? py : py / 2;
     // P3-8j: reference svt_av1_predict_intra_block scales the luma bsize with
     // svt_aom_scale_chroma_bsize (intra_prediction.c:2492-2544); BLOCK_8X8 and
     // BLOCK_16X16 hit the default arm, so the chroma availability tables are
@@ -4472,7 +4487,7 @@ KeyframeChromaChoiceT<DB> chooseKeyframeChroma420(const KeyframeGridCtx& g, int 
     // CFL, ties select CFL. The 64x64 leaf (DB == 32) has cfl_allowed = 0 and
     // never runs this block.
     if constexpr (DB == 4 || DB == 8) {
-        if (lumaRecon != nullptr) {
+        if (lumaRecon != nullptr && !chroma444) {
             // AC component of the CFL prediction: 4:2:0 luma subsampling then
             // average subtraction (intra_prediction.c:421-477).
             std::int16_t acQ3[mdc::kCflBufSquare] = {0};
@@ -5345,7 +5360,8 @@ static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
             transforms::fwdTxfm2d16x16(cRes, cCb, 16, transforms::TxType::DCT_DCT);
             transforms::quantizeFp16x16(cCb, g.qt, g.lscan16, cQc, cDq, &cEob);
             if (ccoeffs)
-                for (int i = 0; i < 256; ++i) ccoeffs[idx * 1024 + i] = cQc[i];
+                for (int i = 0; i < 256; ++i)
+                    ccoeffs[(std::size_t)idx * 4096 + i] = cQc[i];
             if (ceobs) ceobs[idx] = cEob;
             if (g.emit) {
                 entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.lscan16, entropy::TX_16X16,
@@ -5625,6 +5641,20 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
     if (choice.eob > 0) transforms::invTxfm2dAdd8x8(choice.dq, lumaRec, 8, choice.txType);
     KeyframeChromaChoiceT<4> chroma;
     bool chromaChosen = false;
+    // P3-8q: independent chroma UV mode search on the 8x8 4:4:4 lossy leaf
+    // (8x8 chroma block at luma coordinates, TX_8X8). No CFL candidate on
+    // 4:4:4 yet (named gap); lumaRecon stays nullptr.
+    KeyframeChromaChoiceT<8> chroma444Choice;
+    bool chroma444Chosen = false;
+    if (!g.monochrome && g.chroma444 && g.txtTables != nullptr) {
+        const int uvRow =
+            (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
+                ? l16_rdo::fimodeToIntraMode[choice.filterIntra]
+                : choice.mode;
+        chroma444Choice =
+            chooseKeyframeChroma420<8>(g, px, py, uvRow, 8, hasTop, hasLeft, nullptr, 0, true);
+        chroma444Chosen = true;
+    }
     if (!g.monochrome && !g.chroma444 && !g.chroma422 && g.txtTables != nullptr) {
         const int uvRow =
             (choice.filterIntra != static_cast<int>(entropy::FILTER_INTRA_MODES))
@@ -5650,19 +5680,23 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
                                  leftCtx, choice.angle);
         if (!g.monochrome) {
             const int cflAllowed = 1;
+            const int chosenUv =
+                chromaChosen
+                    ? chroma.uvMode
+                    : (chroma444Chosen ? chroma444Choice.uvMode
+                                       : static_cast<int>(entropy::UV_DC_PRED));
+            const int chosenAngle =
+                chromaChosen ? chroma.angle : (chroma444Chosen ? chroma444Choice.angle : 0);
             entropy::writeUvMode(g.w, g.fc, cflAllowed,
                                  static_cast<entropy::PredictionMode>(choice.mode),
-                                 chromaChosen
-                                     ? static_cast<entropy::UvPredictionMode>(chroma.uvMode)
-                                     : entropy::UV_DC_PRED);
-            if (chromaChosen) {
-                if (chroma.uvMode == static_cast<int>(entropy::UV_CFL_PRED)) {
-                    entropy::writeCflAlphas(g.w, g.fc, chroma.cflAlphaIdx,
-                                            chroma.cflAlphaSigns);
-                }
+                                 static_cast<entropy::UvPredictionMode>(chosenUv));
+            if (chromaChosen && chroma.uvMode == static_cast<int>(entropy::UV_CFL_PRED)) {
+                entropy::writeCflAlphas(g.w, g.fc, chroma.cflAlphaIdx, chroma.cflAlphaSigns);
+            }
+            if (chromaChosen || chroma444Chosen) {
                 entropy::writeUvAngleDelta(
                     g.w, g.fc, entropy::BLOCK_8X8,
-                    static_cast<entropy::UvPredictionMode>(chroma.uvMode), chroma.angle);
+                    static_cast<entropy::UvPredictionMode>(chosenUv), chosenAngle);
             }
         }
         if (entropy::filterIntraAllowed(1, entropy::BLOCK_8X8, 0,
@@ -5725,8 +5759,43 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
         }
         return;
     }
+    if (chroma444Chosen) {
+        // P3-8q: searched UV mode on an 8x8 4:4:4 leaf. TX_8X8, the UV-derived
+        // tx type, the searched angle delta and the reconstructed chroma
+        // prediction all come from the choice; the chroma mi mode arrays carry
+        // the mode for the neighbour filt-type context of later leaves.
+        g.uvModeAbove[uvmiCol] = static_cast<std::uint8_t>(chroma444Choice.uvMode);
+        g.uvModeLeft[uvmiRow] = static_cast<std::uint8_t>(chroma444Choice.uvMode);
+        const entropy::PredictionMode uvDir = static_cast<entropy::PredictionMode>(
+            intra::uv2y(static_cast<intra::UvPredictionMode>(chroma444Choice.uvMode)));
+        for (int comp = 0; comp < 2; ++comp) {
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            std::int32_t* ccoeffs = comp ? g.coeffsV : g.coeffsU;
+            std::uint16_t* ceobs = comp ? g.eobsV : g.eobsU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            const std::int32_t* cqc = comp ? chroma444Choice.qcV : chroma444Choice.qcU;
+            const std::uint8_t* crec = comp ? chroma444Choice.predV : chroma444Choice.predU;
+            const std::uint16_t ceob = comp ? chroma444Choice.eobV : chroma444Choice.eobU;
+            if (ccoeffs)
+                for (int i = 0; i < 64; ++i)
+                    ccoeffs[(std::size_t)idx * 4096 + i] = cqc[i];
+            if (ceobs) ceobs[idx] = ceob;
+            if (g.emit) {
+                entropy::writeBlockCoeffs(
+                    g.w, g.fc, cna, cqc, g.uscan8, entropy::TX_8X8, entropy::BLOCK_8X8,
+                    ceob, uvmiRow, uvmiCol, 1, uvDir, entropy::COMPONENT_CHROMA,
+                    static_cast<entropy::TxType>(static_cast<int>(chroma444Choice.txType)),
+                    g.qindex, 0, g.chromaMiCols, g.chromaMiRows);
+            }
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    crecon.at(uvX + x, uvY + y) = crec[y * 8 + x];
+        }
+        return;
+    }
     if (g.chroma444) {
-        // 4:4:4 lossy chroma: 8x8 DC_PRED block, one TX_8X8 DCT_DCT TU per plane.
+        // 4:4:4 lossy chroma fallback when the search did not run (no text
+        // tables): 8x8 DC_PRED block, one TX_8X8 DCT_DCT TU per plane.
         for (int comp = 0; comp < 2; ++comp) {
             const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
             pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
@@ -5756,7 +5825,8 @@ static void encodeKeyframeGridLeaf8(KeyframeGridCtx& g, int px, int py) {
             transforms::fwdTxfm2d8x8(cRes, cCb, 8, transforms::TxType::DCT_DCT);
             transforms::quantizeFp8x8(cCb, g.qt, g.uscan8, cQc, cDq, &cEob);
             if (ccoeffs)
-                for (int i = 0; i < 64; ++i) ccoeffs[idx * 1024 + i] = cQc[i];
+                for (int i = 0; i < 64; ++i)
+                    ccoeffs[(std::size_t)idx * 4096 + i] = cQc[i];
             if (ceobs) ceobs[idx] = cEob;
             if (g.emit) {
                 entropy::writeBlockCoeffs(g.w, g.fc, cna, cQc, g.uscan8, entropy::TX_8X8,
