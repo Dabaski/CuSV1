@@ -48,6 +48,16 @@ void cflPredictLbd(const std::int16_t* pred_buf_q3, std::uint8_t* pred, std::int
 void cflLumaSubsampling420Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
                               std::int32_t width, std::int32_t height);
 
+// P3-8v: HBD twins for the reference HBD CFL path (SVT_EFFECTIVE_HBD_MD).
+// svt_cfl_predict_hbd_c (cfl_c.c:45-58) over get_scaled_luma_q0 (:16-20).
+void cflPredictHbd(const std::int16_t* pred_buf_q3, std::uint16_t* pred, std::int32_t pred_stride,
+                   std::uint16_t* dst, std::int32_t dst_stride, std::int32_t alpha_q3, std::int32_t bit_depth,
+                   std::int32_t width, std::int32_t height);
+
+// svt_cfl_luma_subsampling_420_hbd_c (intra_prediction.c:437-445).
+void cflLumaSubsampling420Hbd(const std::uint16_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height);
+
 // P3-8u: mapped 4:4:4 CFL AC input. The pinned SVT reference only carries the
 // 4:2:0 luma subsampling; at 4:4:4 the chroma block has the luma block's
 // dimensions, so every luma reconstruction sample enters the AC buffer at Q3

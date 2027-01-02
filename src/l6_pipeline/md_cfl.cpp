@@ -88,6 +88,36 @@ void cflLumaSubsampling420Lbd(const std::uint8_t* input, std::int32_t input_stri
     }
 }
 
+// P3-8v: HBD twins of the reference CFL kernels (cfl_c.c:45-58,
+// intra_prediction.c:437-445). The uint16 prediction path clips at the live
+// bit depth (10 or 12 in the port; clip_pixel_highbd, definitions.h:704-712).
+void cflPredictHbd(const std::int16_t* pred_buf_q3, std::uint16_t* pred, std::int32_t pred_stride,
+                   std::uint16_t* dst, std::int32_t dst_stride, std::int32_t alpha_q3, std::int32_t bit_depth,
+                   std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            dst[i] = static_cast<std::uint16_t>(
+                clipPixelHighbd(getScaledLumaQ0(alpha_q3, pred_buf_q3[i]) + static_cast<std::int16_t>(pred[i]),
+                                bit_depth));
+        }
+        dst += dst_stride;
+        pred += pred_stride;
+        pred_buf_q3 += kCflBufLine;
+    }
+}
+
+void cflLumaSubsampling420Hbd(const std::uint16_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j += 2) {
+        for (std::int32_t i = 0; i < width; i += 2) {
+            const std::int32_t bot = i + input_stride;
+            output_q3[i >> 1] = static_cast<std::int16_t>((input[i] + input[i + 1] + input[bot] + input[bot + 1]) << 1);
+        }
+        input += input_stride << 1;
+        output_q3 += kCflBufLine;
+    }
+}
+
 // P3-8u: mapped 4:4:4 CFL AC input. The pinned SVT reference only carries the
 // 4:2:0 luma subsampling (intra_prediction.c:421-431); at 4:4:4 the chroma
 // block has the luma block's dimensions, so every luma reconstruction sample
