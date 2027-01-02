@@ -7278,14 +7278,23 @@ void chooseKeyframeChroma420Hb(const l16_rdo::MdRateEstimationContext& me,
 // selection sort; the 16+DC full loop uses buildIntraPredictorsHigh, the
 // HBD forward/quantize/inverse transform at TX_8X16 / TX_4X8 (scan8x16 /
 // scan4x8), the UV-derived tx type, txbEstimateCoeffBits and
-// getIntraUvFastRate at the mapped luma row (BLOCK_16X16 / BLOCK_8X8). CFL is
-// not searched here (HBD 4:2:2 CFL remains open); the caller emits
-// cfl_allowed = 1 and the independent winner.
+// getIntraUvFastRate at the mapped luma row (BLOCK_16X16 / BLOCK_8X8). P3-8aa
+// adds the CFL candidate when lumaRecon is non-null: mapped 4:2:2 HBD AC
+// input (horizontal luma pair average at Q3, cflLumaSubsampling422Hbd, then
+// subtractAverage over CW x CH), the md_cfl_rd_pick_alpha search and the CFL
+// full loop at DCT_DCT TX_8X16/TX_4X8 compete UV_CFL_PRED against the
+// independent winner (ties select CFL, as in check_best_indepedant_cfl
+// :3850-3958).
 template <int CW, int CH>
 struct KeyframeChromaChoiceRectHb {
     int uvMode = static_cast<int>(intra::UV_DC_PRED);
     int angle = 0;
     transforms::TxType txType = transforms::TxType::DCT_DCT;
+    // P3-8aa: CFL parameters (joint sign and (u << 4) | v magnitude index);
+    // written as the writeCflAlphas pair right after the UV mode symbol when
+    // uvMode == UV_CFL_PRED.
+    int cflAlphaIdx = 0;
+    int cflAlphaSigns = 0;
     std::uint16_t eobU = 0, eobV = 0;
     std::int32_t qcU[CW * CH] = {}, dqU[CW * CH] = {}, qcV[CW * CH] = {},
                  dqV[CW * CH] = {};
@@ -7300,7 +7309,9 @@ void chooseKeyframeChroma422Hb(const l16_rdo::MdRateEstimationContext& me,
                                const std::uint16_t* reconV, int cw, int ch, int width,
                                int height, int px, int py, int lumaRow, int bd,
                                int aboveUv, int leftUv,
-                               KeyframeChromaChoiceRectHb<CW, CH>* out) {
+                               KeyframeChromaChoiceRectHb<CW, CH>* out,
+                               const std::uint16_t* lumaRecon = nullptr,
+                               int lumaStride = 0) {
     constexpr int kN = CW * CH;
     const int uvX = px / 2, uvY = py;
     const bool hasTop = uvY > 0;
@@ -7503,6 +7514,212 @@ void chooseKeyframeChroma422Hb(const l16_rdo::MdRateEstimationContext& me,
             std::memcpy(out->dqV, dq[1], sizeof(out->dqV));
             std::memcpy(out->predU, rec[0], sizeof(out->predU));
             std::memcpy(out->predV, rec[1], sizeof(out->predV));
+        }
+    }
+    // P3-8aa: mapped CFL chroma search on the HBD (10/12-bit) 4:2:2 keyframe
+    // 8x8/16x16 lossy leaves (cfl_allowed = 1; allintra ENC_MR cfl_level = 1 ->
+    // itr_th = 2, enc_mode_config.c:6469-6472). Mapped extension: the pinned
+    // reference only carries the 4:2:0 HBD luma subsampling
+    // (intra_prediction.c:437-445), so the AC input uses the horizontal-only
+    // 4:2:2 mapping (cflLumaSubsampling422Hbd) followed by subtractAverage
+    // over the CW x CH chroma block. The alpha search (md_cfl_rd_pick_alpha),
+    // per-plane full loop at DCT_DCT TX_8X16/TX_4X8 (the CFL tx type,
+    // product_coding_loop.c:3750) and the final cflCost <= bestCost compare
+    // mirror cflSearchHbd and the HBD 4:2:0/4:4:4 CFL path; ties select CFL
+    // (check_best_indepedant_cfl :3850-3958).
+    if (lumaRecon != nullptr) {
+        std::int16_t acQ3[mdc::kCflBufSquare] = {0};
+        mdc::cflLumaSubsampling422Hbd(lumaRecon, lumaStride, acQ3, CW, CH);
+        mdc::subtractAverage(acQ3, CW, CH, (CW * CH) >> 1, (LB == 16) ? 7 : 5);
+        std::uint16_t dcPred[2][kN] = {};
+        predict(cands[0], dcPred);
+        struct CflPlane {
+            std::uint16_t eob = 0;
+            std::uint64_t sse = 0;
+            std::uint64_t bits = 0;
+            std::int32_t qc[kN] = {};
+            std::int32_t dq[kN] = {};
+            std::uint16_t rec[kN] = {};
+        };
+        std::uint8_t cflLevels[TX_PAD_2D];
+        std::int8_t cflCoeffCtx[l16_rdo::kMaxTxSquare];
+        l16_rdo::TxbEstimateCtx cflTc{};
+        cflTc.me = &me;
+        cflTc.mdsSubresStep = 0;
+        cflTc.mdsFastCoeffEstLevel = 1;
+        cflTc.levelsBuf = cflLevels;
+        cflTc.coeffContexts = cflCoeffCtx;
+        cflTc.lumaMode = 0;
+        cflTc.filterIntraMode = 5;
+        cflTc.isInter = false;
+        cflTc.reducedTxSet = true;
+        cflTc.lumaTxbSkipCtx = 0;
+        cflTc.cbTxbSkipCtx = 0;
+        cflTc.crTxbSkipCtx = 0;
+        cflTc.lumaDcSignCtx = 0;
+        cflTc.cbDcSignCtx = 0;
+        cflTc.crDcSignCtx = 0;
+        cflTc.allowUpdateCdf = 0;
+        cflTc.fc = nullptr;
+        cflTc.fcSyntax = nullptr;
+        auto evalCflPlane = [&](int comp, std::int32_t alphaQ3, CflPlane* ev) {
+            std::uint16_t cflPred[kN] = {};
+            mdc::cflPredictHbd(acQ3, dcPred[comp], CW, cflPred, CW, alphaQ3, bd, CW, CH);
+            std::int16_t res[kN];
+            for (int i = 0; i < kN; ++i)
+                res[i] = static_cast<std::int16_t>(srcBuf[comp][i] - cflPred[i]);
+            std::int32_t cb[kN] = {};
+            *ev = CflPlane{};
+            const transforms::TxType tt = transforms::TxType::DCT_DCT;
+            std::uint16_t blk[kN];
+            std::memcpy(blk, cflPred, sizeof(blk));
+            transforms::TxfmParamHb tp{};
+            tp.txType = tt;
+            tp.txSize = kTxSize;
+            tp.lossless = 0;
+            tp.bd = bd;
+            tp.isHbd = 1;
+            tp.eob = 0;
+            transforms::highbdFwdTxfmHb(res, cb, CW, tp);
+            transforms::quantizeFpHb(cb, qt, scan, kN, 0, ev->qc, ev->dq, &ev->eob);
+            if constexpr (LB == 16) {
+                transforms::invTxfm2dAddHb8x16(ev->dq, blk, CW, blk, CW, tt, bd);
+            } else {
+                transforms::invTxfm2dAddHb(ev->dq, blk, CW, kTxSize, tt, bd);
+            }
+            std::uint64_t sse = 0;
+            for (int i = 0; i < kN; ++i) {
+                const int d = static_cast<int>(blk[i]) - static_cast<int>(srcBuf[comp][i]);
+                sse += static_cast<std::uint64_t>(d * d);
+                ev->rec[i] = blk[i];
+            }
+            ev->sse = sse;
+            std::memset(cflLevels, 0, sizeof(cflLevels));
+            std::memset(cflCoeffCtx, 0, sizeof(cflCoeffCtx));
+            l16_rdo::TxbCoeffBufs bufs{};
+            bufs.yBuffer = nullptr;
+            bufs.uBuffer = (comp == 0) ? reinterpret_cast<const std::uint8_t*>(ev->qc) : nullptr;
+            bufs.vBuffer = (comp == 1) ? reinterpret_cast<const std::uint8_t*>(ev->qc) : nullptr;
+            l16_rdo::TxbEstimateIn tin{};
+            tin.ctx = &cflTc;
+            tin.bufs = &bufs;
+            tin.yOrigin = 0;
+            tin.cbOrigin = 0;
+            tin.yEob = 0;
+            tin.cbEob = (comp == 0) ? ev->eob : 0;
+            tin.crEob = (comp == 1) ? ev->eob : 0;
+            tin.txSize = txSizeInt;
+            tin.txSizeUv = txSizeInt;
+            tin.txType = 0;
+            tin.txTypeUv = 0;  // DCT_DCT
+            tin.componentType =
+                (comp == 0) ? l16_rdo::kComponentChromaCb : l16_rdo::kComponentChromaCr;
+            l16_rdo::TxbEstimateOut tout{};
+            l16_rdo::txbEstimateCoeffBits(tin, &tout);
+            ev->bits = static_cast<std::uint64_t>(comp == 0 ? tout.cb : tout.cr);
+        };
+        const std::int64_t lam = static_cast<std::int64_t>(lambda);
+        const std::int64_t modeRd = RDCOST(
+            lam,
+            static_cast<std::int64_t>(
+                me.intraUvModeFacBits[1][lumaRow][static_cast<int>(intra::UV_CFL_PRED)]),
+            0);
+        std::uint64_t bestRdUv[CFL_JOINT_SIGNS][2];
+        std::uint8_t bestC[CFL_JOINT_SIGNS][2];
+        for (int plane = 0; plane < 2; ++plane) {
+            CflPlane ev;
+            evalCflPlane(plane, 0, &ev);
+            for (int js = 0; js < CFL_JOINT_SIGNS; ++js) {
+                bestRdUv[js][plane] = ~0ULL;
+                bestC[js][plane] = 0;
+            }
+            const int jsNeg = (plane == 0) ? (0 * 3 + 1 - 1) : (1 * 3 + 0 - 1);
+            const int jsPos = (plane == 0) ? (0 * 3 + 2 - 1) : (2 * 3 + 0 - 1);
+            for (int js : {jsNeg, jsPos}) {
+                bestRdUv[js][plane] = static_cast<std::uint64_t>(RDCOST(
+                    lam,
+                    static_cast<std::int64_t>(ev.bits + me.cflAlphaFacBits[js][plane][0]),
+                    static_cast<std::int64_t>(ev.sse << 4)));
+            }
+        }
+        std::uint64_t bestRd = ~0ULL;
+        int bestJointSign = 0;
+        bool bestJointSignFound = false;
+        constexpr std::uint8_t kCflItrTh = 2;
+        for (int plane = 0; plane < 2; ++plane) {
+            for (int pnSign = 1; pnSign < 3; ++pnSign) {
+                std::uint8_t progress = 0;
+                for (std::uint8_t c = 0; c < CFL_ALPHABET_SIZE; ++c) {
+                    std::uint8_t flag = 0;
+                    if (c > kCflItrTh && progress < c) break;
+                    CflPlane ev;
+                    evalCflPlane(plane, (pnSign == 2 ? 1 : -1) * (static_cast<int>(c) + 1), &ev);
+                    for (std::uint8_t i = 0; i < 3; ++i) {
+                        const int js = (plane == 0) ? (pnSign * 3 + i - 1) : (i * 3 + pnSign - 1);
+                        const std::uint64_t thisRd = static_cast<std::uint64_t>(RDCOST(
+                            lam,
+                            static_cast<std::int64_t>(ev.bits + me.cflAlphaFacBits[js][plane][c]),
+                            static_cast<std::int64_t>(ev.sse << 4)));
+                        if (thisRd >= bestRdUv[js][plane]) continue;
+                        bestRdUv[js][plane] = thisRd;
+                        bestC[js][plane] = c;
+                        flag = kCflItrTh;
+                        if (bestRdUv[js][1 - plane] == ~0ULL) continue;
+                        const std::uint64_t totalRd =
+                            thisRd + static_cast<std::uint64_t>(modeRd) + bestRdUv[js][1 - plane];
+                        if (totalRd >= bestRd) continue;
+                        bestRd = totalRd;
+                        bestJointSign = js;
+                        bestJointSignFound = true;
+                    }
+                    progress = static_cast<std::uint8_t>(progress + flag);
+                }
+            }
+        }
+        std::uint8_t alphaIdx = 0;
+        if (bestJointSignFound) {
+            alphaIdx = static_cast<std::uint8_t>(
+                (bestC[bestJointSign][0] << CFL_ALPHABET_SIZE_LOG2) + bestC[bestJointSign][1]);
+        }
+        const std::int32_t alphaU = mdc::cflIdxToAlpha(alphaIdx, bestJointSign, 0);
+        const std::int32_t alphaV = mdc::cflIdxToAlpha(alphaIdx, bestJointSign, 1);
+        CflPlane evU, evV;
+        evalCflPlane(0, alphaU, &evU);
+        evalCflPlane(1, alphaV, &evV);
+        const std::uint64_t cflDist = evU.sse + evV.sse;
+        const std::uint64_t cflBits = evU.bits + evV.bits;
+        l16_rdo::IntraFastCandidate f{};
+        f.mode = lumaRow;
+        f.uvMode = static_cast<int>(intra::UV_CFL_PRED);
+        f.angleDelta[0] = 0;
+        f.angleDelta[1] = 0;
+        f.filterIntraMode = 5;
+        f.cflAlphaSigns = static_cast<std::int8_t>(bestJointSign);
+        f.cflAlphaIdx = alphaIdx;
+        f.useIntrabc = false;
+        f.paletteSize[0] = -1;
+        f.paletteSize[1] = -1;
+        const entropy::BlockSize uvRateBs =
+            (LB == 16) ? entropy::BLOCK_16X16 : entropy::BLOCK_8X8;
+        const std::uint64_t uvRateCfl = static_cast<std::uint64_t>(l16_rdo::getIntraUvFastRate(
+            &me, f, static_cast<std::int32_t>(uvRateBs), LB, LB, px, py, true, 0, 0));
+        const std::uint64_t cflCost = static_cast<std::uint64_t>(RDCOST(
+            lam, static_cast<std::int64_t>(cflBits + uvRateCfl),
+            static_cast<std::int64_t>(cflDist << 4)));
+        if (!haveBest || cflCost <= bestCost) {
+            out->uvMode = static_cast<int>(intra::UV_CFL_PRED);
+            out->angle = 0;
+            out->txType = transforms::TxType::DCT_DCT;
+            out->cflAlphaIdx = static_cast<int>(alphaIdx);
+            out->cflAlphaSigns = bestJointSign;
+            out->eobU = evU.eob;
+            out->eobV = evV.eob;
+            std::memcpy(out->qcU, evU.qc, sizeof(out->qcU));
+            std::memcpy(out->dqU, evU.dq, sizeof(out->dqU));
+            std::memcpy(out->qcV, evV.qc, sizeof(out->qcV));
+            std::memcpy(out->dqV, evV.dq, sizeof(out->dqV));
+            std::memcpy(out->predU, evU.rec, sizeof(out->predU));
+            std::memcpy(out->predV, evV.rec, sizeof(out->predV));
         }
     }
 }
@@ -8680,7 +8897,7 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                     : choice.mode;
             chooseKeyframeChroma422Hb<8, 16, 16>(
                 txtTables->me, txtLambda, qt, scan8x16, srcU, srcV, reconU, reconV, cw, ch,
-                width, height, px, py, uvRow, bd, aboveUv, leftUv, &chroma422Choice);
+                width, height, px, py, uvRow, bd, aboveUv, leftUv, &chroma422Choice, lumaRec, 16);
             chroma422Chosen = true;
         }
         if (!monochrome && !chroma444 && !chroma422 && txtTables) {
@@ -8726,10 +8943,17 @@ void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* rec
                                      static_cast<entropy::UvPredictionMode>(chosenUv));
                 if (chromaChosen || chroma444Chosen || chroma422Chosen) {
                     if (chosenUv == static_cast<int>(entropy::UV_CFL_PRED)) {
-                        entropy::writeCflAlphas(
-                            writer, fc,
-                            chromaChosen ? chroma.cflAlphaIdx : chroma444Choice.cflAlphaIdx,
-                            chromaChosen ? chroma.cflAlphaSigns : chroma444Choice.cflAlphaSigns);
+                        const int cflIdx =
+                            chromaChosen
+                                ? chroma.cflAlphaIdx
+                                : (chroma444Chosen ? chroma444Choice.cflAlphaIdx
+                                                   : chroma422Choice.cflAlphaIdx);
+                        const int cflSigns =
+                            chromaChosen
+                                ? chroma.cflAlphaSigns
+                                : (chroma444Chosen ? chroma444Choice.cflAlphaSigns
+                                                   : chroma422Choice.cflAlphaSigns);
+                        entropy::writeCflAlphas(writer, fc, cflIdx, cflSigns);
                     }
                     entropy::writeUvAngleDelta(
                         writer, fc, entropy::BLOCK_16X16,
@@ -9178,7 +9402,7 @@ const int uvX = px / 2, uvY = py / 2;
                     : choice.mode;
             chooseKeyframeChroma422Hb<4, 8, 8>(
                 txtTables->me, txtLambda, qt, scan4x8, srcU, srcV, reconU, reconV, cw, ch,
-                width, height, px, py, uvRow, bd, aboveUv, leftUv, &chroma422Choice);
+                width, height, px, py, uvRow, bd, aboveUv, leftUv, &chroma422Choice, lumaRec, 8);
             chroma422Chosen = true;
         }
         if (!monochrome && !chroma444 && !chroma422 && txtTables) {
@@ -9223,10 +9447,17 @@ const int uvX = px / 2, uvY = py / 2;
                                      static_cast<entropy::UvPredictionMode>(chosenUv));
                 if (chromaChosen || chroma444Chosen || chroma422Chosen) {
                     if (chosenUv == static_cast<int>(entropy::UV_CFL_PRED)) {
-                        entropy::writeCflAlphas(
-                            writer, fc,
-                            chromaChosen ? chroma.cflAlphaIdx : chroma444Choice.cflAlphaIdx,
-                            chromaChosen ? chroma.cflAlphaSigns : chroma444Choice.cflAlphaSigns);
+                        const int cflIdx =
+                            chromaChosen
+                                ? chroma.cflAlphaIdx
+                                : (chroma444Chosen ? chroma444Choice.cflAlphaIdx
+                                                   : chroma422Choice.cflAlphaIdx);
+                        const int cflSigns =
+                            chromaChosen
+                                ? chroma.cflAlphaSigns
+                                : (chroma444Chosen ? chroma444Choice.cflAlphaSigns
+                                                   : chroma422Choice.cflAlphaSigns);
+                        entropy::writeCflAlphas(writer, fc, cflIdx, cflSigns);
                     }
                     entropy::writeUvAngleDelta(
                         writer, fc, entropy::BLOCK_8X8,
